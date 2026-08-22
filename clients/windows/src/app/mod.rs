@@ -167,10 +167,11 @@ pub(crate) struct Shared {
     /// Whether the live session child is a `--browse` console-UI run (vs a stream) — the
     /// session status page words itself accordingly. Set by each spawn.
     pub(crate) browse: std::sync::atomic::AtomicBool,
-    /// The screen wall's tiles (one per spawned session) — separate from `session` above,
-    /// which stays the single-stream slot. Reader threads update tile status off the UI
-    /// thread; `wall_rev` is what they bump to get the page re-rendered.
-    pub(crate) wall: Mutex<Vec<Arc<wall::WallTile>>>,
+    /// The screen wall (one `punktfunk-session --wall-spec` child + per-tile status) —
+    /// separate from `session` above, which stays the single-stream slot. The reader
+    /// thread updates tile status off the UI thread; `wall_rev` is what it bumps to get
+    /// the page re-rendered.
+    pub(crate) wall: Mutex<Option<wall::WallState>>,
     pub(crate) wall_rev: std::sync::atomic::AtomicU64,
 }
 

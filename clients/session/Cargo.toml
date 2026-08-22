@@ -23,7 +23,7 @@ pyrowave = ["pf-client-core/pyrowave", "pf-presenter/pyrowave"]
 # The Skia console UI (stats OSD, capture HUD, later the gamepad library). Dropping it
 # (`--no-default-features`) is the ~15 MB-smaller power-user build: same streaming,
 # stats on stdout only.
-ui = ["dep:pf-console-ui", "dep:serde_json"]
+ui = ["dep:pf-console-ui"]
 # Same Linux+Windows gating as the rest of the client stack; elsewhere this is a stub
 # binary.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
@@ -38,8 +38,15 @@ pf-client-core = { path = "../../crates/pf-client-core", default-features = fals
 # punktfunk1-host in WG mode through the tunnel, loopback QUIC/data listeners on 9777/9778.
 pf-wgtunnel = { path = "../../crates/pf-wgtunnel" }
 punktfunk-core = { path = "../../crates/punktfunk-core", features = ["quic"] }
-# The fake-library dev hook (`PUNKTFUNK_FAKE_LIBRARY`, browse mode) parses GameEntry JSON.
-serde_json = { version = "1", optional = true }
+# The fake-library dev hook (`PUNKTFUNK_FAKE_LIBRARY`, browse mode) and the screen wall's
+# `--wall-spec` both parse JSON.
+serde_json = { version = "1" }
+serde = { version = "1", features = ["derive"] }
+# The screen wall's tiled single-window renderer (2D canvas + one streaming IYUV texture
+# per tile — no Vulkan). `unsafe_textures` frees Texture from its creator's lifetime so a
+# per-tile struct can own one; the feature changes no API this crate's other users touch
+# (neither pf-presenter nor pf-console-ui uses the canvas).
+sdl3 = { version = "0.18", features = ["unsafe_textures"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The log ring normalizes `log`-crate events off the bridge's "log" shim target

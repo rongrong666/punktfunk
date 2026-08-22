@@ -17,6 +17,9 @@ pub(crate) enum SpawnEvent {
     Ready,
     /// One `stats:` line, already human-formatted by the session (per 1 s window).
     Stats(String),
+    /// A screen-wall tile changed state (`{"tile":N,…}` lines; a plain connect never
+    /// emits them).
+    Tile(TileEvent),
     /// The child exited (stdout EOF + reap; a kill lands here too). `error`/`ended`
     /// carry the contract lines seen on the way out, when any — routing keys off those,
     /// which say strictly more than a number. `code` is the process exit status (-1 = no
@@ -29,6 +32,15 @@ pub(crate) enum SpawnEvent {
         ended: Option<String>,
         code: i32,
     },
+}
+
+/// One wall tile's state line, parsed from the child's `{"tile":N,"ready"|"error"|"ended"}`
+/// stdout contract.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TileEvent {
+    Ready(usize),
+    Error(usize, String),
+    Ended(usize, String),
 }
 
 /// Kills the spawned session child (the Disconnect button, request-access Cancel). Safe
@@ -68,6 +80,8 @@ enum ChildLine {
         w: u32,
         h: u32,
     },
+    /// A screen-wall tile state line (`{"tile":N,"ready"|"error"|"ended": …}`).
+    Tile(TileEvent),
 }
 
 fn parse_line(line: &str) -> Option<ChildLine> {
@@ -75,6 +89,19 @@ fn parse_line(line: &str) -> Option<ChildLine> {
         return Some(ChildLine::Stats(stats.to_string()));
     }
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    // Wall tiles first: `{"tile":N,"ready"|"error"|"ended"…}` — their `error`/`ended`
+    // keys would otherwise be claimed by the whole-session branches below.
+    if let Some(index) = v.get("tile").and_then(|t| t.as_u64()).map(|t| t as usize) {
+        if v.get("ready").and_then(|r| r.as_bool()) == Some(true) {
+            return Some(ChildLine::Tile(TileEvent::Ready(index)));
+        }
+        if let Some(msg) = v.get("error").and_then(|m| m.as_str()) {
+            return Some(ChildLine::Tile(TileEvent::Error(index, msg.to_string())));
+        }
+        if let Some(msg) = v.get("ended").and_then(|m| m.as_str()) {
+            return Some(ChildLine::Tile(TileEvent::Ended(index, msg.to_string())));
+        }
+    }
     if v.get("ready").and_then(|r| r.as_bool()) == Some(true) {
         return Some(ChildLine::Ready);
     }
@@ -268,6 +295,7 @@ pub(crate) fn spawn_with(
                 match parse_line(&line) {
                     Some(ChildLine::Ready) => on_event(SpawnEvent::Ready),
                     Some(ChildLine::Stats(s)) => on_event(SpawnEvent::Stats(s)),
+                    Some(ChildLine::Tile(ev)) => on_event(SpawnEvent::Tile(ev)),
                     Some(ChildLine::Error {
                         msg,
                         trust_rejected,

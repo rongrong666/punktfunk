@@ -220,16 +220,19 @@ pub(super) async fn connect_and_handshake(args: &WorkerArgs) -> Result<Handshake
                 None => (0, None),
             };
 
-        // WG relay mode (the session process published its relay's data listener in
-        // WG_RELAY_DATA_PORT and dialed the loopback relay): the data plane must target
-        // THIS session's relay listener, not `welcome.udp_port` — that is the host-side
-        // service port the gate dispatches on, identical for every session, so a second
-        // WG session's video would land in the FIRST session's relay (zero frames on 2,
-        // stray traffic killing 1). The loopback guard keeps a stale value from
-        // redirecting a real direct connection.
-        let wg_data = crate::client::WG_RELAY_DATA_PORT.load(std::sync::atomic::Ordering::SeqCst);
-        let data_port = if remote.ip().is_loopback() && wg_data != 0 {
-            wg_data
+        // WG relay mode (the session process set WG_RELAY_MODE and dialed its loopback
+        // relay): the data plane must target THIS session's relay data listener — the relay
+        // listen pair is consecutive, so that is `remote.port() + 1` — not
+        // `welcome.udp_port`, which is the host-side service port the gate dispatches on,
+        // identical for every session. A second WG session's video would otherwise land in
+        // the FIRST session's relay (zero frames on 2, stray traffic killing 1). Deriving
+        // from our own dial port keeps N relays in one process (the screen wall) correct,
+        // where a shared "the data port" value would not be. The loopback guard keeps a
+        // stale flag from redirecting a real direct connection.
+        let data_port = if remote.ip().is_loopback()
+            && crate::client::WG_RELAY_MODE.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            remote.port() + 1
         } else {
             welcome.udp_port
         };

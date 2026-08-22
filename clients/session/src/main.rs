@@ -24,6 +24,8 @@
 #[cfg(all(any(target_os = "linux", windows), feature = "ui"))]
 mod console;
 mod ring_layer;
+#[cfg(any(target_os = "linux", windows))]
+mod wall;
 
 /// Loopback ports the in-process WireGuard relay listens on in WG mode (the session then
 /// dials these instead of the real host). The spawner picks a free pair per session (so a
@@ -467,6 +469,9 @@ mod session_main {
             pad_haptics: settings.pad_haptics,
             pad_speaker: settings.pad_speaker.clone(),
             clipboard,
+            // Plain sessions play their audio plane; only the screen wall (its own
+            // module, its own params) turns it off.
+            audio: true,
             // The Settings preference (auto → VAAPI where it exists; the presenter
             // demotes to software on boxes whose Vulkan can't import the dmabufs).
             // PUNKTFUNK_DECODER still overrides inside the decoder for bisects.
@@ -980,6 +985,12 @@ mod session_main {
                 return EXIT_PRESENTER_FAILED;
             }
         }
+        // `--wall-spec <path>`: the screen wall — one window tiling N streams (the shell
+        // writes the spec: hosts, pins/WG credentials, per-tile relay pairs and cell
+        // resolutions). No store reads of its own beyond the client identity.
+        if let Some(spec_path) = arg_value("--wall-spec") {
+            return crate::wall::run(&spec_path);
+        }
         let Some(target) = arg_value("--connect") else {
             eprintln!(
                 "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--profile REF] [--fullscreen]\n\
@@ -1015,7 +1026,17 @@ mod session_main {
                 let (lq, ld) = match arg_value("--wg-relay-listen") {
                     Some(v) => match v.split_once(':') {
                         Some((q, d)) => match (q.parse::<u16>(), d.parse::<u16>()) {
-                            (Ok(q), Ok(d)) => (q, d),
+                            // The data-plane handshake derives the data listener as
+                            // QUIC+1 (see WG_RELAY_MODE), so the pair must be consecutive.
+                            (Ok(q), Ok(d)) if d == q + 1 => (q, d),
+                            (Ok(_), Ok(_)) => {
+                                json_line(
+                                    "error",
+                                    "wg: --wg-relay-listen ports must be consecutive (QUIC, QUIC+1)",
+                                    None,
+                                );
+                                return EXIT_CONNECT_FAILED;
+                            }
                             _ => {
                                 json_line("error", "wg: --wg-relay-listen wants QUIC:DATA ports", None);
                                 return EXIT_CONNECT_FAILED;
@@ -1074,10 +1095,10 @@ mod session_main {
                 // `welcome.udp_port` — the HOST-side service port the gate dispatches
                 // on, identical for every session. With two WG sessions up, session 2's
                 // video then lands in session 1's relay (zero frames on 2, stray traffic
-                // killing 1). Only this process knows which relay pair IT got, so publish
-                // the data listener for the core handshake before the pump starts.
-                punktfunk_core::client::WG_RELAY_DATA_PORT
-                    .store(ld, std::sync::atomic::Ordering::SeqCst);
+                // killing 1). Flag relay mode for the core handshake: it derives this
+                // session's data listener as dial-port + 1 (the pair is consecutive),
+                // which stays correct with several relays in one process (screen wall).
+                punktfunk_core::client::WG_RELAY_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
                 std::thread::Builder::new()
                     .name("wg-relay".into())
                     .spawn(move || {

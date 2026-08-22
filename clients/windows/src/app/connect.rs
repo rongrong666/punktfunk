@@ -374,6 +374,8 @@ fn connect_spawn(
                     ss.call(Screen::Stream);
                 }
                 SpawnEvent::Stats(line) => *shared.stats_line.lock().unwrap() = line,
+                // Wall-tile lines never come from a single connect's child.
+                SpawnEvent::Tile(_) => {}
                 SpawnEvent::Exited { error, ended, code } => {
                     match error {
                         Some((msg, true)) => {
@@ -464,6 +466,8 @@ pub(crate) fn open_console(
                     ss.call(Screen::Stream);
                 }
                 SpawnEvent::Stats(line) => *shared.stats_line.lock().unwrap() = line,
+                // Wall-tile lines never come from a browse child's stdout.
+                SpawnEvent::Tile(_) => {}
                 SpawnEvent::Exited { error, ended, code } => {
                     crate::shell_window::restore();
                     // Quit from the library (B / closing the window) returns silently;

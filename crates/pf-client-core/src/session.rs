@@ -83,6 +83,10 @@ pub struct SessionParams {
     /// Share the clipboard with this host (the per-host `KnownHost::clipboard_sync`). The
     /// bridge additionally needs the host to advertise `HOST_CAP_CLIPBOARD`.
     pub clipboard: bool,
+    /// Decode + play the session's audio plane. `false` for the screen wall — N tiled
+    /// sessions would otherwise open N output streams and mix into noise; the wall is
+    /// video-only by design.
+    pub audio: bool,
     /// Advertise `quic::CLIENT_CAP_CURSOR`: this embedder renders the host cursor locally
     /// (the presenter's cursor channel, design/remote-desktop-sweep.md M2), so the host may
     /// stop compositing the pointer into the video. Only set when the embedder actually
@@ -1030,7 +1034,13 @@ fn pump(
     // Audio is best-effort: a session without it still streams. Gamepads are the
     // app-lifetime service's job (the UI attaches it on Connected). Audio runs on its own
     // thread (one puller per plane), blocking on the audio queue like the Apple client.
-    let audio_thread = spawn_audio(connector.clone(), stop.clone());
+    // The screen wall opts out entirely (SessionParams::audio) — N tiles would open N
+    // output streams and mix into noise.
+    let audio_thread = if params.audio {
+        spawn_audio(connector.clone(), stop.clone())
+    } else {
+        None
+    };
     // Pad audio (0xD1): its own drain thread (that plane's single consumer), spawned whenever
     // the settings could render. The output device is opened LAZILY once frames actually
     // arrive — which only happens after a tier-A pad declared render caps on its arrival — so

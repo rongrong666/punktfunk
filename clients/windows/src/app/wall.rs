@@ -1,46 +1,48 @@
-//! The screen wall ("屏幕墙"): one tap connects to EVERY connectable saved host at once,
-//! each stream in its own session window tiled over the desktop work area — the naive
-//! multi-window wall (per-host windows, no single-canvas compositor yet). Per-tile state
-//! lives in `Shared::wall`; this page is the wall's control surface (per-tile status plus
-//! stop-all). The wall never touches `Shared::session` (the single-stream slot), so a
-//! plain connect alongside a running wall behaves exactly as before.
+//! The screen wall ("屏幕墙"): one tap streams EVERY connectable saved host into a single
+//! window, tiled — one spawned `punktfunk-session --wall-spec` child owns the wall window
+//! and its N streams; this shell keeps the control surface (per-tile status + stop-all).
+//! The wall never touches `Shared::session` (the single-stream slot), so a plain connect
+//! alongside a running wall behaves exactly as before.
 //!
-//! Window placement is the session binary's existing `--window-pos` plus the wall-only
-//! `--window-size`: the shell computes one grid over the primary work area and hands each
-//! tile its cell. WG relay ports are allocated up front (`alloc_relay_pair` with the
-//! batch's own `used` list), closing the probe-then-bind race a batch spawn would
-//! otherwise hit on the default pair.
+//! The shell resolves everything up front into the spec JSON (pins/WG credentials,
+//! per-tile relay pairs, per-tile request resolutions from its grid over the work area),
+//! so the child reads no stores — the `--resolved-spec` discipline applied to a batch.
+//! WG relay pairs are allocated here (`alloc_relay_pair` with the batch's own used list),
+//! never probed per spawn.
 
 use super::style::*;
 use super::{AppCtx, Screen};
-use crate::spawn::{SessionChild, SpawnEvent};
+use crate::spawn::{SessionChild, SpawnEvent, TileEvent};
 use crate::trust::KnownHosts;
-use pf_client_core::orchestrate::{ConnectPlan, alloc_relay_pair};
+use pf_client_core::orchestrate::alloc_relay_pair;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows_reactor::*;
 
-/// One tiled session: its kill handle plus the status string the wall page renders.
-/// The child's reader thread updates both fields off the UI thread; the page re-renders
-/// off the root `wall_rev` bump every update performs.
+/// One tile's display state, updated by the wall child's reader thread; the wall page
+/// re-renders off the root `wall_rev` bump every update performs.
 pub(crate) struct WallTile {
     pub(crate) name: String,
     pub(crate) addr: String,
-    pub(crate) child: SessionChild,
-    /// "连接中…" → "已连接" → "已断开：…" — plain text, rendered as-is.
+    /// "连接中…" → "已连接" → an error/ended reason — plain text, rendered as-is.
     pub(crate) status: Mutex<String>,
-    /// The reader thread finished (Exited delivered). A dead tile's kill is a no-op.
     pub(crate) dead: AtomicBool,
 }
 
-/// Bump counter backing the root `wall_rev` async state: reader threads can't
-/// read-modify-write the async value, so they fetch_add here and publish the new number.
-pub(crate) fn bump(rev: &AtomicU64, set: &AsyncSetState<u64>) {
+/// The running wall: the single child's kill handle plus one status entry per tile.
+pub(crate) struct WallState {
+    pub(crate) child: SessionChild,
+    pub(crate) tiles: Vec<Arc<WallTile>>,
+}
+
+/// Bump counter backing the root `wall_rev` async state: the reader thread can't
+/// read-modify-write the async value, so it fetch_adds here and publishes the number.
+fn bump(rev: &AtomicU64, set: &AsyncSetState<u64>) {
     set.call(rev.fetch_add(1, Ordering::SeqCst) + 1);
 }
 
-/// The primary monitor's work area (desktop minus the taskbar) — the rectangle the wall
-/// tiles over. Falls back to the full primary screen if the work-area query fails.
+/// The primary monitor's work area (desktop minus the taskbar) — the rectangle the wall's
+/// grid is computed over. Falls back to the full primary screen if the query fails.
 fn work_area() -> (i32, i32, i32, i32) {
     use windows::Win32::windef::RECT;
     use windows::Win32::winuser::{
@@ -82,10 +84,10 @@ fn connectable(hosts: &[crate::trust::KnownHost]) -> Vec<crate::trust::KnownHost
         .collect()
 }
 
-/// Start the wall: spawn one tiled session per connectable host and switch to the wall
+/// Start the wall: write the batch spec, spawn the one wall child, switch to the wall
 /// page. With nothing connectable the user stays on the host list with an explanatory
-/// banner. Already-running wall → the caller navigates to the page instead (the hosts-page
-/// button routes), this always builds a FRESH batch.
+/// banner. A live wall routes to its page instead (the hosts-page button handles that);
+/// this always builds a FRESH wall.
 pub(crate) fn start_wall(
     ctx: &Arc<AppCtx>,
     set_screen: &AsyncSetState<Screen>,
@@ -98,130 +100,164 @@ pub(crate) fn start_wall(
         set_status.call("没有可直接连接的主机——先添加主机并完成首次连接。".to_string());
         return;
     }
-    // One relay pair per WG host, allocated for the whole batch before any spawn so two
-    // tiles can never probe-pick the same free pair (the race `alloc_relay_pair` documents).
-    let (wx, wy, ww, wh) = work_area();
-    let (cols, rows) = grid_dims(hosts.len());
-    let cell_w = (ww / cols as i32).max(320);
-    let cell_h = (wh / rows as i32).max(200);
 
-    let mut tiles: Vec<Arc<WallTile>> = Vec::new();
+    let (_, _, ww, wh) = work_area();
+    let (cols, rows) = grid_dims(hosts.len());
+    // Per-tile request resolution: the grid cell, capped at 720p (a lone tile would
+    // otherwise ask for a full-screen software decode) and evened for 4:2:0.
+    let cell_w = (ww / cols as i32).max(320) as u32;
+    let cell_h = (wh / rows as i32).max(200) as u32;
+    let tile_w = cell_w.min(1280) & !1;
+    let tile_h = cell_h.min(720) & !1;
+    // Per-tile bitrate: the user's setting, clamped — N tiles share the link.
+    let bitrate = (ctx.settings.lock().unwrap().bitrate_kbps).clamp(1_000, 6_000);
+
+    // One relay pair per WG host, allocated for the whole batch BEFORE the spawn so two
+    // tiles can never probe-pick the same free pair (the race `alloc_relay_pair` documents).
+    // A host that can't get a pair is skipped entirely, keeping spec indexes aligned with
+    // the tiles below.
     let mut used_pairs: Vec<(u16, u16)> = Vec::new();
+    let mut spec_hosts: Vec<serde_json::Value> = Vec::new();
+    let mut tiles: Vec<Arc<WallTile>> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
-    for (i, host) in hosts.iter().enumerate() {
-        let tile = Arc::new(WallTile {
-            name: host.name.clone(),
-            addr: format!("{}:{}", host.addr, host.port),
-            child: SessionChild::default(),
-            status: Mutex::new("连接中…".to_string()),
-            dead: AtomicBool::new(false),
-        });
-        let mut plan = ConnectPlan::for_host(host, None, None);
-        // The wall tiles windows — a fullscreen session would swallow its monitor.
-        plan.settings.fullscreen_on_stream = false;
-        if plan.host.wg.is_some() {
-            match alloc_relay_pair(&used_pairs) {
+    for host in &hosts {
+        let wg = match &host.wg {
+            Some(w) => match alloc_relay_pair(&used_pairs) {
                 Some(pair) => {
-                    plan.wg_relay_ports = Some(pair);
                     used_pairs.push(pair);
+                    Some(serde_json::json!({
+                        "server_pub": w.server_pub,
+                        "client_key": w.client_priv,
+                        "relay": [pair.0, pair.1],
+                    }))
                 }
                 None => {
-                    *tile.status.lock().unwrap() =
-                        "WG 端口对耗尽（最多 5 路隧道）".to_string();
-                    tile.dead.store(true, Ordering::SeqCst);
-                    tiles.push(tile);
+                    failures.push(format!("{}：WG 端口对耗尽（最多 5 路隧道）", host.name));
                     continue;
                 }
-            }
-        }
-        let mut args = plan.session_args();
-        // Spec mode, same as a single connect: the child reads no stores and cannot
-        // disagree with this shell about them.
-        let spec_path = match plan.spec(plan.clipboard).write_temp() {
-            Ok(path) => {
-                args.push("--resolved-spec".into());
-                args.push(path.to_string_lossy().into_owned());
-                Some(path)
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "wall: couldn't write the resolved spec");
-                None
-            }
-        };
-        let (x, y) = (
-            wx + (i % cols) as i32 * cell_w,
-            wy + (i / cols) as i32 * cell_h,
-        );
-        let mut cmd = std::process::Command::new(crate::spawn::session_binary());
-        cmd.args(args);
-        cmd.arg("--window-pos").arg(format!("{x},{y}"));
-        cmd.arg("--window-size").arg(format!("{cell_w},{cell_h}"));
-
-        let shared = ctx.shared.clone();
-        let (tile_ref, set_rev) = (tile.clone(), set_wall_rev.clone());
-        let spawned = crate::spawn::spawn_with(
-            cmd,
-            &format!("{}:{}", host.addr, host.port),
-            spec_path,
-            tile.child.clone(),
-            move |event| {
-                match event {
-                    SpawnEvent::Ready => {
-                        *tile_ref.status.lock().unwrap() = "已连接".to_string();
-                    }
-                    // The wall never redirects the shell to a per-host error screen — the
-                    // tile carries its own outcome and the rest of the wall keeps running.
-                    SpawnEvent::Exited { error, ended, code } => {
-                        let reason = error
-                            .map(|(msg, _)| msg)
-                            .or(ended)
-                            .or_else(|| crate::spawn::silent_exit_banner(code))
-                            .unwrap_or_else(|| "已断开".to_string());
-                        *tile_ref.status.lock().unwrap() = reason;
-                        tile_ref.dead.store(true, Ordering::SeqCst);
-                    }
-                    // Stats / window-size reports: nothing the wall page shows.
-                    _ => {}
-                }
-                bump(&shared.wall_rev, &set_rev);
             },
-        );
-        if let Err(e) = spawned {
-            failures.push(format!("{}：{e}", host.name));
-            continue;
-        }
-        tiles.push(tile);
+            None => None,
+        };
+        spec_hosts.push(serde_json::json!({
+            "name": host.name,
+            "addr": host.addr,
+            "port": host.port,
+            // WG hosts authenticate via the tunnel; a pending placeholder is not a pin.
+            "fp_hex": if crate::trust::parse_hex32(&host.fp_hex).is_some() {
+                host.fp_hex.clone()
+            } else {
+                String::new()
+            },
+            "wg": wg,
+            "width": tile_w,
+            "height": tile_h,
+        }));
+        tiles.push(Arc::new(WallTile {
+            name: host.name.clone(),
+            addr: format!("{}:{}", host.addr, host.port),
+            status: Mutex::new("连接中…".to_string()),
+            dead: AtomicBool::new(false),
+        }));
     }
-    *ctx.shared.wall.lock().unwrap() = tiles;
+    if spec_hosts.is_empty() {
+        set_status.call(format!("屏幕墙未能启动：{}", failures.join("；")));
+        return;
+    }
+
+    let spec = serde_json::json!({ "bitrate_kbps": bitrate, "hosts": spec_hosts });
+    let spec_path = std::env::temp_dir().join(format!(
+        "punktfunk-wall-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let spec_path = match std::fs::write(&spec_path, spec.to_string()) {
+        Ok(()) => spec_path,
+        Err(e) => {
+            tracing::warn!(error = %e, "couldn't write the wall spec; wall not started");
+            set_status.call(format!("无法写入屏幕墙配置：{e}"));
+            return;
+        }
+    };
+
+    let mut cmd = std::process::Command::new(crate::spawn::session_binary());
+    cmd.arg("--wall-spec").arg(&spec_path);
+    if let Some((x, y)) = crate::shell_window::position() {
+        cmd.arg("--window-pos").arg(format!("{x},{y}"));
+    }
+
+    let child = SessionChild::default();
+    let shared = ctx.shared.clone();
+    let tiles_for_events = tiles.clone();
+    let set_rev = set_wall_rev.clone();
+    let spawned = crate::spawn::spawn_with(
+        cmd,
+        "screen-wall",
+        Some(spec_path),
+        child.clone(),
+        move |event| {
+            match event {
+                SpawnEvent::Tile(ev) => {
+                    let (i, status, dead) = match ev {
+                        TileEvent::Ready(i) => (i, "已连接".to_string(), false),
+                        TileEvent::Error(i, msg) | TileEvent::Ended(i, msg) => (i, msg, true),
+                    };
+                    if let Some(tile) = tiles_for_events.get(i) {
+                        *tile.status.lock().unwrap() = status;
+                        tile.dead.store(dead, Ordering::SeqCst);
+                    }
+                }
+                SpawnEvent::Exited { error, ended, code } => {
+                    // The wall window closed (or died): every tile that never reported an
+                    // outcome gets the process-level one.
+                    let reason = error
+                        .map(|(msg, _)| msg)
+                        .or(ended)
+                        .or_else(|| crate::spawn::silent_exit_banner(code))
+                        .unwrap_or_else(|| "已断开".to_string());
+                    for tile in &tiles_for_events {
+                        if !tile.dead.swap(true, Ordering::SeqCst) {
+                            *tile.status.lock().unwrap() = reason.clone();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            bump(&shared.wall_rev, &set_rev);
+        },
+    );
+    if let Err(e) = spawned {
+        set_status.call(e);
+        return;
+    }
+    *ctx.shared.wall.lock().unwrap() = Some(WallState { child, tiles });
     bump(&ctx.shared.wall_rev, set_wall_rev);
     if failures.is_empty() {
         set_status.call(String::new());
-        set_screen.call(Screen::Wall);
     } else {
-        set_status.call(format!("部分主机未能启动：{}", failures.join("；")));
-        set_screen.call(Screen::Wall);
+        set_status.call(format!("部分主机未加入屏幕墙：{}", failures.join("；")));
     }
+    set_screen.call(Screen::Wall);
 }
 
-/// Stop every tile (kill handles are no-ops on dead children) and return to the host list.
+/// Stop the wall (kill the child; its tiles' reader marks them dead) and return to the
+/// host list.
 pub(crate) fn stop_wall(
     ctx: &Arc<AppCtx>,
     set_screen: &AsyncSetState<Screen>,
     set_wall_rev: &AsyncSetState<u64>,
 ) {
-    {
-        let mut wall = ctx.shared.wall.lock().unwrap();
-        for tile in wall.iter() {
-            tile.child.kill();
-        }
-        wall.clear();
+    if let Some(state) = ctx.shared.wall.lock().unwrap().take() {
+        state.child.kill();
     }
     bump(&ctx.shared.wall_rev, set_wall_rev);
     set_screen.call(Screen::Hosts);
 }
 
-/// The wall page: one status row per tile plus the stop-all button. No hooks (the page
-/// reads `Shared::wall` directly; reader-thread updates reach it via the root `wall_rev`
+/// The wall page: one status row per tile plus stop-all. No hooks (it reads
+/// `Shared::wall` directly; reader-thread updates reach it via the root `wall_rev`
 /// re-render), so it is called inline like the other status pages.
 pub(crate) fn wall_page(
     ctx: &Arc<AppCtx>,
@@ -229,17 +265,23 @@ pub(crate) fn wall_page(
     set_screen: &AsyncSetState<Screen>,
     set_wall_rev: &AsyncSetState<u64>,
 ) -> Element {
-    let tiles: Vec<Arc<WallTile>> = ctx.shared.wall.lock().unwrap().clone();
+    let (tiles, has_child) = {
+        let guard = ctx.shared.wall.lock().unwrap();
+        match guard.as_ref() {
+            Some(s) => (s.tiles.clone(), true),
+            None => (Vec::new(), false),
+        }
+    };
     let live = tiles.iter().filter(|t| !t.dead.load(Ordering::SeqCst)).count();
 
     let mut body: Vec<Element> = vec![grid((
         vstack((
             text_block("屏幕墙").font_size(30.0).bold(),
             text_block(if tiles.is_empty() {
-                "没有运行中的会话。".to_string()
+                "没有运行中的屏幕墙。".to_string()
             } else {
                 format!(
-                    "{} 台主机 · 各串流窗口已平铺在桌面，本窗口可最小化。",
+                    "{} 台主机 · 所有画面在屏幕墙窗口中平铺显示，本窗口可最小化。",
                     tiles.len()
                 )
             })
@@ -251,7 +293,7 @@ pub(crate) fn wall_page(
         .vertical_alignment(VerticalAlignment::Center),
         hstack({
             let mut actions: Vec<Element> = Vec::new();
-            if !tiles.is_empty() {
+            if has_child {
                 actions.push(
                     button(format!("全部断开（{live}）"))
                         .icon(Symbol::Cancel)

@@ -615,8 +615,8 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             );
                             move || {
                                 // A live wall routes to its control page instead of
-                                // spawning a second batch on top of the first.
-                                if c.shared.wall.lock().unwrap().is_empty() {
+                                // spawning a second one on top of the first.
+                                if c.shared.wall.lock().unwrap().is_none() {
                                     super::wall::start_wall(&c, &ss, &st, &swr);
                                 } else {
                                     ss.call(Screen::Wall);
