@@ -587,7 +587,7 @@ pub(crate) fn wall_unix_now() -> i64 {
 /// name of both adverts). `PUNKTFUNK_HOST_NAME` wins — that's the point of the knob, a box whose
 /// machine name is `bazzite-htpc` can present itself as "Living Room" — otherwise it's the machine's
 /// own hostname, as it always was.
-fn hostname_string() -> String {
+pub(crate) fn hostname_string() -> String {
     if let Some(n) = pf_host_config::config().host_name.as_deref() {
         return sanitize_display_name(n);
     }

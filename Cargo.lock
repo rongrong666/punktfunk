@@ -3662,6 +3662,8 @@ dependencies = [
  "pf-presenter",
  "pf-wgtunnel",
  "punktfunk-core",
+ "sdl3",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-log",

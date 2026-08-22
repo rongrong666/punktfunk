@@ -294,6 +294,8 @@ pub(super) async fn connect_and_handshake(args: &WorkerArgs) -> Result<Handshake
                 mgmt_port: welcome.mgmt_port,
                 grants: welcome.grants,
                 expires_in_secs: welcome.expires_in_secs,
+                host_name: welcome.host_name,
+                host_name_len: welcome.host_name_len,
             },
             welcome.host_caps,
         ))

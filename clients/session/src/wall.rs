@@ -106,6 +106,11 @@ fn spawn_relay(host: &WallHost, wg: &WallWg) -> Result<(), String> {
 /// One tile's live state: the session handle plus flags the render loop maintains.
 struct Tile {
     handle: SessionHandle,
+    /// The host's REAL address (not the loopback relay) — what the trust store keys on when
+    /// the Connected event teaches us its fingerprint / display name.
+    addr: String,
+    port: u16,
+    wg_mode: bool,
     connected: bool,
     dead: bool,
 }
@@ -207,6 +212,9 @@ pub(crate) fn run(spec_path: &str) -> u8 {
         };
         tiles.push(Tile {
             handle: pf_client_core::session::start(params),
+            addr: host.addr.clone(),
+            port: host.port,
+            wg_mode: host.wg.is_some(),
             connected: false,
             dead: false,
         });
@@ -284,9 +292,23 @@ fn render_loop(mut tiles: Vec<Tile>) -> u8 {
         for (i, tile) in tiles.iter_mut().enumerate() {
             while let Ok(ev) = tile.handle.events.try_recv() {
                 match ev {
-                    SessionEvent::Connected { .. } => {
+                    SessionEvent::Connected {
+                        connector,
+                        fingerprint,
+                        ..
+                    } => {
                         tile.connected = true;
                         ever_connected = true;
+                        // Learn what the Welcome taught us, like the single-session binary
+                        // does: a WG tile's TLS fingerprint (its record was saved pin-less)
+                        // and the host's display name (only replacing an empty/address-style
+                        // stored name).
+                        if tile.wg_mode {
+                            trust::learn_fp_by_addr(&tile.addr, tile.port, &trust::hex(&fingerprint));
+                        }
+                        if let Some(name) = connector.host_name() {
+                            trust::learn_name_by_addr(&tile.addr, tile.port, name);
+                        }
                         println!("{{\"tile\":{i},\"ready\":true}}");
                         if !announced_ready {
                             announced_ready = true;

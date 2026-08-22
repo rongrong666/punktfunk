@@ -902,6 +902,57 @@ pub fn learn_fp_by_addr(addr: &str, port: u16, fp_hex: &str) {
     let _ = known.save();
 }
 
+/// Learn a host's display name from the **session's own `Welcome`**, keyed by the saved record's
+/// addr:port — the mDNS-free path for a manually-added / WireGuard-only host, whose name used to
+/// arrive only in the discovery advert.
+///
+/// Conservative on purpose: the stored name is overwritten ONLY when it is empty or still the
+/// address-style default (`addr` or `addr:port`) that the add flow seeds — a name the user typed,
+/// or one learned earlier, is never clobbered by whatever a host later advertises. No-op — and no
+/// disk write — when the record is missing, the advertised name is empty, or it adds nothing.
+pub fn learn_name_by_addr(addr: &str, port: u16, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let mut known = KnownHosts::load();
+    let Some(h) = known
+        .hosts
+        .iter_mut()
+        .find(|h| h.addr == addr && h.port == port)
+    else {
+        return;
+    };
+    let address_style =
+        h.name.is_empty() || h.name == addr || h.name == format!("{addr}:{port}");
+    if !address_style || h.name == name {
+        return;
+    }
+    h.name = name.to_string();
+    let _ = known.save();
+}
+
+/// [`learn_name_by_addr`] keyed by fingerprint instead — for connect paths (the console) that
+/// know the host's fp but not which saved record they dialed. Same conservative rule: only an
+/// empty/address-style stored name is replaced.
+pub fn learn_name_by_fp(fp_hex: &str, name: &str) {
+    let name = name.trim();
+    if fp_hex.is_empty() || name.is_empty() {
+        return;
+    }
+    let mut known = KnownHosts::load();
+    let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
+        return;
+    };
+    let address_style =
+        h.name.is_empty() || h.name == h.addr || h.name == format!("{}:{}", h.addr, h.port);
+    if !address_style || h.name == name {
+        return;
+    }
+    h.name = name.to_string();
+    let _ = known.save();
+}
+
 /// Run the SPAKE2 PIN ceremony against a host. `device_name` is the label the HOST
 /// stores this client under (its paired-devices list); the 90 s budget covers a
 /// human-typed PIN. Returns the host's now-verified certificate fingerprint to pin.

@@ -41,12 +41,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// [`SessionOpts::on_connected`]'s callback: the host's certificate fingerprint, then the
-/// management-API port from its `Welcome` (`0` = it advertised none).
+/// management-API port from its `Welcome` (`0` = it advertised none), then its advertised display
+/// name (`None` = it advertised none).
 ///
 /// A named type rather than the inline `Box<dyn FnMut(...)>` because adding the second parameter
 /// tipped it over `clippy::type_complexity` — factoring it out is what that lint asks for, and it
-/// gives the two positional arguments somewhere to be documented.
-pub type ConnectedFn = Box<dyn FnMut([u8; 32], u16)>;
+/// gives the positional arguments somewhere to be documented.
+pub type ConnectedFn = Box<dyn FnMut([u8; 32], u16, Option<String>)>;
 
 pub struct SessionOpts {
     pub window_title: String,
@@ -1503,13 +1504,15 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     }
                     st.capture = Some(cap);
                     st.cursor_chan = Some(crate::cursor::CursorChannel::new(&c));
-                    // Read the mgmt port BEFORE `c` is moved into `st` — the Welcome's answer to
-                    // "where is this host's library", which the binary persists so it survives
-                    // without ever needing an mDNS advert.
+                    // Read the mgmt port + advertised host name BEFORE `c` is moved into `st` —
+                    // the Welcome's answers to "where is this host's library" and "what is it
+                    // called", which the binary persists so both survive without ever needing an
+                    // mDNS advert.
                     let mgmt_port = c.mgmt_port();
+                    let host_name = c.host_name().map(str::to_owned);
                     st.connector = Some(c);
                     if let Some(f) = opts.on_connected.as_mut() {
-                        f(fingerprint, mgmt_port);
+                        f(fingerprint, mgmt_port, host_name);
                     }
                     if let Some(o) = overlay.as_mut() {
                         o.session_phase(SessionPhase::Streaming);

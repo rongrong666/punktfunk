@@ -1092,7 +1092,17 @@ pub(super) async fn negotiate(
         audio_rate_hz: audio_plane.rate_hz,
         audio_bits: audio_plane.bits,
         audio_frame_us: audio_plane.frame_us,
+        // Filled in just below (the struct literal keeps every other field; the name needs a
+        // mutable receiver for the 64-byte char-boundary truncation).
+        host_name: [0u8; 64],
+        host_name_len: 0,
     };
+    // The display name this host presents (`PUNKTFUNK_HOST_NAME`, else the machine hostname) —
+    // the channel a manually-added / WireGuard-only host's name reaches the client's saved-hosts
+    // list over, now that mDNS discovery is gone. Same "learn it over the connection you already
+    // authenticated" argument as `mgmt_port` above.
+    let mut welcome = welcome;
+    welcome.set_host_name(&crate::gamestream::hostname_string());
     io::write_msg(send, &welcome.encode()).await?;
     bringup.mark("welcome");
 

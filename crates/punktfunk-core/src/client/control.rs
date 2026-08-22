@@ -103,4 +103,10 @@ pub(crate) struct Negotiated {
     /// Seconds until this device's access expires ([`crate::quic::Welcome::expires_in_secs`]);
     /// `0` = permanent. Like `grants`, the connect-time seed for the live deadline.
     pub(crate) expires_in_secs: u32,
+    /// The host's advertised display name ([`crate::quic::Welcome::host_name`]), fixed-size to
+    /// keep `Negotiated` `Copy`; `host_name_len == 0` = the host did not advertise one. Surfaced
+    /// via [`crate::NativeClient::host_name`] so a manually-added / discovery-less host still gets
+    /// its real name into the saved-hosts list.
+    pub(crate) host_name: [u8; 64],
+    pub(crate) host_name_len: u8,
 }

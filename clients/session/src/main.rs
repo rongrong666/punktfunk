@@ -1206,7 +1206,7 @@ mod session_main {
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
             json_status: true,
-            on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16| {
+            on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16, host_name: Option<String>| {
                 let fp = trust::hex(&fingerprint);
                 // WG mode connected with no pin: learn the host's TLS fingerprint NOW, keyed
                 // by its real address, so the shell can fill the card in (learn only when the
@@ -1214,6 +1214,12 @@ mod session_main {
                 // matches by fp).
                 if wg_mode {
                     trust::learn_fp_by_addr(&fp_learn_addr, port, &fp);
+                }
+                // The host's display name, learned from the same Welcome — the channel a
+                // manually-added / WG host's name arrives over now that discovery is gone.
+                // Conservative: only an empty/address-style stored name is replaced.
+                if let Some(name) = host_name.as_deref() {
+                    trust::learn_name_by_addr(&fp_learn_addr, port, name);
                 }
                 // This host's card carries the accent bar in the desktop client now.
                 trust::touch_last_used(&fp);

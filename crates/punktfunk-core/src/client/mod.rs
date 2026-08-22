@@ -303,6 +303,11 @@ pub struct NativeClient {
     /// The host's management-API port ([`crate::quic::Welcome::mgmt_port`]), or `0` when the host
     /// did not advertise one — see [`NativeClient::mgmt_port`].
     pub mgmt_port: u16,
+    /// The host's advertised display name ([`crate::quic::Welcome::host_name`]), fixed-size;
+    /// `host_name_len == 0` = none — see [`NativeClient::host_name`].
+    pub host_name: [u8; 64],
+    /// Byte length of the valid prefix of [`NativeClient::host_name`].
+    pub host_name_len: u8,
     /// The session's LIVE effective access grants (the [`crate::quic::GRANT_GAMEPAD`] family):
     /// seeded from the Welcome advert, moved by every mid-session
     /// [`crate::quic::AccessUpdate`] (latest wins) — see [`NativeClient::access_grants`].
@@ -1046,6 +1051,8 @@ impl NativeClient {
             pen_seq: AtomicU16::new(0),
             host_caps: negotiated.host_caps,
             mgmt_port: negotiated.mgmt_port,
+            host_name: negotiated.host_name,
+            host_name_len: negotiated.host_name_len,
             probe,
             shutdown,
             end_reason,
@@ -1726,6 +1733,19 @@ impl NativeClient {
     /// where multicast never worked — no longer has to be assumed to be on 47990.
     pub fn mgmt_port(&self) -> u16 {
         self.mgmt_port
+    }
+
+    /// The host's advertised display name, from this session's [`crate::quic::Welcome`]
+    /// (`PUNKTFUNK_HOST_NAME` on the host, else its machine hostname) — `None` when the host did
+    /// not advertise one (an older host). This is the mDNS-free answer to "what is this host
+    /// called": it arrives over the connection the client has already authenticated, so a
+    /// manually-added host can be labelled by its real name instead of its address.
+    pub fn host_name(&self) -> Option<&str> {
+        let len = self.host_name_len as usize;
+        if len == 0 || len > self.host_name.len() {
+            return None;
+        }
+        std::str::from_utf8(&self.host_name[..len]).ok()
     }
 
     /// The session's LIVE effective access grants — the [`crate::quic::GRANT_GAMEPAD`] family,
