@@ -410,6 +410,13 @@ pub(crate) async fn serve(
         .map_err(|e| anyhow!("cert fingerprint: {e}"))?;
     // WireGuard gate mode binds the QUIC endpoint on loopback only: the gate owns the public
     // socket and relays authenticated tunnel traffic to us. Otherwise listen on all interfaces.
+    // The flag MUST be set before the endpoint is built: the wire-MTU resolution reads it to
+    // clamp the negotiated shard payload to the WG-safe 1300-byte wire
+    // (config::WG_SAFE_WIRE_MTU) so video datagrams don't fragment on cross-ISP hops.
+    if opts.wg.is_some() {
+        punktfunk_core::quic::endpoint::WG_GATE_MODE
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let bind_ip: [u8; 4] = if opts.wg.is_some() {
         [127, 0, 0, 1]
     } else {

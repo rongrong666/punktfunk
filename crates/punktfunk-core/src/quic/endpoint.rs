@@ -3,6 +3,13 @@
 //! one shared [`crate::tls::PinVerify`]; this module only wires it into the client endpoint.
 use std::sync::{Arc, Mutex};
 
+/// Set by `punktfunk-host` when it serves behind the WireGuard gate (`serve --wg-key
+/// --wg-peers`). The host's wire-MTU resolution reads it to clamp the negotiated shard
+/// payload to the WG-safe 1300-byte wire (see [`crate::config::WG_SAFE_WIRE_MTU`]) — QUIC
+/// MTU discovery itself is left untouched.
+pub static WG_GATE_MODE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Shared QUIC transport tuning for BOTH the host and client endpoints. Keep-alive is the
 /// load-bearing setting: with quinn's defaults it is OFF, so any quiet stretch on the
 /// connection (no input, audio muted or stalled, a capture hiccup, a mode change) lets the

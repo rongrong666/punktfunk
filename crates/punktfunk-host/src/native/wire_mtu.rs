@@ -329,10 +329,42 @@ fn resolve(
                  from a prior session's QUIC MTU discovery) — video datagrams now fit the \
                  constrained hop"
             );
-            return p;
+            return wg_clamp(p, peer);
         }
     }
-    default
+    wg_clamp(default, peer)
+}
+
+/// The WireGuard-gate ceiling on the negotiated shard payload (no-op unless the host serves
+/// behind the WG gate). In-tunnel QUIC discovery is blind to the ~88 B of outer IP/UDP + WG
+/// encapsulation, so on cross-ISP paths (real MTU ~1400) it "proves" a budget that fragments
+/// every video datagram on the wire — and fragmented UDP is what those links drop hardest.
+/// Field-proven safe wire MTU: 1300 → shard 1208 (v4). Only the env override and the jumbo
+/// opt-in escape this clamp (both are deliberate operator choices). Discovery itself is
+/// untouched: the learned budget still records the raw measurement, this just caps its use.
+fn wg_clamp(p: usize, peer: IpAddr) -> usize {
+    let enabled =
+        punktfunk_core::quic::endpoint::WG_GATE_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    let capped = wg_clamp_if(enabled, p, peer);
+    if capped != p {
+        tracing::info!(
+            peer = %peer,
+            shard_payload = capped,
+            unclamped = p,
+            "wire MTU: WG gate mode — shard payload capped to the cross-ISP-safe 1300-byte \
+             wire (in-tunnel MTU discovery can't see the WG encapsulation overhead)"
+        );
+    }
+    capped
+}
+
+/// The pure core of [`wg_clamp`], split out for tests (the flag is process-global).
+fn wg_clamp_if(enabled: bool, p: usize, peer: IpAddr) -> usize {
+    if enabled {
+        p.min(punktfunk_core::config::wg_safe_shard_payload_for(peer))
+    } else {
+        p
+    }
 }
 
 /// Sample the control connection's discovered MTU after the search has settled and turn it
@@ -632,6 +664,27 @@ mod tests {
     fn learned_budget_clamps() {
         // A WARP-shaped path: 1280-byte UDP budget → 1280 − 64 = 1216.
         assert_eq!(resolve(None, Some(1280), NO_JUMBO, V4), 1216);
+    }
+
+    /// WG gate mode caps the negotiated shard at the field-proven cross-ISP wire (1300):
+    /// v4 → 1300 − 28 − 64 = 1208, v6 → 1300 − 48 − 64 = 1188. An in-tunnel measurement
+    /// that overshoots (e.g. the 1404 the WG loopback path reports) is capped; a genuinely
+    /// tighter path keeps its smaller value; with the gate off nothing changes.
+    #[test]
+    fn wg_gate_caps_the_wire_at_1300() {
+        let cap_v4 = punktfunk_core::config::wg_safe_shard_payload_for(V4);
+        let cap_v6 = punktfunk_core::config::wg_safe_shard_payload_for(V6);
+        assert_eq!(cap_v4, 1208);
+        assert_eq!(cap_v6, 1188);
+        // The family default and an overshooting learned budget both cap.
+        assert_eq!(wg_clamp_if(true, mtu1500_shard_payload_for(V4), V4), cap_v4);
+        assert_eq!(wg_clamp_if(true, mtu1500_shard_payload_for(V6), V6), cap_v6);
+        assert_eq!(wg_clamp_if(true, 1340, V4), cap_v4); // the 1404-budget overshoot
+        // Anything already at or below the cap is kept as-is (a genuinely tighter path).
+        assert_eq!(wg_clamp_if(true, 1100, V4), 1100);
+        // Gate off: identity, even above the cap.
+        assert_eq!(wg_clamp_if(false, mtu1500_shard_payload_for(V4), V4), 1408);
+        assert_eq!(wg_clamp_if(false, 1340, V4), 1340);
     }
 
     #[test]

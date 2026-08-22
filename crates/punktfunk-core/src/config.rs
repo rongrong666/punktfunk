@@ -445,6 +445,25 @@ pub fn mtu1500_shard_payload_for(peer: core::net::IpAddr) -> usize {
 /// bottom out here instead of producing degenerate confetti-sized shards.
 pub const MIN_SHARD_PAYLOAD: usize = 512;
 
+/// WireGuard-tunnel safe on-wire IP MTU — field-proven on cross-ISP (跨运营商) paths, where the
+/// real bottleneck hop is frequently ~1400 (PPPoE / carrier tunnels) and fragmented UDP is
+/// dropped at a far higher rate than whole datagrams. QUIC's in-tunnel MTU discovery CANNOT see
+/// this: it measures the tunnel's inner budget (e.g. 1404) without the ~88 bytes of outer
+/// IP/UDP + WireGuard encapsulation the packet picks up before hitting the wire, so it settles
+/// at a value that fragments on every single video datagram. WG-mode sessions therefore clamp
+/// the negotiated shard payload to this proven-safe wire size instead of trusting the
+/// in-tunnel measurement (discovery itself is untouched). An operator override
+/// (`PUNKTFUNK_WIRE_MTU`) still wins over this clamp.
+pub const WG_SAFE_WIRE_MTU: usize = 1300;
+
+/// The WG-mode ceiling for the negotiated shard payload: [`WG_SAFE_WIRE_MTU`] minus the
+/// family's IP/UDP headers, the punktfunk header and crypto overhead (= 1208 over IPv4,
+/// 1188 over IPv6). On the wire that seals to a 1272-byte UDP payload, which the WG gate
+/// encapsulates into a ~1360-byte IP packet — comfortably under a ~1400 cross-ISP hop.
+pub fn wg_safe_shard_payload_for(peer: core::net::IpAddr) -> usize {
+    shard_payload_for_wire_mtu(WG_SAFE_WIRE_MTU, peer)
+}
+
 /// The sealed wire size of a video datagram carrying `shard_payload` bytes of shard — what
 /// actually leaves the socket as UDP payload (punktfunk header + shard + crypto overhead).
 pub const fn sealed_datagram_bytes(shard_payload: usize) -> usize {
