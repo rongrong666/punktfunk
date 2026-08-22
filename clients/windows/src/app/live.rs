@@ -430,15 +430,22 @@ pub(crate) fn live_face(tile: &Arc<LiveTile>, video_h: f64) -> Element {
 }
 
 /// The card's face with no live tile: a dark 16:9 placeholder the name strip overlays.
+/// Slightly lifted from pure black (28,28,34) so the tile still reads as a card against
+/// the page's dark backdrop, with a faint screen glyph marking it as a video area.
 pub(crate) fn placeholder_face(video_h: f64) -> Element {
-    use windows_reactor::*;
-    border(vstack(Vec::<Element>::new()))
-        .background(Color {
-            a: 255,
-            r: 18,
-            g: 18,
-            b: 22,
-        })
-        .height(video_h)
-        .into()
+    border(
+        text_block("🖥".to_string())
+            .font_size(22.0)
+            .opacity(0.25)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center),
+    )
+    .background(Color {
+        a: 255,
+        r: 28,
+        g: 28,
+        b: 34,
+    })
+    .height(video_h)
+    .into()
 }

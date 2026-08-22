@@ -134,26 +134,39 @@ fn host_tile(
         face = face.on_tapped(f);
     }
 
-    // The name strip: translucent dark so it reads over any picture. The status line rides
-    // under the name only while it carries information (connecting / a failure); "已连接"
-    // and silence render nothing.
+    // The name strip: translucent dark so it reads over any picture. The text is FORCED
+    // near-white — the strip sits on the always-dark video/placeholder face, so theme text
+    // colours (dark in light theme) would be invisible here. The status line rides under
+    // the name only while it carries information (connecting / a failure); "已连接" and
+    // silence render nothing.
     let mut strip_lines: Vec<Element> = vec![text_block(name.to_string())
         .font_size(13.0)
         .semibold()
+        .foreground(Color {
+            a: 255,
+            r: 255,
+            g: 255,
+            b: 255,
+        })
         .wrap()
         .into()];
     if let Some(s) = status_line.filter(|s| !s.is_empty() && s != "已连接") {
         strip_lines.push(
             text_block(s)
                 .font_size(11.0)
-                .foreground(ThemeRef::SecondaryText)
+                .foreground(Color {
+                    a: 190,
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                })
                 .wrap()
                 .into(),
         );
     }
     let strip = border(vstack(strip_lines).spacing(1.0))
         .background(Color {
-            a: 150,
+            a: 170,
             r: 10,
             g: 10,
             b: 14,
@@ -163,11 +176,28 @@ fn host_tile(
 
     let mut children: Vec<Element> = vec![face.into(), strip.into()];
     if let Some(m) = menu {
+        // The "⋯" rides a small translucent-dark chip: over live video a theme-coloured
+        // button glyph (dark in light theme) vanishes, so its foreground is forced white
+        // and the chip guarantees contrast against any picture.
         children.push(
-            m.horizontal_alignment(HorizontalAlignment::Right)
-                .vertical_alignment(VerticalAlignment::Top)
-                .margin(edges(0.0, 6.0, 6.0, 0.0))
-                .into(),
+            border(m.foreground(Color {
+                a: 255,
+                r: 255,
+                g: 255,
+                b: 255,
+            }))
+            .background(Color {
+                a: 120,
+                r: 10,
+                g: 10,
+                b: 14,
+            })
+            .corner_radius(14.0)
+            .padding(edges(10.0, 1.0, 10.0, 1.0))
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .vertical_alignment(VerticalAlignment::Top)
+            .margin(edges(0.0, 8.0, 8.0, 0.0))
+            .into(),
         );
     }
     let mut tile = card_flush(grid(children));
