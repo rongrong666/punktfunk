@@ -59,7 +59,11 @@ pf-wgtunnel = { path = "../../crates/pf-wgtunnel" }
 # correctness. ⛔ Do NOT try to collapse it with a blanket `[patch.crates-io] windows`: this rev
 # uses header-named features (`dxgi`, `combaseapi`) while a dozen other manifests still use the
 # old `Win32_*` namespace features, and the patch would break every one of them.
-windows-reactor = { git = "https://github.com/microsoft/windows-rs", rev = "acb5a1a7441033d9312b16842af02eb0c2b403dc" }
+windows-reactor = { git = "https://github.com/microsoft/windows-rs", rev = "acb5a1a7441033d9312b16842af02eb0c2b403dc", features = ["canvas"] }
+# Direct2D drawing types (Rect/ColorF/Bitmap) for the embedded screen-wall tiles — the
+# per-frame callback reactor's `animated_canvas` hands us draws decoded frames through these.
+# Same pinned rev as windows-reactor so their windows-core unifies (see above).
+windows-canvas = { git = "https://github.com/microsoft/windows-rs", rev = "acb5a1a7441033d9312b16842af02eb0c2b403dc" }
 # Win32 / DXGI for the GPU picker and the shell's window plumbing. Pulled from the SAME
 # windows-rs commit as windows-reactor so their `windows-core` unifies — the `IDXGISwapChain1`
 # we hand to `SwapChainPanelHandle::set_swap_chain` must satisfy reactor's `windows_core::Interface`.

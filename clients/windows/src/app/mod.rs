@@ -45,6 +45,7 @@ mod help;
 mod hosts;
 mod launcher_icons;
 mod licenses;
+mod live;
 mod os_icons;
 mod settings;
 mod speed;
@@ -82,9 +83,6 @@ pub(crate) enum Screen {
     Help,
     /// Per-host network speed test (probe burst + recommended bitrate).
     SpeedTest,
-    /// The screen wall: every connectable host streaming at once, each in its own tiled
-    /// session window; this screen is the wall's control surface (per-tile status + stop-all).
-    Wall,
 }
 
 /// The host we're about to connect to / pair with / speed-test (carried into those screens
@@ -167,10 +165,11 @@ pub(crate) struct Shared {
     /// Whether the live session child is a `--browse` console-UI run (vs a stream) — the
     /// session status page words itself accordingly. Set by each spawn.
     pub(crate) browse: std::sync::atomic::AtomicBool,
-    /// The screen wall (one `punktfunk-session --wall-spec` child + per-tile status) —
-    /// separate from `session` above, which stays the single-stream slot. The reader
-    /// thread updates tile status off the UI thread; `wall_rev` is what it bumps to get
-    /// the page re-rendered.
+    /// The screen wall (in-process preview sessions, one live tile per host) — separate
+    /// from `session` above, which stays the single-stream slot. The wall has no window of
+    /// its own: the hosts grid reads this and renders each card's face as the live picture.
+    /// Tile event pumps update status off the UI thread; `wall_rev` is what they bump to get
+    /// the grid re-rendered.
     pub(crate) wall: Mutex<Option<wall::WallState>>,
     pub(crate) wall_rev: std::sync::atomic::AtomicU64,
 }
@@ -624,6 +623,7 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                 add_anim,
                 hover,
                 hosts_rev,
+                wall_rev,
                 set_forget,
                 set_rename,
                 set_show_add,
@@ -655,9 +655,6 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
         Screen::Licenses => licenses::licenses_page(ctx, &set_screen),
         Screen::Help => help::help_page(&set_screen),
         Screen::SpeedTest => component(speed::speed_page, SpeedProps { svc, state: speed }),
-        // The wall's sessions own their tiled windows; this page is status + stop-all
-        // (no hooks — inline is sound, like the other status pages).
-        Screen::Wall => wall::wall_page(ctx, wall_rev, &set_screen, &set_wall_rev),
         // The stream runs in the punktfunk-session child's own window; this screen is a
         // status page (no hooks — inline is sound).
         Screen::Stream => stream::session_page(ctx, &hud),

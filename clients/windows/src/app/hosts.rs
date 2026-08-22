@@ -4,11 +4,13 @@
 //! This build has no mDNS discovery, no PIN pairing and no game library.
 
 use super::connect::{initiate, initiate_waking};
+use super::live;
 use super::speed::SpeedState;
 use super::style::*;
 use super::{Screen, Svc, Target};
 use crate::trust::{mint_pending_fp, KnownHost, KnownHosts, WgPeer};
 use std::collections::HashMap;
+use std::sync::Arc;
 use windows_reactor::*;
 
 /// Overflow-menu item labels — `on_item_clicked` reports the clicked item by its text.
@@ -71,6 +73,10 @@ pub(crate) struct HostsProps {
     /// state it already reads — pinning/unpinning a profile tile, which rewrites the
     /// known-hosts store behind the tiles (the hosts-page mirror of `settings_rev`).
     pub(crate) hosts_rev: u64,
+    /// The screen wall's re-render counter: a tile's event pump bumps it when a preview
+    /// connects / fails / ends, and the value is what re-renders this page (the tiles
+    /// themselves live in `Shared::wall`, read directly at render).
+    pub(crate) wall_rev: u64,
     pub(crate) set_forget: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_rename: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_show_add: AsyncSetState<bool>,
@@ -93,13 +99,19 @@ impl PartialEq for HostsProps {
             && self.add_anim == other.add_anim
             && self.hover == other.hover
             && self.hosts_rev == other.hosts_rev
+            && self.wall_rev == other.wall_rev
     }
 }
 
-/// A host tile. The tap-to-connect summary (monogram, name, address, status row) and the
-/// optional "…" menu button are SIBLINGS overlaid in one grid cell, never nested: WinUI bubbles
-/// `Tapped` out of buttons (reactor doesn't mark it handled), so a button inside the tap target
-/// would fire both its own click and the tile's connect (the old forget-also-connects bug).
+/// A host tile. The card face is the 16:9 video area — the host's LIVE picture while the
+/// screen wall owns a tile for it (drawn by `live::live_face`), else a dark placeholder —
+/// with only the host name overlaid at the bottom-left (on a translucent strip, with the
+/// tile's status while it says something) and the "…" menu at the top-right. Tap connects.
+///
+/// The tap target, the name strip and the "…" menu button are SIBLINGS overlaid in one grid
+/// cell, never nested: WinUI bubbles `Tapped` out of buttons (reactor doesn't mark it
+/// handled), so a tap target wrapping the menu would fire both its own click and the tile's
+/// connect (the old forget-also-connects bug).
 ///
 /// Hover renders the WinUI card pointer-over look — the card background lifts to the control
 /// hover fill while the pointer is inside the tile (tracked via `hover`, see `HostsProps`).
@@ -107,43 +119,54 @@ fn host_tile(
     id: &str,
     hover: &Hover,
     name: &str,
-    sub: &str,
-    status_row: Element,
+    status_line: Option<String>,
+    live: Option<Arc<live::LiveTile>>,
+    video_h: f64,
     menu: Option<Button>,
     on_tap: Option<Box<dyn Fn()>>,
 ) -> Element {
-    let mut summary = border(
-        vstack((
-            avatar(name)
-                .width(44.0)
-                .height(44.0)
-                .horizontal_alignment(HorizontalAlignment::Left),
-            text_block(name)
-                .font_size(15.0)
-                .semibold()
-                .wrap()
-                .margin(edges(0.0, 12.0, 0.0, 0.0)),
-            text_block(sub)
-                .font_size(12.0)
-                .font_family("Consolas")
-                .foreground(ThemeRef::SecondaryText)
-                .margin(edges(0.0, 2.0, 0.0, 0.0)),
-            status_row,
-        ))
-        .spacing(0.0),
-    )
-    .background(hit_test_backstop())
-    .padding(uniform(18.0));
+    let face: Element = match &live {
+        Some(t) => live::live_face(t, video_h),
+        None => live::placeholder_face(video_h),
+    };
+    let mut face = border(face);
     if let Some(f) = on_tap {
-        summary = summary.on_tapped(f);
+        face = face.on_tapped(f);
     }
 
-    let mut children: Vec<Element> = vec![summary.into()];
+    // The name strip: translucent dark so it reads over any picture. The status line rides
+    // under the name only while it carries information (connecting / a failure); "已连接"
+    // and silence render nothing.
+    let mut strip_lines: Vec<Element> = vec![text_block(name.to_string())
+        .font_size(13.0)
+        .semibold()
+        .wrap()
+        .into()];
+    if let Some(s) = status_line.filter(|s| !s.is_empty() && s != "已连接") {
+        strip_lines.push(
+            text_block(s)
+                .font_size(11.0)
+                .foreground(ThemeRef::SecondaryText)
+                .wrap()
+                .into(),
+        );
+    }
+    let strip = border(vstack(strip_lines).spacing(1.0))
+        .background(Color {
+            a: 150,
+            r: 10,
+            g: 10,
+            b: 14,
+        })
+        .padding(edges(10.0, 5.0, 10.0, 5.0))
+        .vertical_alignment(VerticalAlignment::Bottom);
+
+    let mut children: Vec<Element> = vec![face.into(), strip.into()];
     if let Some(m) = menu {
         children.push(
             m.horizontal_alignment(HorizontalAlignment::Right)
                 .vertical_alignment(VerticalAlignment::Top)
-                .margin(edges(0.0, 8.0, 8.0, 0.0))
+                .margin(edges(0.0, 6.0, 6.0, 0.0))
                 .into(),
         );
     }
@@ -182,7 +205,10 @@ pub(crate) struct Hover {    pub(crate) current: Option<String>,
 
 /// The status row at the bottom of a tile: the host's OS mark, presence dot + Online/Offline,
 /// plus a trust chip only where it says something (see [`status_row_with`]).
-#[allow(dead_code)] // the no-discovery build only renders the profile-carrying variant
+///
+/// Retired from the tile face (the wall-era card shows only the picture, name and "…" menu);
+/// kept for the profile-carrying variant's docs and a possible compact-mode return.
+#[allow(dead_code)]
 fn status_row(os: &str, online: Option<bool>, badge: Option<(&str, Pill)>) -> Element {
     status_row_with(os, online, badge, None)
 }
@@ -197,6 +223,9 @@ fn status_row(os: &str, online: Option<bool>, badge: Option<(&str, Pill)>) -> El
 /// only where it carries a decision ("Trusted" = TOFU without pairing, "PIN"/"Open" on a
 /// discovered host). The profile is a small dot in the profile's own colour plus its name
 /// in plain caption text — recognisable at a glance without competing with the host name.
+///
+/// Currently unused: the wall-era tile face dropped the status row (see `status_row`).
+#[allow(dead_code)]
 fn status_row_with(
     os: &str,
     online: Option<bool>,
@@ -576,6 +605,26 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     let window = cx.use_inner_size();
     let content_w = (window.width - 64.0).clamp(TILE_MIN_WIDTH, 1120.0);
     let cols = (((content_w + TILE_GAP) / (TILE_MIN_WIDTH + TILE_GAP)).floor() as usize).max(1);
+    // The card face is a 16:9 video area; its height derives from the tile width this grid
+    // actually gets, so every card in a row shares one geometry.
+    let tile_w =
+        ((content_w - cols.saturating_sub(1) as f64 * TILE_GAP) / cols as f64).max(160.0);
+    let video_h = (tile_w * 9.0 / 16.0).floor();
+    // The live wall, mapped for the tile loop below: fp_hex → its preview tile. Empty when
+    // the wall is off — cards then render their placeholder face.
+    let wall_tiles: std::collections::HashMap<String, Arc<live::LiveTile>> = {
+        let guard = ctx.shared.wall.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|w| {
+                w.tiles
+                    .iter()
+                    .map(|t| (t.fp_hex.clone(), t.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let wall_live = !wall_tiles.is_empty();
     let mut body: Vec<Element> = Vec::new();
 
     // Header: title block + the page actions. ONE labelled primary — Add host, in accent —
@@ -605,25 +654,29 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     })
                     .into()];
                 actions.push(
-                    icon_btn("屏幕墙", Symbol::FullScreen)
-                        .on_click({
-                            let (c, ss, st, swr) = (
-                                ctx.clone(),
-                                set_screen.clone(),
-                                set_status.clone(),
-                                props.set_wall_rev.clone(),
-                            );
-                            move || {
-                                // A live wall routes to its control page instead of
-                                // spawning a second one on top of the first.
-                                if c.shared.wall.lock().unwrap().is_none() {
-                                    super::wall::start_wall(&c, &ss, &st, &swr);
-                                } else {
-                                    ss.call(Screen::Wall);
-                                }
+                    icon_btn(
+                        if wall_live { "停止屏幕墙" } else { "屏幕墙" },
+                        if wall_live {
+                            Symbol::Cancel
+                        } else {
+                            Symbol::FullScreen
+                        },
+                    )
+                    .on_click({
+                        let (c, st, swr) =
+                            (ctx.clone(), set_status.clone(), props.set_wall_rev.clone());
+                        move || {
+                            // The wall is embedded in THIS grid now: the button toggles it —
+                            // start spins up every connectable host's preview tile, stop tears
+                            // the batch down; the cards re-render off the bump either way.
+                            if c.shared.wall.lock().unwrap().is_some() {
+                                super::wall::stop_wall(&c, &swr);
+                            } else {
+                                super::wall::start_wall(&c, &st, &swr);
                             }
-                        })
-                        .into(),
+                        }
+                    })
+                    .into(),
                 );
                 actions.push(
                     icon_btn("键盘快捷键", Symbol::Keyboard)
@@ -858,28 +911,19 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             };
             let (ctx2, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
             let pinned_base = target.clone();
+            // This host's live preview tile, when the wall owns one — the card's face becomes
+            // its picture, and the tile's status rides under the name while it says something.
+            let live_tile = wall_tiles.get(&k.fp_hex).cloned();
+            let live_status = live_tile
+                .as_ref()
+                .map(|t| t.status.lock().unwrap().clone());
             tiles.push(host_tile(
                 &k.fp_hex,
                 &hover,
                 &k.name,
-                &format!("{}:{}", k.addr, k.port),
-                status_row_with(
-                    &k.os,
-                    online,
-                    // Paired is the resting state — no chip; TOFU-only trust and WireGuard
-                    // mode are worth one each.
-                    if k.wg.is_some() {
-                        Some(("WG", Pill::Info))
-                    } else {
-                        (!k.paired).then_some(("已信任", Pill::Info))
-                    },
-                    // The dot carries the profile's own colour where it has one —
-                    // that is what makes two bound hosts tell apart at a glance.
-                    k.profile_id
-                        .as_ref()
-                        .and_then(|id| profiles.iter().find(|(pid, _, _)| pid == id))
-                        .map(|(_, name, accent)| (name.as_str(), accent.clone())),
-                ),
+                live_status,
+                live_tile,
+                video_h,
                 Some(menu),
                 Some(Box::new(move || {
                     // Saved host with a known MAC that isn't advertising: fire a wake packet and
@@ -904,7 +948,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             // pair, speed test, wake, edit, forget, and pinning itself — stays on the primary
             // tile's menu, the one place you decide it.
             for id in &k.pinned_profiles {
-                let Some((id, name, accent)) = profiles.iter().find(|(pid, ..)| pid == id) else {
+                let Some((id, name, _accent)) = profiles.iter().find(|(pid, ..)| pid == id) else {
                     continue;
                 };
                 let (ctx3, ss3, st3) = (ctx.clone(), set_screen.clone(), set_status.clone());
@@ -961,18 +1005,12 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     // Its own hover key: two tiles for one host must not light up together.
                     &format!("{}#{id}", k.fp_hex),
                     &hover,
-                    &k.name,
-                    &format!("{}:{}", k.addr, k.port),
-                    status_row_with(
-                        &k.os,
-                        online,
-                        if k.wg.is_some() {
-                            Some(("WG", Pill::Info))
-                        } else {
-                            (!k.paired).then_some(("已信任", Pill::Info))
-                        },
-                        Some((name.as_str(), accent.clone())),
-                    ),
+                    // A pinned tile is a host+profile shortcut: the name says both. No live
+                    // face — a preview tile belongs to the host's primary card.
+                    &format!("{} · {name}", k.name),
+                    None,
+                    None,
+                    video_h,
                     Some(pinned_menu),
                     Some(Box::new(move || {
                         if can_wake {

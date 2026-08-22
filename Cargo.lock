@@ -3683,6 +3683,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows 0.62.2 (git+https://github.com/microsoft/windows-rs?rev=acb5a1a7441033d9312b16842af02eb0c2b403dc)",
+ "windows-canvas",
  "windows-reactor",
  "windows-reactor-setup",
  "winresource",

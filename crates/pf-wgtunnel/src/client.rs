@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -58,6 +59,18 @@ struct Shared {
     /// local listen ports (see `ClientConfig::quic_target_port`).
     quic_svc: u16,
     data_svc: u16,
+    /// Set when run under [`run_client_stoppable`]: every blocking recv then runs with a
+    /// timeout and every loop re-checks this flag, so the relay unwinds (and releases its
+    /// loopback ports) when the owner — an in-process screen wall — is torn down.
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Relaxed))
+    }
 }
 
 fn send_wg(shared: &Shared, pkt: &[u8]) -> io::Result<()> {
@@ -72,15 +85,28 @@ fn wg_reader(shared: Arc<Shared>) {
         let n = match shared.wg.recv(&mut buf) {
             Ok(n) => n,
             Err(e) => {
+                // A read timeout is only the stop-check cadence (set when stoppable).
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                    if shared.stopped() {
+                        return;
+                    }
+                    continue;
+                }
                 // UDP WSAECONNRESET (10054) = ICMP port-unreachable for a
                 // previous send (server rebooting etc.), not a socket fault.
                 if e.kind() != io::ErrorKind::ConnectionReset {
                     eprintln!("[wgtunnel-client] wg recv: {e}");
                 }
+                if shared.stopped() {
+                    return;
+                }
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
         };
+        if shared.stopped() {
+            return;
+        }
         let datagram = buf[..n].to_vec();
         let mut data: &[u8] = &datagram;
         loop {
@@ -135,11 +161,24 @@ fn local_reader(shared: Arc<Shared>, kind: u8, svc_port: u16) {
         let (n, src) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
             Err(e) => {
+                // A read timeout is only the stop-check cadence (set when stoppable).
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                    if shared.stopped() {
+                        return;
+                    }
+                    continue;
+                }
                 eprintln!("[wgtunnel-client] local recv (kind {kind}): {e}");
+                if shared.stopped() {
+                    return;
+                }
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
         };
+        if shared.stopped() {
+            return;
+        }
         shared.flows.lock().unwrap().insert((kind, src.port()), src);
         let inner = ippkt::build_udp(CLIENT_IP, src.port(), HOST_IP, svc_port, &buf[..n]);
         let _ = encapsulate_and_send(&shared.tunn, &inner, &|pkt| send_wg(&shared, pkt));
@@ -148,10 +187,31 @@ fn local_reader(shared: Arc<Shared>, kind: u8, svc_port: u16) {
 
 /// Run the relay forever. Blocks the calling thread.
 pub fn run_client(cfg: ClientConfig) -> io::Result<()> {
+    run_client_impl(cfg, None)
+}
+
+/// Run the relay until `stop` is set, then unwind every thread and release the loopback
+/// ports. Blocks the calling thread. For an in-process owner (the shell's embedded screen
+/// wall) that tears the relay down without exiting — unlike [`run_client`], whose threads
+/// and ports live as long as the process.
+pub fn run_client_stoppable(cfg: ClientConfig, stop: Arc<AtomicBool>) -> io::Result<()> {
+    run_client_impl(cfg, Some(stop))
+}
+
+fn run_client_impl(cfg: ClientConfig, stop: Option<Arc<AtomicBool>>) -> io::Result<()> {
     let wg = crate::udp_bind((Ipv4Addr::UNSPECIFIED, 0).into())?;
     wg.connect(cfg.server)?;
     let quic_sock = crate::udp_bind(cfg.listen_quic)?;
     let data_sock = crate::udp_bind(cfg.listen_data)?;
+    // Stoppable relays poll: a read timeout is what lets each blocked reader re-check the
+    // flag (Windows has no clean "unblock another thread's recv" short of closing the
+    // socket, and closing first would race an in-flight decrypt).
+    if stop.is_some() {
+        let t = Some(Duration::from_millis(250));
+        wg.set_read_timeout(t)?;
+        quic_sock.set_read_timeout(t)?;
+        data_sock.set_read_timeout(t)?;
+    }
     eprintln!(
         "[wgtunnel-client] {} <- quic {} data {} (server {})",
         cfg.server,
@@ -178,6 +238,7 @@ pub fn run_client(cfg: ClientConfig) -> io::Result<()> {
         data_svc: cfg.data_target_port,
         quic_sock,
         data_sock,
+        stop,
     });
 
     // Kick off the handshake immediately so the first datagrams have a
@@ -201,9 +262,13 @@ pub fn run_client(cfg: ClientConfig) -> io::Result<()> {
     let dp = shared.data_svc;
     thread::spawn(move || local_reader(s3, KIND_DATA, dp));
 
-    // Timer thread: handshake retransmits, keepalives, session rotation.
+    // Timer thread: handshake retransmits, keepalives, session rotation — and, when
+    // stoppable, the loop whose exit drops the last Shared and unwinds the relay.
     loop {
         thread::sleep(Duration::from_millis(250));
+        if shared.stopped() {
+            return Ok(());
+        }
         let mut dst = [0u8; 2048];
         if let TunnResult::WriteToNetwork(pkt) = shared.tunn.update_timers(&mut dst) {
             let v = pkt.to_vec();
