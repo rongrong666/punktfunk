@@ -90,21 +90,17 @@ enum RtGpuMode {
     Realtime,
 }
 
-/// Resolve the [`RtGpuMode`] ladder. Default **OFF**: no canonical IDD driver raises its
-/// swap-chain device's GPU priority, and a 2026-08 field A/B on an RX 9070 XT convicted our
-/// REALTIME raise as the amplifier of a metronomic ~1.8 s capture-stall class — every ~1.8 s
-/// EVERY process's presents stopped for 150–800 ms while the GPU stayed responsive (a starved
-/// present path, not a stalled engine); clearing the raise removed the metronome entirely.
-/// The raise was added as speculative "outranks GPU contention" hardening (branch-2 of the
-/// disturbance-immunity program) whose CPU half — MMCSS / TIME_CRITICAL on this thread — is the
-/// part that addressed the observed delivery holes and REMAINS in force; the GPU half never had
-/// a measured win and now has a measured loss, so it is opt-in on every vendor (NVIDIA is
-/// untested in either direction, and a vendor-split default would double the support matrix on
-/// no evidence).
+/// Resolve the [`RtGpuMode`] ladder. Default **REALTIME** on this zh-wg fork (the v0.26
+/// behavior): upstream 0.28 turned the raise default-OFF after an RX 9070 XT field A/B
+/// convicted it of a metronomic ~1.8 s capture-stall class on AMD, but on this fork's NVIDIA
+/// hosts the raise is what keeps the swap-chain fed when a fullscreen-exclusive game saturates
+/// the GPU (at OFF the stream's fps collapses under motion; windowed mode is unaffected because
+/// DWM time-slices the GPU). AMD hosts that hit the metronome opt out with `PFVD_NO_RT_GPU=1`
+/// (or `PFVD_RT_GPU=off`), and `PFVD_RT_GPU=thread` selects the graduated middle rung.
 ///
-/// Precedence: the old opt-OUT (`PFVD_NO_RT_GPU`, any value) wins over the new opt-IN — a field
-/// box that carried it through the default-ON era must keep meaning OFF no matter what is set
-/// beside it. Both directions stay A/B-able without a rebuild.
+/// Precedence: the old opt-OUT (`PFVD_NO_RT_GPU`, any value) still WINS over everything — a
+/// field box that carried it must keep meaning OFF no matter what is set beside it. Both
+/// directions stay A/B-able without a rebuild.
 fn rt_gpu_mode() -> RtGpuMode {
     use std::sync::OnceLock;
     static MODE: OnceLock<RtGpuMode> = OnceLock::new();
@@ -113,9 +109,10 @@ fn rt_gpu_mode() -> RtGpuMode {
             return RtGpuMode::Off;
         }
         match std::env::var_os("PFVD_RT_GPU") {
-            None => RtGpuMode::Off,
             Some(v) if v.eq_ignore_ascii_case("thread") => RtGpuMode::GpuThread,
-            Some(_) => RtGpuMode::Realtime,
+            Some(v) if v.eq_ignore_ascii_case("off") => RtGpuMode::Off,
+            // zh-wg fork: unset (and any other value) = REALTIME, the v0.26 default.
+            _ => RtGpuMode::Realtime,
         }
     })
 }

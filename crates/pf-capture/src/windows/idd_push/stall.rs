@@ -545,9 +545,10 @@ impl StallWatch {
                     "off (PFVD_NO_RT_GPU)"
                 } else {
                     match std::env::var_os("PFVD_RT_GPU") {
-                        None => "off (default)",
                         Some(v) if v.eq_ignore_ascii_case("thread") => "gpu-thread (+7)",
-                        Some(_) => "REALTIME (PFVD_RT_GPU)",
+                        Some(v) if v.eq_ignore_ascii_case("off") => "off (PFVD_RT_GPU=off)",
+                        // zh-wg fork: the driver default is REALTIME again (v0.26 behavior).
+                        _ => "REALTIME (default)",
                     }
                 };
                 let rt_gpu_host = match std::env::var("PUNKTFUNK_GPU_PRIORITY_CLASS")
@@ -556,9 +557,10 @@ impl StallWatch {
                 {
                     Some("off") => "off",
                     Some("normal") => "normal",
-                    Some("realtime") => "REALTIME (pinned)",
+                    Some("high") => "high",
                     Some("auto") => "auto (gated REALTIME upgrade)",
-                    _ => "high (default)",
+                    // zh-wg fork: REALTIME is the default here.
+                    _ => "REALTIME (default)",
                 };
                 tracing::warn!(
                     period_s = format!("{:.2}", period.as_secs_f64()),

@@ -166,15 +166,19 @@ enum PrioMode {
     Auto,
 }
 
-/// Resolve `PUNKTFUNK_GPU_PRIORITY_CLASS` (`off|normal|high|realtime|auto`, default **high**).
+/// Resolve `PUNKTFUNK_GPU_PRIORITY_CLASS` (`off|normal|high|realtime|auto`, default **realtime**
+/// on this zh-wg fork — see below).
 /// D3DKMT_SCHEDULINGPRIORITYCLASS: IDLE 0, BELOW_NORMAL 1, NORMAL 2, ABOVE_NORMAL 3, HIGH 4,
 /// REALTIME 5. `realtime` pins REALTIME statically (no gate — the operator owns the hazard);
-/// `auto` is the T2.3 gated-REALTIME mode, opt-in since the 2026-08-12 field A/B convicted the
-/// REALTIME upgrade of its own metronomic stall class on AMD (see [`PrioMode::Auto`]) — HIGH is
-/// the Sunshine/Apollo-parity lever that delivered the original decisive win, and the default
-/// must not hold REALTIME anywhere (the same inversion as the vdisplay driver's `PFVD_RT_GPU`
-/// ladder, which fixed the faster ~1.8 s metronome the same day). Unrecognized values read as
-/// the default, not as `auto` — a typo must not opt a box into the hazard.
+/// `auto` is the T2.3 gated-REALTIME mode; `high` opts back into the upstream 0.28+ default.
+///
+/// zh-wg fork: upstream 0.28 (6a506a8fa) moved the default auto -> high after an RX 9070 XT
+/// field A/B convicted REALTIME of a metronomic stall class on AMD. Field testing on THIS fork's
+/// NVIDIA hosts showed the opposite trade: at HIGH, a fullscreen-exclusive game saturating the
+/// GPU starves the capture/encode queues and the stream's fps collapses under motion (windowed
+/// is unaffected because DWM time-slices the GPU) — the v0.26 behavior (REALTIME) is smooth.
+/// So the fork restores REALTIME as the default; AMD hosts that hit the ~3.6 s metronome can
+/// opt out with `PUNKTFUNK_GPU_PRIORITY_CLASS=high`.
 fn configured_gpu_priority_mode() -> PrioMode {
     match std::env::var("PUNKTFUNK_GPU_PRIORITY_CLASS")
         .ok()
@@ -182,10 +186,10 @@ fn configured_gpu_priority_mode() -> PrioMode {
     {
         Some("off") => PrioMode::Off,
         Some("normal") => PrioMode::Static(2),
-        Some("realtime") => PrioMode::Static(5),
+        Some("high") => PrioMode::Static(4),
         Some("auto") => PrioMode::Auto,
-        // `high`, unset, and anything unrecognized all land on the HIGH default.
-        _ => PrioMode::Static(4),
+        // `realtime`, unset, and anything unrecognized all land on the REALTIME default (zh-wg).
+        _ => PrioMode::Static(5),
     }
 }
 
