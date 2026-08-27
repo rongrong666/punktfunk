@@ -130,7 +130,9 @@ fn host_tile(
     video_h: f64,
     menu: Option<Button>,
     on_tap: Option<Box<dyn Fn()>>,
-    select: Option<(bool, Box<dyn Fn()>)>,
+    // (checked, enabled, on_toggle) — the group-control tick chip. Disabled while the wall
+    // runs (its tiles were started from the selection; changing it mid-wall would lie).
+    select: Option<(bool, bool, Box<dyn Fn()>)>,
 ) -> Element {
     let face: Element = match &live {
         Some(t) => live::live_face(t, video_h),
@@ -182,49 +184,50 @@ fn host_tile(
         .vertical_alignment(VerticalAlignment::Bottom);
 
     let mut children: Vec<Element> = vec![face.into(), strip.into()];
-    if let Some((checked, on_toggle)) = select {
-        // The group-control tick, top-left: a custom chip rather than the CheckBox widget
-        // because it sits over live video in BOTH themes (the widget's glyph would be
-        // dark-on-dark in the light theme). A sibling of the tap face, never nested — WinUI
-        // bubbles Tapped (see the "…" menu's note above).
-        children.push(
-            border(
-                text_block(if checked { "✓" } else { "" })
-                    .font_size(12.0)
-                    .bold()
-                    .foreground(Color {
-                        a: 255,
-                        r: 255,
-                        g: 255,
-                        b: 255,
-                    })
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .vertical_alignment(VerticalAlignment::Center),
-            )
-            .width(22.0)
-            .height(22.0)
-            .background(if checked {
-                Color {
-                    a: 235,
-                    r: 0,
-                    g: 120,
-                    b: 212,
-                }
-            } else {
-                Color {
-                    a: 120,
-                    r: 10,
-                    g: 10,
-                    b: 14,
-                }
-            })
-            .corner_radius(4.0)
-            .on_tapped(on_toggle)
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .vertical_alignment(VerticalAlignment::Top)
-            .margin(edges(8.0, 8.0, 0.0, 0.0))
-            .into(),
-        );
+    if let Some((checked, enabled, on_toggle)) = select {
+        // The group-control tick, top-left: white-translucent in both states (checked just
+        // fills brighter + ✓), readable over any video in either theme. A sibling of the tap
+        // face, never nested — WinUI bubbles Tapped (see the "…" menu's note above). While
+        // the wall runs the selection is locked (its tiles were started FROM it), so the
+        // chip dims and ignores taps.
+        let mut chip = border(
+            text_block(if checked { "✓" } else { "" })
+                .font_size(12.0)
+                .bold()
+                .foreground(Color {
+                    a: 255,
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                })
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center),
+        )
+        .width(22.0)
+        .height(22.0)
+        .background(Color {
+            a: if checked { 76 } else { 26 },
+            r: 255,
+            g: 255,
+            b: 255,
+        })
+        .border_brush(Color {
+            a: 150,
+            r: 255,
+            g: 255,
+            b: 255,
+        })
+        .border_thickness(uniform(1.0))
+        .corner_radius(4.0)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .vertical_alignment(VerticalAlignment::Top)
+        .margin(edges(8.0, 8.0, 0.0, 0.0));
+        if enabled {
+            chip = chip.on_tapped(on_toggle);
+        } else {
+            chip = chip.opacity(0.35);
+        }
+        children.push(chip.into());
     }
     if let Some(m) = menu {
         // The "⋯" rides a small translucent-dark chip: over live video a theme-coloured
@@ -774,7 +777,12 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 actions.push(
                     check_box(all_selected)
                         .content("全选")
-                        .tooltip("勾选/取消全部主机——屏幕墙与群控只作用于勾选的机器")
+                        .tooltip(if wall_live {
+                            "屏幕墙运行中，选择已锁定——先停止屏幕墙再调整"
+                        } else {
+                            "勾选/取消全部主机——屏幕墙与群控只作用于勾选的机器"
+                        })
+                        .enabled(!wall_live)
                         .on_checked({
                             let (c, shr) = (ctx.clone(), props.set_hosts_rev.clone());
                             let rev = props.hosts_rev;
@@ -1053,11 +1061,13 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 .map(|t| t.status.lock().unwrap().clone());
             // The group-control tick chip (top-left). Toggling mutates the shared selection
             // and bumps hosts_rev — the chip's handler is backend-wired, like the flyout's.
-            let select: Option<(bool, Box<dyn Fn()>)> = {
+            // Locked while the wall runs (its tiles were started FROM the selection).
+            let select: Option<(bool, bool, Box<dyn Fn()>)> = {
                 let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
                 let key = host_key.clone();
                 Some((
                     group_selected.contains(&host_key),
+                    !wall_live,
                     Box::new(move || {
                         {
                             let mut g = c.shared.group.lock().unwrap();
@@ -1071,12 +1081,21 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             };
             // A live wall tile already IS the connection: tapping its card opens the enlarged
             // group-control view rather than dialing a second session (which the host would
-            // read as this client's reconnect and preempt the tile with).
+            // read as this client's reconnect and preempt the tile with). The enlarge restarts
+            // the tile at the overlay's 10 Mbps / high-cap spec; closing drops it back.
             let on_tap: Box<dyn Fn()> = if live_tile.is_some() {
                 let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
+                let swr = props.set_wall_rev.clone();
                 let key = host_key.clone();
                 Box::new(move || {
                     c.shared.group.lock().unwrap().enlarged = Some(key.clone());
+                    super::wall::restart_tile(
+                        &c,
+                        &key,
+                        live::ENLARGED_BITRATE_KBPS,
+                        live::ENLARGED_CAP,
+                        &swr,
+                    );
                     shr.call(rev + 1);
                 })
             } else {
@@ -1516,8 +1535,23 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             Some(tile) => {
                 let close = {
                     let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
+                    let swr = props.set_wall_rev.clone();
                     move || {
-                        c.shared.group.lock().unwrap().enlarged = None;
+                        {
+                            let mut g = c.shared.group.lock().unwrap();
+                            g.enlarged = None;
+                        }
+                        // Back to the grid share: the wall's clamped per-tile bitrate and the
+                        // 640-wide converter cap (enlarging raised both for the overlay).
+                        let grid_kbps =
+                            (c.settings.lock().unwrap().bitrate_kbps).clamp(800, 3_000);
+                        super::wall::restart_tile(
+                            &c,
+                            &enlarged_id,
+                            grid_kbps,
+                            live::PREVIEW_WIDTH,
+                            &swr,
+                        );
                         shr.call(rev + 1);
                     }
                 };

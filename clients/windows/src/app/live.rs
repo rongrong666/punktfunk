@@ -63,7 +63,7 @@ pub(crate) struct LiveTile {
 /// DOWNSAMPLES by an integer step to about [`PREVIEW_WIDTH`] across — nearest-neighbour on
 /// the luma grid, which is exactly right for a monitoring tile and keeps the scalar pass at
 /// its old 640×360 cost no matter the source size.
-fn i420_to_bgra(frame: &pf_client_core::video::CpuPlanarFrame) -> Bgra {
+fn i420_to_bgra(frame: &pf_client_core::video::CpuPlanarFrame, cap: u32) -> Bgra {
     let (cw, ch) = frame.plane_dims(1);
     planes_to_bgra_scaled(
         frame.width,
@@ -74,7 +74,7 @@ fn i420_to_bgra(frame: &pf_client_core::video::CpuPlanarFrame) -> Bgra {
         cw as usize,
         ch as usize,
         frame.color,
-        PREVIEW_WIDTH,
+        cap,
     )
 }
 
@@ -147,8 +147,15 @@ fn planes_to_bgra_scaled(
 }
 
 /// The stream resolution a tile asks for is the host's OWN (see [`start_tile`]); this is now
-/// only the CONVERTER's output cap (a tile never displays larger).
+/// only the CONVERTER's output cap for GRID tiles (a tile never displays larger). The
+/// enlarged group-control view runs its tile at [`ENLARGED_CAP`] instead.
 pub(crate) const PREVIEW_WIDTH: u32 = 640;
+/// The converter output cap for an ENLARGED tile (the overlay shows it ~1300+ px wide, so the
+/// 640 grid cap reads soft). 1600 keeps the scalar CSC and the software decode affordable.
+pub(crate) const ENLARGED_CAP: u32 = 1600;
+/// The enlarged tile's stream bitrate: 10 Mbps, per the operator's spec — grid tiles stay on
+/// the wall's clamped share.
+pub(crate) const ENLARGED_BITRATE_KBPS: u32 = 10_000;
 
 /// Start one host's preview session (+ its WG relay when the host is WG-mode; `relay` is the
 /// pre-allocated consecutive loopback pair). `notify` fires (off the UI thread) whenever the
@@ -158,6 +165,7 @@ pub(crate) fn start_tile(
     host: &crate::trust::KnownHost,
     relay: Option<(u16, u16)>,
     bitrate_kbps: u32,
+    cap: u32,
     identity: (String, String),
     notify: Arc<dyn Fn() + Send + Sync>,
 ) -> std::result::Result<Arc<LiveTile>, String> {
@@ -370,7 +378,7 @@ pub(crate) fn start_tile(
                     }
                     if let Some(frame) = newest {
                         if let DecodedImage::Cpu(planar) = frame.image {
-                            *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar));
+                            *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar, cap));
                         }
                     } else {
                         std::thread::sleep(Duration::from_millis(15));
