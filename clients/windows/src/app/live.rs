@@ -350,9 +350,21 @@ pub(crate) fn start_tile(
                             *tile.connector.lock().unwrap() = Some(connector.clone());
                             *tile.status.lock().unwrap() = "已连接".to_string();
                         }
-                        // The pump's ~1 Hz stats window — the overlay's diagnostic strip reads
-                        // it (fps / mbps / per-stage latency / loss). Bump so the strip moves.
+                        // The pump's ~1 Hz stats window. While the tile is enlarged it ALSO
+                        // goes to the log — the overlay's on-screen strip was removed per the
+                        // operator, but the numbers remain the ground truth for lag reports.
                         SessionEvent::Stats(s) => {
+                            if tile.cap.load(Ordering::Relaxed) != PREVIEW_WIDTH {
+                                tracing::info!(
+                                    tile = %tile.name,
+                                    fps = s.fps,
+                                    mbps = s.mbps,
+                                    decode_ms = s.decode_ms,
+                                    host_net_ms = s.host_net_ms,
+                                    lost = s.lost,
+                                    "enlarged tile stats"
+                                );
+                            }
                             *tile.stats.lock().unwrap() = Some(s);
                         }
                         SessionEvent::Failed { msg, .. } => {
@@ -472,31 +484,6 @@ pub(crate) fn set_quality(tile: &LiveTile, bitrate_kbps: u32, cap: u32) {
     }
 }
 
-/// Live-switch the stream's refresh rate (`request_mode` — no reconnect; the host answers
-/// with an IDR at the new rate). The enlarged control view runs at 60 Hz, halving the
-/// 30 Hz grid's frame-pacing latency; closing returns to 30.
-pub(crate) fn set_refresh(tile: &LiveTile, hz: u32) {
-    let (w, h, cur) = *tile.mode.lock().unwrap();
-    if cur == hz {
-        return;
-    }
-    let ok = tile
-        .connector
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|c| {
-            c.request_mode(Mode {
-                width: w,
-                height: h,
-                refresh_hz: hz,
-            })
-            .is_ok()
-        });
-    if ok {
-        *tile.mode.lock().unwrap() = (w, h, hz);
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -298,7 +298,9 @@ fn host_tile(
                         r: 255,
                         g: 255,
                         b: 255,
-                    }),
+                    })
+                    .width(20.0)
+                    .height(20.0),
             )
             .background(Color {
                 a: 120,
@@ -306,11 +308,11 @@ fn host_tile(
                 g: 10,
                 b: 14,
             })
-            .corner_radius(14.0)
-            .padding(edges(10.0, 1.0, 10.0, 1.0))
+            .corner_radius(10.0)
+            .padding(edges(2.0, 0.0, 2.0, 0.0))
             .horizontal_alignment(HorizontalAlignment::Right)
             .vertical_alignment(VerticalAlignment::Top)
-            .margin(edges(0.0, 8.0, 46.0, 0.0))
+            .margin(edges(0.0, 8.0, 34.0, 0.0))
             .into(),
         );
     }
@@ -331,8 +333,8 @@ fn host_tile(
                 g: 10,
                 b: 14,
             })
-            .corner_radius(14.0)
-            .padding(edges(10.0, 1.0, 10.0, 1.0))
+            .corner_radius(10.0)
+            .padding(edges(2.0, 0.0, 2.0, 0.0))
             .horizontal_alignment(HorizontalAlignment::Right)
             .vertical_alignment(VerticalAlignment::Top)
             .margin(edges(0.0, 8.0, 8.0, 0.0))
@@ -991,6 +993,8 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 button("")
                     .icon(Symbol::More)
                     .subtle()
+                    .width(20.0)
+                    .height(20.0)
                     .tooltip("更多选项")
                     .automation_name("更多选项")
                     .menu_flyout({
@@ -1186,8 +1190,11 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
                     let key = host_key.clone();
                     let on_enlarge: Box<dyn Fn()> = Box::new(move || {
+                        // Bitrate + converter cap only. NO request_mode refresh switch: the
+                        // 30↔60 Hz live mode change rebuilt the host's capture/encoder in
+                        // place and left the session degraded (the tile stayed choppy even
+                        // after closing the overlay). The grid's 30 Hz is measured-smooth.
                         live::set_quality(&t, live::ENLARGED_BITRATE_KBPS, live::ENLARGED_CAP);
-                        live::set_refresh(&t, 60);
                         c.shared.group.lock().unwrap().enlarged = Some(key.clone());
                         shr.call(rev + 1);
                     });
@@ -1668,7 +1675,6 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             });
                         if let Some(t) = tile {
                             live::set_quality(&t, grid_kbps, live::PREVIEW_WIDTH);
-                            live::set_refresh(&t, 30);
                         }
                         shr.call(rev + 1);
                     }
