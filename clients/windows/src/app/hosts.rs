@@ -294,9 +294,7 @@ fn host_tile(
                         r: 255,
                         g: 255,
                         b: 255,
-                    })
-                    .width(20.0)
-                    .height(20.0),
+                    }),
             )
             .background(Color {
                 a: 120,
@@ -412,6 +410,10 @@ fn open_control_window(
         // preference (that setting is for the couch/primary session, not a panel that
         // must share the screen with the wall).
         p.overrides.fullscreen_on_stream = Some(false);
+        // Desktop (absolute, uncaptured) mouse model: the pointer moves freely over the
+        // control window, which is what lets the client mirror its position onto the other
+        // ticked hosts in 群控 (capture mode pins the pointer and nothing can be mirrored).
+        p.overrides.mouse_mode = Some("desktop".to_string());
         let (w, h) = host
             .last_mode
             .map(|(w, h, _)| (Some(w), Some(h)))
@@ -430,11 +432,23 @@ fn open_control_window(
     };
     let child = crate::spawn::SessionChild::default();
     *ctx.shared.session.lock().unwrap() = child.clone();
+    {
+        let mut g = ctx.shared.group.lock().unwrap();
+        g.control_window = Some(key.clone());
+        // The session's window title (its own naming contract: "Punktfunk · <host label>") —
+        // the mirror hooks find the window by it for the pointer mapping.
+        g.control_title = Some(format!("Punktfunk · {}", host.name));
+    }
     let (c, swr) = (ctx.clone(), set_wall_rev.clone());
     let key2 = key.clone();
     let r = crate::spawn::spawn_session(&host.addr, host.port, &fp_arg, 15, None, Some(pid), child, move |event| {
         if matches!(event, crate::spawn::SpawnEvent::Exited { .. }) {
             crate::shell_window::restore();
+            {
+                let mut g = c.shared.group.lock().unwrap();
+                g.control_window = None;
+                g.control_title = None;
+            }
             // The wall is still up → put this host's preview tile back.
             if c.shared.wall.lock().unwrap().is_some() {
                 super::wall::restart_tile(&c, &key2, &swr);
@@ -1118,8 +1132,6 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 button("")
                     .icon(Symbol::More)
                     .subtle()
-                    .width(20.0)
-                    .height(20.0)
                     .tooltip("更多选项")
                     .automation_name("更多选项")
                     .menu_flyout({

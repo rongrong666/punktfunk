@@ -41,6 +41,12 @@ pub(crate) struct GroupState {
     /// card face's enter/exit handlers). With 群控 on this makes the grid itself a control
     /// surface: keys/wheel broadcast while the pointer rides any selected tile.
     pub(crate) pointer_tile: Option<String>,
+    /// The open 主控 control window's host id + its exact window title ("Punktfunk · name").
+    /// With 群控 on, input aimed at that window is mirrored onto every OTHER ticked host —
+    /// the 连连控 "放大主视图同步" behaviour: the control host gets input natively from its
+    /// own session, the mirrors reach the rest.
+    pub(crate) control_window: Option<String>,
+    pub(crate) control_title: Option<String>,
 }
 
 /// The live broadcast set: 群控 on → the selected hosts' live tiles (or every live tile when
@@ -73,11 +79,13 @@ fn targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
     }
 }
 
-/// True while any control surface is live: the overlay is open, or (群控 on) the pointer is
-/// over a control-eligible grid tile. The cheap gate every hook runs before doing any work.
+/// True while any control surface is live: the (retired) overlay is open, or 群控 on with
+/// the pointer over a control-eligible grid tile, or 群控 on with the control window open.
+/// The cheap gate every hook runs before doing any work.
 fn active(shared: &Shared) -> bool {
     let g = shared.group.lock().unwrap();
-    g.enlarged.is_some() || (g.broadcast && g.pointer_tile.is_some())
+    g.enlarged.is_some()
+        || (g.broadcast && (g.pointer_tile.is_some() || g.control_window.is_some()))
 }
 
 fn send_all(shared: &Shared, kind: InputKind, code: u32, x: i32, y: i32, flags: u32) {
@@ -91,6 +99,21 @@ fn send_all(shared: &Shared, kind: InputKind, code: u32, x: i32, y: i32, flags: 
     };
     for t in targets(shared) {
         live::send_input(&t, &ev);
+    }
+}
+
+/// Send one event to an explicit tile set (the control-window mirror set).
+fn send_to(targets: &[Arc<live::LiveTile>], kind: InputKind, code: u32, x: i32, y: i32, flags: u32) {
+    let ev = InputEvent {
+        kind,
+        _pad: [0; 3],
+        code,
+        x,
+        y,
+        flags,
+    };
+    for t in targets {
+        live::send_input(t, &ev);
     }
 }
 
@@ -262,6 +285,84 @@ fn send_combo_one(t: &live::LiveTile, vk: u32) {
     }
 }
 
+// ── Control-window mirroring (群控主视图同步) ─────────────────────────────────────────
+
+/// The mirror set while the control window is foreground: every selected live tile EXCEPT
+/// the control host's own (it receives the session's native input — mirroring it too would
+/// double every event).
+pub(crate) fn mirror_targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
+    let excluded = shared.group.lock().unwrap().control_window.clone();
+    batch_targets(shared)
+        .into_iter()
+        .filter(|t| Some(&t.host_id) != excluded.as_ref())
+        .collect()
+}
+
+/// Which of our windows is foreground.
+#[cfg(windows)]
+#[derive(PartialEq)]
+enum Foreground {
+    /// The shell (title "Punktfunk") — grid tiles control via their own reactor handlers.
+    Shell,
+    /// The 主控 control session window (its recorded title).
+    Control,
+    Other,
+}
+
+#[cfg(windows)]
+fn foreground_title() -> String {
+    use windows::Win32::winuser::{GetForegroundWindow, GetWindowTextW};
+    // SAFETY: GetForegroundWindow returns a borrowed handle valid for the call;
+    // GetWindowTextW writes into our fixed buffer and returns its length.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 256];
+        let n = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
+#[cfg(windows)]
+fn foreground(shared: &Shared) -> Foreground {
+    let title = foreground_title();
+    if title == "Punktfunk" {
+        return Foreground::Shell;
+    }
+    let ctl = shared.group.lock().unwrap().control_title.clone();
+    if ctl.as_deref().is_some_and(|t| t == title) {
+        return Foreground::Control;
+    }
+    Foreground::Other
+}
+
+/// The control window's CLIENT area in screen coordinates (the session window is all video)
+/// — the pointer mapping reference for mirroring. `None` when the window isn't found.
+#[cfg(windows)]
+fn control_client_rect(shared: &Shared) -> Option<(i32, i32, u32, u32)> {
+    use windows::Win32::windef::{POINT, RECT};
+    use windows::Win32::winuser::{ClientToScreen, FindWindowW, GetClientRect};
+    let title = shared.group.lock().unwrap().control_title.clone()?;
+    let mut wide: Vec<u16> = title.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: FindWindowW takes our null-terminated buffer; GetClientRect/ClientToScreen
+    // write our stack values against the returned window handle.
+    unsafe {
+        let hwnd = FindWindowW(None, windows::core::PCWSTR(wide.as_ptr()));
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let mut pt = POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(hwnd, &mut pt);
+        let (w, h) = ((rc.right - rc.left).max(1) as u32, (rc.bottom - rc.top).max(1) as u32);
+        Some((pt.x, pt.y, w, h))
+    }
+}
+
 /// Install the process-lifetime low-level hooks on their own message-loop thread. Idempotent
 /// — the hosts page calls this once at startup; later calls are no-ops.
 pub(crate) fn install(shared: &Arc<Shared>) {
@@ -276,25 +377,6 @@ pub(crate) fn install(shared: &Arc<Shared>) {
     });
 }
 
-/// Our top-level window's raw handle value (HWND isn't Send/Sync in this pinned windows
-/// crate, so the cache holds the address as usize), found once by its (unique) title — the
-/// foreground gate for the hooks, so keys aimed at another app are never mirrored onto the
-/// controlled hosts.
-#[cfg(windows)]
-fn our_window() -> usize {
-    use std::sync::OnceLock;
-    use windows::Win32::winuser::FindWindowW;
-    static HWND_CACHE: OnceLock<usize> = OnceLock::new();
-    *HWND_CACHE
-        .get_or_init(|| unsafe { FindWindowW(None, windows::core::w!("Punktfunk")) }.0 as usize)
-}
-
-#[cfg(windows)]
-fn foreground_is_us() -> bool {
-    use windows::Win32::winuser::GetForegroundWindow;
-    let ours = our_window();
-    ours != 0 && unsafe { GetForegroundWindow() }.0 as usize == ours
-}
 
 #[cfg(windows)]
 unsafe fn hook_loop(shared: Arc<Shared>) {
@@ -308,21 +390,35 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
             let ptr = HOOK_SHARED.with(|s| s.get());
             if code == HC_ACTION && !ptr.is_null() {
                 let shared = &*ptr;
-                if active(shared) && foreground_is_us() {
-                    let kb = &*(l.0 as *const KBDLLHOOKSTRUCT);
-                    let (down, up) = (
-                        matches!(w.0 as i32, WM_KEYDOWN | WM_SYSKEYDOWN),
-                        matches!(w.0 as i32, WM_KEYUP | WM_SYSKEYUP),
-                    );
-                    if down || up {
-                        send_all(
-                            shared,
-                            if down { InputKind::KeyDown } else { InputKind::KeyUp },
-                            kb.vkCode,
-                            0,
-                            0,
-                            0,
+                let broadcast = shared.group.lock().unwrap().broadcast;
+                if broadcast {
+                    // Shell: mirror only while the pointer rides a control-eligible tile.
+                    // Control window: mirror everything to the OTHER ticked hosts (its own
+                    // host gets the session's native input).
+                    let mirror = match foreground(shared) {
+                        Foreground::Shell => {
+                            shared.group.lock().unwrap().pointer_tile.is_some()
+                                .then(|| batch_targets(shared))
+                        }
+                        Foreground::Control => Some(mirror_targets(shared)),
+                        Foreground::Other => None,
+                    };
+                    if let Some(ts) = mirror {
+                        let kb = &*(l.0 as *const KBDLLHOOKSTRUCT);
+                        let (down, up) = (
+                            matches!(w.0 as i32, WM_KEYDOWN | WM_SYSKEYDOWN),
+                            matches!(w.0 as i32, WM_KEYUP | WM_SYSKEYUP),
                         );
+                        if down || up {
+                            send_to(
+                                &ts,
+                                if down { InputKind::KeyDown } else { InputKind::KeyUp },
+                                kb.vkCode,
+                                0,
+                                0,
+                                0,
+                            );
+                        }
                     }
                 }
             }
@@ -336,21 +432,130 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
             let ptr = HOOK_SHARED.with(|s| s.get());
             if code == HC_ACTION && !ptr.is_null() {
                 let shared = &*ptr;
-                let wheel = matches!(w.0 as i32, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
-                if wheel && active(shared) && foreground_is_us() {
-                    let inside = {
-                        let g = shared.group.lock().unwrap();
-                        g.enlarged.is_some() || (g.broadcast && g.pointer_tile.is_some())
-                    };
-                    if inside {
-                        let ms = &*(l.0 as *const MSLLHOOKSTRUCT);
-                        let delta = ((ms.mouseData >> 16) & 0xffff) as i16 as i32;
-                        if delta != 0 {
-                            // The wire carries WHEEL_DELTA(120) units, positive = up / right
-                            // (pf-presenter's on_wheel contract); code 0 = vertical, 1 = horizontal.
-                            let axis = if w.0 as i32 == WM_MOUSEWHEEL { 0 } else { 1 };
-                            send_all(shared, InputKind::MouseScroll, axis, delta, 0, 0);
+                if active(shared) {
+                    let msg = w.0 as i32;
+                    let ms = &*(l.0 as *const MSLLHOOKSTRUCT);
+                    match foreground(shared) {
+                        // Shell: the grid's own reactor handlers do moves/buttons; the hook
+                        // only carries the wheel (no reactor event exists for it).
+                        Foreground::Shell => {
+                            let wheel =
+                                matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
+                            if wheel {
+                                let inside = {
+                                    let g = shared.group.lock().unwrap();
+                                    g.enlarged.is_some()
+                                        || (g.broadcast && g.pointer_tile.is_some())
+                                };
+                                if inside {
+                                    let delta =
+                                        ((ms.mouseData >> 16) & 0xffff) as i16 as i32;
+                                    if delta != 0 {
+                                        // WHEEL_DELTA(120) units, positive = up / right;
+                                        // code 0 = vertical, 1 = horizontal.
+                                        let axis = if msg == WM_MOUSEWHEEL { 0 } else { 1 };
+                                        send_all(
+                                            shared,
+                                            InputKind::MouseScroll,
+                                            axis,
+                                            delta,
+                                            0,
+                                            0,
+                                        );
+                                    }
+                                }
+                            }
                         }
+                        // The control window is another PROCESS (punktfunk-session); nothing
+                        // reactor-side sees its input, so the hook mirrors everything:
+                        // pointer moves mapped through its client rect, buttons, wheel — onto
+                        // the other ticked hosts (its own host is fed by the session itself).
+                        Foreground::Control
+                            if shared.group.lock().unwrap().broadcast =>
+                        {
+                            let ts = mirror_targets(shared);
+                            if !ts.is_empty() {
+                                match msg {
+                                    WM_MOUSEMOVE => {
+                                        if let Some((x0, y0, cw, ch)) =
+                                            control_client_rect(shared)
+                                        {
+                                            let (rx, ry) =
+                                                (ms.pt.x - x0, ms.pt.y - y0);
+                                            if rx >= 0 && ry >= 0
+                                                && rx < cw as i32
+                                                && ry < ch as i32
+                                            {
+                                                send_to(
+                                                    &ts,
+                                                    InputKind::MouseMoveAbs,
+                                                    0,
+                                                    rx,
+                                                    ry,
+                                                    ((cw & 0xffff) << 16)
+                                                        | (ch & 0xffff),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN
+                                    | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {
+                                        if let Some((x0, y0, cw, ch)) =
+                                            control_client_rect(shared)
+                                        {
+                                            let (rx, ry) =
+                                                (ms.pt.x - x0, ms.pt.y - y0);
+                                            if rx >= 0 && ry >= 0
+                                                && rx < cw as i32
+                                                && ry < ch as i32
+                                            {
+                                                let btn = match msg {
+                                                    WM_LBUTTONDOWN | WM_LBUTTONUP => 1,
+                                                    WM_MBUTTONDOWN | WM_MBUTTONUP => 2,
+                                                    _ => 3,
+                                                };
+                                                let down = matches!(
+                                                    msg,
+                                                    WM_LBUTTONDOWN
+                                                        | WM_RBUTTONDOWN
+                                                        | WM_MBUTTONDOWN
+                                                );
+                                                send_to(
+                                                    &ts,
+                                                    if down {
+                                                        InputKind::MouseButtonDown
+                                                    } else {
+                                                        InputKind::MouseButtonUp
+                                                    },
+                                                    btn,
+                                                    0,
+                                                    0,
+                                                    0,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                                        let delta =
+                                            ((ms.mouseData >> 16) & 0xffff) as i16 as i32;
+                                        if delta != 0 {
+                                            let axis =
+                                                if msg == WM_MOUSEWHEEL { 0 } else { 1 };
+                                            send_to(
+                                                &ts,
+                                                InputKind::MouseScroll,
+                                                axis,
+                                                delta,
+                                                0,
+                                                0,
+                                            );
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
