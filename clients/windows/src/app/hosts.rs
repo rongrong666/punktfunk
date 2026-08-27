@@ -437,19 +437,29 @@ fn open_control_window(
     ctx.shared.group.lock().unwrap().control_window = Some(key.clone());
     let (c, swr) = (ctx.clone(), set_wall_rev.clone());
     let key2 = key.clone();
-    let r = crate::spawn::spawn_session_at(&host.addr, host.port, &fp_arg, 15, None, Some(pid), false, child, move |event| {
-        if matches!(event, crate::spawn::SpawnEvent::Exited { .. }) {
-            crate::shell_window::restore();
-            c.shared.group.lock().unwrap().control_window = None;
-            // The wall is still up → put this host's preview tile back.
-            if c.shared.wall.lock().unwrap().is_some() {
-                super::wall::restart_tile(&c, &key2, &swr);
+    // Spawn off the UI thread, after a beat: the tile stopped above still holds its WG relay
+    // loopback pair for ~250–400 ms, and the plan's relay probe must not see it as taken
+    // (it was — every spawn raced it and died on bind, os error 10048, the "闪退").
+    let (addr, port, st) = (host.addr.clone(), host.port, set_status.clone());
+    std::thread::Builder::new()
+        .name(format!("control-spawn-{key}"))
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let r = crate::spawn::spawn_session_at(&addr, port, &fp_arg, 15, None, Some(pid), false, child, move |event| {
+                if matches!(event, crate::spawn::SpawnEvent::Exited { .. }) {
+                    crate::shell_window::restore();
+                    c.shared.group.lock().unwrap().control_window = None;
+                    // The wall is still up → put this host's preview tile back.
+                    if c.shared.wall.lock().unwrap().is_some() {
+                        super::wall::restart_tile(&c, &key2, &swr);
+                    }
+                }
+            });
+            if let Err(e) = r {
+                st.call(format!("拉起主控窗口失败：{e}"));
             }
-        }
-    });
-    if let Err(e) = r {
-        set_status.call(format!("拉起主控窗口失败：{e}"));
-    }
+        })
+        .ok();
 }
 
 /// The hover-tracking pair `host_tile` needs: the currently hovered tile id + its root setter.

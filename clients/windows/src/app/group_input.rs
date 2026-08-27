@@ -367,7 +367,9 @@ fn control_client_rect() -> Option<(i32, i32, u32, u32)> {
     }
     FOUND.with(|f| f.set(0));
     // SAFETY: EnumWindows with our live callback; LPARAM unused.
-    unsafe { EnumWindows(Some(walker), LPARAM(0)) };
+    unsafe {
+        let _ = EnumWindows(Some(walker), LPARAM(0));
+    }
     let raw = FOUND.with(|f| f.get());
     if raw == 0 {
         return None;

@@ -621,12 +621,23 @@ impl ResolvedSpec {
 /// sessions each need their own pair; the default pair comes first, keeping a single session
 /// byte-identical to before. Public so a multi-spawn front-end (the screen wall) can allocate
 /// pairs deterministically across its own batch instead of racing [`free_relay_ports`].
-pub const WG_RELAY_PORT_CANDIDATES: [(u16, u16); 5] = [
+pub const WG_RELAY_PORT_CANDIDATES: [(u16, u16); 16] = [
     (9777, 9778),
     (19777, 19778),
     (29777, 29778),
     (39777, 39778),
     (49777, 49778),
+    (59777, 59778),
+    (10770, 10771),
+    (11770, 11771),
+    (12770, 12771),
+    (13770, 13771),
+    (14770, 14771),
+    (15770, 15771),
+    (16770, 16771),
+    (17770, 17771),
+    (18770, 18771),
+    (19770, 19771),
 ];
 
 /// The first candidate pair not in `used` whose UDP sockets are both free right now; `None`
