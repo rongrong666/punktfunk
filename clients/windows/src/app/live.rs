@@ -259,7 +259,8 @@ pub(crate) fn start_tile(
         bitrate_kbps,
         audio_channels: 2,
         audio_format: "opus".into(),
-        preferred_codec: 0,
+        // Prefer AV1 (see allow_software_av1 below); 0 = no preference for hosts without it.
+        preferred_codec: punktfunk_core::quic::CODEC_AV1,
         exclude_codecs: 0,
         // 8-bit SDR only — a preview tile is small, and 10-bit/HDR would buy nothing.
         video_caps: 0,
@@ -285,6 +286,10 @@ pub(crate) fn start_tile(
         stats_verbosity: trust::StatsVerbosity::Off,
         phase_lock: false,
         latch_grid: Arc::new(LatchGrid::default()),
+        // Tiles decode on the CPU: prefer AV1 (rav1d is multi-threaded; openh264 is
+        // single-threaded and could not hold 1440p30 — the overlay lag). Hosts without
+        // AV1 fall back to H.264 via resolve_codec as before.
+        allow_software_av1: true,
     };
     let mut handle = pf_client_core::session::start(params);
     let events = handle.events.clone();

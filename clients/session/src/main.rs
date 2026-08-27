@@ -496,6 +496,7 @@ mod session_main {
             // these params) and folded into ~1 Hz PhaseReports by the session pump.
             phase_lock,
             latch_grid: std::sync::Arc::new(pf_client_core::session::LatchGrid::default()),
+            allow_software_av1: false,
         }
     }
 

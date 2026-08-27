@@ -143,6 +143,14 @@ pub struct SessionParams {
     pub phase_lock: bool,
     /// The presenter-written latch grid the pump's reports are computed from.
     pub latch_grid: Arc<LatchGrid>,
+    /// Allow advertising AV1 with only the SOFTWARE rung behind it (zh-wg screen-wall tiles):
+    /// upstream's `decodable_codecs_for` strips AV1 without hardware decode because a 4K AV1
+    /// stream is not CPU-survivable — but a tile streams ≤1440p30, where rav1d's MULTI-threaded
+    /// decode beats openh264's single-threaded H.264 by a wide margin (the wall's tiles lagged
+    /// behind live on H.264; input stayed instant because it never touched the decode path).
+    /// Pair with `preferred_codec = CODEC_AV1`; hosts without AV1 resolve to H.264 as before.
+    /// Every non-tile caller leaves this false (upstream behavior unchanged).
+    pub allow_software_av1: bool,
 }
 
 /// The presenter's display-latch grid, shared presenter → pump (the `force_software`
@@ -799,6 +807,13 @@ fn pump(
         // rung at all, so advertising HEVC would promise what this build cannot keep.
         &params.decoder,
     ) & !params.exclude_codecs;
+    // zh-wg wall tiles: re-admit AV1 on the software rung (rav1d is multi-threaded; the
+    // hardware gate exists for 4K, a tile never decodes that). See SessionParams.
+    let advertised_codecs = if params.allow_software_av1 {
+        advertised_codecs | punktfunk_core::quic::CODEC_AV1
+    } else {
+        advertised_codecs
+    };
     if params.exclude_codecs != 0 {
         tracing::info!(
             excluded = params.exclude_codecs,
