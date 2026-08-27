@@ -280,9 +280,11 @@ pub(crate) fn start_tile(
         audio: false,
         // No local cursor rendering in a tile — the host composites the pointer.
         cursor_forward: false,
-        // Software on purpose: N hardware decoders would contend for one GPU, and the tile
-        // sizes keep the CPU cost modest.
-        decoder: "software".into(),
+        // "auto" — hardware when the GPU has it (the D3d11 frames are read back to CPU BGRA
+        // for the canvas; see hw_readback), software (rav1d/openh264) as the ladder's
+        // fallback. Software-pinned tiles decoded every frame on CPU cores and the enlarged
+        // 60 Hz/10M control view could not hold cadence (decode p50 hit the frame interval).
+        decoder: "auto".into(),
         launch: None,
         vulkan: None,
         pin: trust::parse_hex32(&host.fp_hex),
@@ -408,9 +410,20 @@ pub(crate) fn start_tile(
                     if tile.stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if let DecodedImage::Cpu(planar) = newest.image {
-                        let cap = tile.cap.load(Ordering::Relaxed);
-                        *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar, cap));
+                    let cap = tile.cap.load(Ordering::Relaxed);
+                    match newest.image {
+                        DecodedImage::Cpu(planar) => {
+                            *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar, cap));
+                        }
+                        // Hardware decode (the "auto" ladder's D3D11VA rung): the slot texture
+                        // is already BGRA — read it back, downsampled to the same cap.
+                        #[cfg(windows)]
+                        DecodedImage::D3d11(d) => {
+                            if let Some(b) = hw_readback::to_bgra(&d, cap) {
+                                *tile.latest.lock().unwrap() = Some(b);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             })
@@ -635,4 +648,166 @@ pub(crate) fn placeholder_face(video_h: f64) -> Element {
     })
     .height(video_h)
     .into()
+}
+
+// ── Hardware-decode → CPU readback (zh-wg) ────────────────────────────────────────────
+//
+// Tiles run the "auto" decoder ladder now, so a capable client GPU decodes AV1/H.264 in
+// hardware (rav1d/openh264 stay as the fallback rungs). The D3D11VA rung delivers its frame
+// as an NT shared HANDLE to a slot texture that is ALREADY BGRA8 sRGB (the rung's video
+// processor did the CSC) — this module opens that handle, takes the slot's keyed mutex
+// (key 0, the ring's own convention), copies to a staging texture and maps the rows out.
+// One device per tile pump thread (thread_local: D3D11 immediate contexts are not
+// thread-safe to share). Failure answers None — the frame drops and the next one retries.
+#[cfg(windows)]
+mod hw_readback {
+    use super::Bgra;
+    use pf_client_core::video::D3d11Frame;
+    use windows::Win32::d3d11::*;
+    use windows::Win32::d3dcommon::D3D_DRIVER_TYPE_HARDWARE;
+    use windows::Win32::dxgi::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC, IDXGIKeyedMutex};
+    use windows::Win32::winnt::HANDLE;
+    use windows::core::Interface;
+
+    struct Rb {
+        device: ID3D11Device1,
+        ctx: ID3D11DeviceContext,
+        /// The staging texture, keyed by the size it was created for (stream resizes rebuild).
+        staging: Option<(ID3D11Texture2D, u32, u32)>,
+    }
+
+    std::thread_local! {
+        static RB: std::cell::RefCell<Option<Option<Rb>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Read the slot back at at most `cap` pixels across (the same fractional nearest
+    /// sampling the I420 path uses — a grid tile never uploads full-res pixels to its
+    /// canvas).
+    pub(super) fn to_bgra(frame: &D3d11Frame, cap: u32) -> Option<Bgra> {
+        // The HDR pass-through ring is RGB10A2 — tiles negotiate 8-bit SDR (video_caps 0),
+        // so it never occurs here; refuse rather than misread it as BGRA8.
+        if frame.rgb10 {
+            return None;
+        }
+        RB.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(Rb::new());
+            }
+            slot.as_mut()?.as_mut()?.read(frame, cap)
+        })
+    }
+
+    impl Rb {
+        fn new() -> Option<Rb> {
+            // SAFETY: a plain D3D11CreateDevice call over live stack out-params.
+            unsafe {
+                let mut dev: Option<ID3D11Device> = None;
+                let mut ctx: Option<ID3D11DeviceContext> = None;
+                let hr = D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    Default::default(),
+                    0,
+                    None,
+                    D3D11_SDK_VERSION as u32,
+                    Some(&mut dev),
+                    None,
+                    Some(&mut ctx),
+                );
+                if hr.is_err() {
+                    return None;
+                }
+                Some(Rb {
+                    device: dev?.cast().ok()?,
+                    ctx: ctx?,
+                    staging: None,
+                })
+            }
+        }
+
+        fn read(&mut self, frame: &D3d11Frame, cap: u32) -> Option<Bgra> {
+            let (w, h) = (frame.width, frame.height);
+            // SAFETY: every call is a documented D3D11/DXGI API over values that are live for
+            // the call: the NT handle names the ring slot (its owner keeps the texture alive;
+            // the keyed mutex synchronises our read against the decoder's next write), the
+            // staging texture is ours, and the mapped range is read row-bounded and unmapped
+            // before return.
+            unsafe {
+                let tex: ID3D11Texture2D = self
+                    .device
+                    .OpenSharedResource1(HANDLE(frame.handle as *mut core::ffi::c_void))
+                    .ok()?;
+                let need_new =
+                    !matches!(&self.staging, Some((_, sw, sh)) if *sw == w && *sh == h);
+                if need_new {
+                    let desc = D3D11_TEXTURE2D_DESC {
+                        Width: w,
+                        Height: h,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ as u32,
+                        MiscFlags: 0,
+                    };
+                    let mut st: Option<ID3D11Texture2D> = None;
+                    if self.device.CreateTexture2D(&desc, None, Some(&mut st)).is_err() {
+                        return None;
+                    }
+                    self.staging = Some((st?, w, h));
+                }
+                let (staging, ..) = self.staging.as_ref()?;
+                // The ring's keyed-mutex contract (key 0, both sides — the decode-side
+                // acquire is video_d3d11's own): hold it across the copy so the read never
+                // races the decoder's next VideoProcessorBlt into the same slot.
+                let mutex: IDXGIKeyedMutex = tex.cast().ok()?;
+                if mutex.AcquireSync(0, 16).is_err() {
+                    return None;
+                }
+                self.ctx.CopyResource(staging, &tex);
+                let _ = mutex.ReleaseSync(0);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                if self
+                    .ctx
+                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .is_err()
+                {
+                    return None;
+                }
+                // Fractional nearest-neighbour downsample to ≤ cap across (same sampling the
+                // I420 converter uses), straight out of the mapped rows.
+                let (w, h) = (w as usize, h as usize);
+                let (ow, oh) = if w > cap.max(1) as usize {
+                    let ow = cap as usize;
+                    (ow, (h * ow / w).max(1))
+                } else {
+                    (w, h)
+                };
+                let mut pixels = vec![0u8; ow * oh * 4];
+                let src = mapped.pData as *const u8;
+                let pitch = mapped.RowPitch as usize;
+                let mut dst = pixels.as_mut_ptr();
+                for orow in 0..oh {
+                    let srow = src.add(orow * h / oh * pitch);
+                    for ocol in 0..ow {
+                        let v = (srow.add(ocol * w / ow * 4) as *const u32).read_unaligned();
+                        (dst as *mut u32).write_unaligned(v);
+                        dst = dst.add(4);
+                    }
+                }
+                self.ctx.Unmap(staging, 0);
+                Some(Bgra {
+                    pixels,
+                    width: ow as u32,
+                    height: oh as u32,
+                })
+            }
+        }
+    }
 }
