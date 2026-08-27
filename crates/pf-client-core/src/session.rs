@@ -151,6 +151,10 @@ pub struct SessionParams {
     /// Pair with `preferred_codec = CODEC_AV1`; hosts without AV1 resolve to H.264 as before.
     /// Every non-tile caller leaves this false (upstream behavior unchanged).
     pub allow_software_av1: bool,
+    /// zh-wg wall tiles only: this embedder consumes D3d11 frames by CPU readback, so the
+    /// D3D11VA rung must not be gated on the presenter's Vulkan win32-import capability
+    /// (`Decoder::new`'s `d3d11_without_import`). Meaningless without `decoder = "auto"`.
+    pub d3d11_cpu_readback: bool,
 }
 
 /// The presenter's display-latch grid, shared presenter → pump (the `force_software`
@@ -1001,6 +1005,7 @@ fn pump(
             &params.decoder,
             params.vulkan.as_ref(),
             stream_format,
+            params.d3d11_cpu_readback,
         )
     };
     #[cfg(not(all(any(target_os = "linux", windows), feature = "pyrowave")))]
@@ -1009,6 +1014,7 @@ fn pump(
         &params.decoder,
         params.vulkan.as_ref(),
         stream_format,
+        params.d3d11_cpu_readback,
     );
     let mut decoder = match built {
         Ok(d) => d,

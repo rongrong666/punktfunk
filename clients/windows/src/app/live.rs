@@ -302,6 +302,7 @@ pub(crate) fn start_tile(
         // single-threaded and could not hold 1440p30 — the overlay lag). Hosts without
         // AV1 fall back to H.264 via resolve_codec as before.
         allow_software_av1: true,
+            d3d11_cpu_readback: true,
     };
     let mut handle = pf_client_core::session::start(params);
     let events = handle.events.clone();

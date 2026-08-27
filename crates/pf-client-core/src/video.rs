@@ -1801,6 +1801,10 @@ impl Decoder {
         pref: &str,
         vk: Option<&VulkanDecodeDevice>,
         stream: StreamFormat,
+        // zh-wg wall tiles: the embedder consumes D3d11 frames by reading the shared
+        // texture back to CPU (app/live.rs hw_readback) — no presenter Vulkan import is
+        // needed, so the rung must not be gated on `vk.d3d11_import` when this is set.
+        d3d11_without_import: bool,
     ) -> Result<Decoder> {
         let stored = resolve_decoder_pref(std::env::var("PUNKTFUNK_DECODER").ok().as_deref(), pref);
         let choice = migrate_decoder_pref(&stored);
@@ -2079,7 +2083,9 @@ impl Decoder {
         // never reach the screen — that check is first, once.
         #[cfg(windows)]
         let d3d11_rung = |choice: &str| -> Result<Option<Backend>> {
-            let Some(v) = vk.filter(|v| v.d3d11_import) else {
+            let importless = d3d11_without_import && vk.is_none();
+            let v = vk.filter(|v| v.d3d11_import);
+            if v.is_none() && !importless {
                 // A PIN that cannot possibly work is worth saying out loud — a DXVA frame
                 // reaches the screen through the presenter's win32 import and nothing else,
                 // so without it this rung would decode into a texture no one can display.
@@ -2097,8 +2103,8 @@ impl Decoder {
                 match crate::video_d3d11_native::NativeD3d11Decoder::new(
                     codec,
                     stream,
-                    v.adapter_luid,
-                    v.d3d11_hdr10,
+                    v.and_then(|v| v.adapter_luid),
+                    v.is_some_and(|v| v.d3d11_hdr10),
                 ) {
                     Ok(d) => {
                         tracing::info!(
