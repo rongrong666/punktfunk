@@ -1,0 +1,291 @@
+//! Group control ("群控"): while the enlarged wall tile is open, the operator's keyboard and
+//! mouse are mirrored into every selected tile's session — one gesture lands on N hosts.
+//!
+//! Two capture lanes, because the two halves of input arrive differently in this shell:
+//!
+//! * **Pointer position and buttons** come from the overlay's reactor pointer handlers
+//!   (element-relative logical coordinates — exactly what the letterbox mapping wants) and
+//!   enter through [`pointer_move`] / [`pointer_button`].
+//! * **Wheel and keys** have no reactor event, so a dedicated thread holds a
+//!   `WH_MOUSE_LL` / `WH_KEYBOARD_LL` pair for the process's lifetime, gated cheaply on
+//!   "the overlay is open AND our window is foreground". Nothing is swallowed — the hooks
+//!   observe and mirror only (Ctrl+Alt+Del-level input can never be hooked anyway, and a
+//!   swallowed Alt+Tab would be worse than a local echo).
+//!
+//! Broadcast targets ([`targets`]): with 群控 on, every selected host's live tile (all live
+//! tiles when nothing is selected); with it off, just the enlarged tile. Every target gets
+//! the same NORMALIZED pointer position — hosts at different resolutions each map it onto
+//! their own screen, which is exactly what "do the same thing on all of them" means.
+
+use super::{Shared, live};
+use punktfunk_core::input::{InputEvent, InputKind};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+/// The group-control state, held in [`Shared::group`] (UI thread and hook thread both touch
+/// it — hence the Mutex). Selection keys are `KnownHost` record ids (see
+/// [`super::wall::host_key`]), stable across a first connect's fingerprint learn.
+#[derive(Default)]
+pub(crate) struct GroupState {
+    /// The ticked hosts (record ids) — the wall pulls up only these when non-empty, and they
+    /// are the 群控 broadcast set.
+    pub(crate) selected: std::collections::HashSet<String>,
+    /// 群控开关: input on the enlarged view broadcasts to every selected live tile. Off =
+    /// only the enlarged tile receives it (plain single-machine remote control).
+    pub(crate) broadcast: bool,
+    /// The enlarged tile's host id; `Some` = the overlay is open (the hooks' master gate).
+    pub(crate) enlarged: Option<String>,
+    /// The pointer was last seen inside the enlarged view's video area — the wheel hook's
+    /// gate (the LL hook knows only screen coordinates; the reactor's enter/exit answered
+    /// "inside?" already).
+    pub(crate) pointer_inside: bool,
+}
+
+/// The live broadcast set: 群控 on → the selected hosts' live tiles (or every live tile when
+/// nothing is selected); off → only the enlarged tile. Dead tiles drop out silently — a tile
+/// whose session ended simply stops receiving (its status text says why on its card).
+fn targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
+    let group = shared.group.lock().unwrap();
+    let wall = shared.wall.lock().unwrap();
+    let Some(w) = wall.as_ref() else {
+        return Vec::new();
+    };
+    if group.broadcast {
+        w.tiles
+            .iter()
+            .filter(|t| {
+                !t.dead.load(Ordering::SeqCst)
+                    && (group.selected.is_empty() || group.selected.contains(&t.host_id))
+            })
+            .cloned()
+            .collect()
+    } else {
+        group
+            .enlarged
+            .as_ref()
+            .and_then(|id| w.tiles.iter().find(|t| &t.host_id == id))
+            .filter(|t| !t.dead.load(Ordering::SeqCst))
+            .cloned()
+            .into_iter()
+            .collect()
+    }
+}
+
+/// True while the overlay is open: the cheap gate every hook runs before doing any work.
+fn active(shared: &Shared) -> bool {
+    shared.group.lock().unwrap().enlarged.is_some()
+}
+
+fn send_all(shared: &Shared, kind: InputKind, code: u32, x: i32, y: i32, flags: u32) {
+    let ev = InputEvent {
+        kind,
+        _pad: [0; 3],
+        code,
+        x,
+        y,
+        flags,
+    };
+    for t in targets(shared) {
+        live::send_input(&t, &ev);
+    }
+}
+
+/// The overlay video element's pointer move: `view_x/view_y` are element-relative logical
+/// coordinates; the enlarged tile's `fit` map (rewritten by its canvas on every draw) turns
+/// them into the host frame's pixel coordinates, which go on the wire as `MouseMoveAbs` with
+/// the frame extent in `flags` (the injector's documented mapping contract).
+pub(crate) fn pointer_move(shared: &Shared, view_x: f64, view_y: f64) {
+    let fit = {
+        let group = shared.group.lock().unwrap();
+        let wall = shared.wall.lock().unwrap();
+        group
+            .enlarged
+            .as_ref()
+            .and_then(|id| wall.as_ref()?.tiles.iter().find(|t| &t.host_id == id))
+            .and_then(|t| *t.fit.lock().unwrap())
+    };
+    let Some((ox, oy, scale, fw, fh)) = fit else {
+        return; // no frame drawn yet — nowhere to point at
+    };
+    let fx = ((view_x - ox) / scale).round().clamp(0.0, fw as f64) as i32;
+    let fy = ((view_y - oy) / scale).round().clamp(0.0, fh as f64) as i32;
+    send_all(
+        shared,
+        InputKind::MouseMoveAbs,
+        0,
+        fx,
+        fy,
+        ((fw & 0xffff) << 16) | (fh & 0xffff),
+    );
+}
+
+/// A mouse-button transition on the overlay video element. `code` is the wire's GameStream
+/// button id (1 left, 2 middle, 3 right — the same vocabulary `pf-presenter` sends).
+pub(crate) fn pointer_button(shared: &Shared, code: u32, down: bool) {
+    send_all(
+        shared,
+        if down {
+            InputKind::MouseButtonDown
+        } else {
+            InputKind::MouseButtonUp
+        },
+        code,
+        0,
+        0,
+        0,
+    );
+}
+
+/// The reactor's pointer events report the CURRENT button trio, not which one changed
+/// (`PointerEventInfo` has no per-button transition), so the transition is recovered by
+/// diffing against the last reported state. Called from the overlay's pressed AND released
+/// handlers (UI thread only — the thread_local is safe).
+pub(crate) fn pointer_buttons(shared: &Shared, left: bool, middle: bool, right: bool) {
+    use std::cell::Cell;
+    std::thread_local! {
+        static LAST: Cell<(bool, bool, bool)> = const { Cell::new((false, false, false)) };
+    }
+    let last = LAST.with(|l| l.replace((left, middle, right)));
+    for (was, now, code) in [(last.0, left, 1u32), (last.1, middle, 2), (last.2, right, 3)] {
+        if was != now {
+            pointer_button(shared, code, now);
+        }
+    }
+}
+
+/// The overlay video element's pointer enter/exit — the wheel hook's "is the cursor over the
+/// video" gate (the LL hook itself only knows screen coordinates, which would mean translating
+/// through DPI and window chrome; the reactor's own enter/exit already answered the question).
+pub(crate) fn set_pointer_inside(shared: &Shared, inside: bool) {
+    shared.group.lock().unwrap().pointer_inside = inside;
+}
+
+/// Install the process-lifetime low-level hooks on their own message-loop thread. Idempotent
+/// — the hosts page calls this once at startup; later calls are no-ops.
+pub(crate) fn install(shared: &Arc<Shared>) {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name("pf-group-input".into())
+            .spawn(move || unsafe { hook_loop(shared) })
+            .ok();
+    });
+}
+
+/// Our top-level window's raw handle value (HWND isn't Send/Sync in this pinned windows
+/// crate, so the cache holds the address as usize), found once by its (unique) title — the
+/// foreground gate for the hooks, so keys aimed at another app are never mirrored onto the
+/// controlled hosts.
+#[cfg(windows)]
+fn our_window() -> usize {
+    use std::sync::OnceLock;
+    use windows::Win32::winuser::FindWindowW;
+    static HWND_CACHE: OnceLock<usize> = OnceLock::new();
+    *HWND_CACHE
+        .get_or_init(|| unsafe { FindWindowW(None, windows::core::w!("Punktfunk")) }.0 as usize)
+}
+
+#[cfg(windows)]
+fn foreground_is_us() -> bool {
+    use windows::Win32::winuser::GetForegroundWindow;
+    let ours = our_window();
+    ours != 0 && unsafe { GetForegroundWindow() }.0 as usize == ours
+}
+
+#[cfg(windows)]
+unsafe fn hook_loop(shared: Arc<Shared>) {
+    use windows::Win32::minwindef::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::winuser::*;
+
+    unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SAFETY: `l` points at a live KBDLLHOOKSTRUCT for HC_ACTION (the LL-hook contract),
+        // and `ptr` is the Arc leaked for the process lifetime at hook install.
+        unsafe {
+            let ptr = HOOK_SHARED.with(|s| s.get());
+            if code == HC_ACTION && !ptr.is_null() {
+                let shared = &*ptr;
+                if active(shared) && foreground_is_us() {
+                    let kb = &*(l.0 as *const KBDLLHOOKSTRUCT);
+                    let (down, up) = (
+                        matches!(w.0 as i32, WM_KEYDOWN | WM_SYSKEYDOWN),
+                        matches!(w.0 as i32, WM_KEYUP | WM_SYSKEYUP),
+                    );
+                    if down || up {
+                        send_all(
+                            shared,
+                            if down { InputKind::KeyDown } else { InputKind::KeyUp },
+                            kb.vkCode,
+                            0,
+                            0,
+                            0,
+                        );
+                    }
+                }
+            }
+            CallNextHookEx(None, code, w, l)
+        }
+    }
+
+    unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SAFETY: same hook contract as `keyboard` — `l` is a live MSLLHOOKSTRUCT here.
+        unsafe {
+            let ptr = HOOK_SHARED.with(|s| s.get());
+            if code == HC_ACTION && !ptr.is_null() {
+                let shared = &*ptr;
+                let wheel = matches!(w.0 as i32, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
+                if wheel && active(shared) && foreground_is_us() {
+                    let inside = shared.group.lock().unwrap().pointer_inside;
+                    if inside {
+                        let ms = &*(l.0 as *const MSLLHOOKSTRUCT);
+                        let delta = ((ms.mouseData >> 16) & 0xffff) as i16 as i32;
+                        if delta != 0 {
+                            // The wire carries WHEEL_DELTA(120) units, positive = up / right
+                            // (pf-presenter's on_wheel contract); code 0 = vertical, 1 = horizontal.
+                            let axis = if w.0 as i32 == WM_MOUSEWHEEL { 0 } else { 1 };
+                            send_all(shared, InputKind::MouseScroll, axis, delta, 0, 0);
+                        }
+                    }
+                }
+            }
+            CallNextHookEx(None, code, w, l)
+        }
+    }
+
+    // The shared pointer both hooks read. A thread_local holding the Arc's raw pointer; the
+    // Arc itself is leaked for the process lifetime (the hooks live that long anyway).
+    std::thread_local! {
+        static HOOK_SHARED: std::cell::Cell<*const Shared> = const { std::cell::Cell::new(std::ptr::null()) };
+    }
+    HOOK_SHARED.with(|s| s.set(Arc::into_raw(shared)));
+
+    // SAFETY: hook install + the message pump are plain Win32 calls with valid args; the
+    // procs above uphold the LL-hook contract.
+    unsafe {
+        let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), None, 0);
+        let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0);
+        if kb.0.is_null() || ms.0.is_null() {
+            tracing::error!(
+                "group-control hooks failed to install — wheel/keys will not broadcast"
+            );
+            return;
+        }
+        let mut msg = MSG::default();
+        // LL hooks are delivered through this thread's message loop; it never exits (the hooks
+        // are process-lifetime by design, gated cheaply on the overlay being open).
+        loop {
+            let r = GetMessageW(&mut msg, None, 0, 0);
+            if r.0 <= 0 {
+                return;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Non-Windows builds carry no hooks (the whole module is only reached from the Windows
+/// shell); keep the API surface compiling there.
+#[cfg(not(windows))]
+unsafe fn hook_loop(_shared: Arc<Shared>) {}

@@ -34,8 +34,10 @@ pub(crate) struct Bgra {
 /// callback communicate through.
 pub(crate) struct LiveTile {
     pub(crate) name: String,
-    /// The saved record's fingerprint key — the hosts grid maps a card to its tile by this.
-    pub(crate) fp_hex: String,
+    /// The saved record's stable id (`KnownHost::id`, else addr:port) — the grid maps a card
+    /// to its tile by this, and it's the group-control selection key: stable across the
+    /// pending→real fingerprint learn a first connect performs, which fp_hex is not.
+    pub(crate) host_id: String,
     /// "连接中…" → "已连接" → an error/ended reason — plain text, rendered as-is.
     pub(crate) status: Mutex<String>,
     pub(crate) dead: AtomicBool,
@@ -45,14 +47,25 @@ pub(crate) struct LiveTile {
     /// its own handle flag, set together in [`stop_all`]).
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) session: Mutex<Option<SessionHandle>>,
+    /// The session's input queue, stashed from the `Connected` event's connector — the
+    /// group-control overlay's broadcast target. `None` until connected.
+    pub(crate) input: Mutex<Option<punktfunk_core::client::InputSender>>,
+    /// The enlarged view's letterbox mapping in VIEW px, rewritten by the fit canvas on
+    /// every draw: (offset_x, offset_y, scale, frame_w, frame_h). The overlay's pointer
+    /// handlers read it to map a view point back onto the host's frame coordinates.
+    pub(crate) fit: Mutex<Option<(f64, f64, f64, u32, u32)>>,
 }
 
 /// I420 (tightly packed, per [`pf_client_core::video::CpuPlanarFrame`]) → opaque BGRA, with
 /// the frame's own colour signalling driving the matrix (`csc_rows` — the same coefficients
-/// the GPU CSC pass uses, so a tile's colours match a full session's).
+/// the GPU CSC pass uses, so a tile's colours match a full session's). The tile requests the
+/// host's REAL resolution now (so the host desktop is not re-flowed), so the converter
+/// DOWNSAMPLES by an integer step to about [`PREVIEW_WIDTH`] across — nearest-neighbour on
+/// the luma grid, which is exactly right for a monitoring tile and keeps the scalar pass at
+/// its old 640×360 cost no matter the source size.
 fn i420_to_bgra(frame: &pf_client_core::video::CpuPlanarFrame) -> Bgra {
     let (cw, ch) = frame.plane_dims(1);
-    planes_to_bgra(
+    planes_to_bgra_scaled(
         frame.width,
         frame.height,
         frame.plane(0),
@@ -61,11 +74,14 @@ fn i420_to_bgra(frame: &pf_client_core::video::CpuPlanarFrame) -> Bgra {
         cw as usize,
         ch as usize,
         frame.color,
+        PREVIEW_WIDTH,
     )
 }
 
 /// The converter body over raw tightly-packed planes (split out so tests can drive it —
-/// `CpuPlanarFrame`'s validating constructor is crate-private).
+/// `CpuPlanarFrame`'s validating constructor is crate-private). Full-resolution; the live
+/// path uses [`planes_to_bgra_scaled`] with its downsample cap.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn planes_to_bgra(
     w: u32,
@@ -77,12 +93,35 @@ fn planes_to_bgra(
     ch: usize,
     color: pf_client_core::video::ColorDesc,
 ) -> Bgra {
+    planes_to_bgra_scaled(w, h, y, u, v, cw, ch, color, w.max(1))
+}
+
+/// [`planes_to_bgra`] with nearest-neighbour downsampling: when the source is wider than
+/// `max_w`, only every `step`-th pixel (`step = w / max_w`, integer) is converted, so the
+/// output is ≈`max_w` across. A tile never displays larger than that, so the skipped pixels
+/// would be discarded by the draw stretch anyway.
+#[allow(clippy::too_many_arguments)]
+fn planes_to_bgra_scaled(
+    w: u32,
+    h: u32,
+    y: &[u8],
+    u: &[u8],
+    v: &[u8],
+    cw: usize,
+    ch: usize,
+    color: pf_client_core::video::ColorDesc,
+    max_w: u32,
+) -> Bgra {
     let (w, h) = (w as usize, h as usize);
+    let step = (w / max_w.max(1) as usize).max(1);
+    let (ow, oh) = ((w / step).max(1), (h / step).max(1));
     let m = csc_rows(color, 8, false);
-    let mut out = Vec::with_capacity(w * h * 4);
-    for row in 0..h {
+    let mut out = Vec::with_capacity(ow * oh * 4);
+    for orow in 0..oh {
+        let row = orow * step;
         let crow = (row / 2).min(ch.saturating_sub(1));
-        for col in 0..w {
+        for ocol in 0..ow {
+            let col = ocol * step;
             let ccol = (col / 2).min(cw.saturating_sub(1));
             // csc_rows works on NORMALIZED 0..1 samples (offsets are folded in on that
             // scale) and returns 0..1 RGB — mirror video_software's shader_rgb reference.
@@ -102,15 +141,14 @@ fn planes_to_bgra(
     }
     Bgra {
         pixels: out,
-        width: w as u32,
-        height: h as u32,
+        width: ow as u32,
+        height: oh as u32,
     }
 }
 
-/// The stream resolution every tile asks for: small enough that N software decodes and the
-/// shared uplink stay cheap, big enough to read a desktop at tile size.
+/// The stream resolution a tile asks for is the host's OWN (see [`start_tile`]); this is now
+/// only the CONVERTER's output cap (a tile never displays larger).
 pub(crate) const PREVIEW_WIDTH: u32 = 640;
-pub(crate) const PREVIEW_HEIGHT: u32 = 360;
 
 /// Start one host's preview session (+ its WG relay when the host is WG-mode; `relay` is the
 /// pre-allocated consecutive loopback pair). `notify` fires (off the UI thread) whenever the
@@ -167,22 +205,37 @@ pub(crate) fn start_tile(
 
     let tile = Arc::new(LiveTile {
         name: host.name.clone(),
-        fp_hex: host.fp_hex.clone(),
+        host_id: host.id.clone().unwrap_or_else(|| host.fp_hex.clone()),
         status: Mutex::new("连接中…".to_string()),
         dead: AtomicBool::new(false),
         latest: Mutex::new(None),
         stop,
         session: Mutex::new(None),
+        input: Mutex::new(None),
+        fit: Mutex::new(None),
     });
 
+    // The tile must show the host's REAL desktop, not re-flow it: request the mode the last
+    // session actually ran at (learned into the record by the session's Welcome), capped to
+    // 30 Hz for a preview. First-ever contact falls back to 1080p — a plain desktop mode
+    // every host takes. (Requesting a small mode here used to RESIZE the host's virtual
+    // display to 640×360, which is why the wall never showed the full desktop.)
+    let tile_mode = match host.last_mode {
+        Some((w, h, _)) if w >= 640 && h >= 360 => Mode {
+            width: w,
+            height: h,
+            refresh_hz: 30,
+        },
+        _ => Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 30,
+        },
+    };
     let params = SessionParams {
         host: dial_addr,
         port: dial_port,
-        mode: Mode {
-            width: PREVIEW_WIDTH,
-            height: PREVIEW_HEIGHT,
-            refresh_hz: 30,
-        },
+        mode: tile_mode,
         compositor: CompositorPref::Auto,
         gamepad: GamepadPref::Auto,
         bitrate_kbps,
@@ -234,7 +287,7 @@ pub(crate) fn start_tile(
                         SessionEvent::Connected {
                             connector,
                             fingerprint,
-                            ..
+                            mode,
                         } => {
                             if is_wg {
                                 trust::learn_fp_by_addr(
@@ -246,6 +299,16 @@ pub(crate) fn start_tile(
                             if let Some(name) = connector.host_name() {
                                 trust::learn_name_by_addr(&learn_addr, learn_port, name);
                             }
+                            // The mode the host ACTUALLY runs at (a join admits at the live
+                            // display's mode) — refresh the record so later tiles and the
+                            // full session keep requesting the host's real resolution.
+                            trust::learn_mode_by_addr(
+                                &learn_addr,
+                                learn_port,
+                                (mode.width, mode.height, mode.refresh_hz),
+                            );
+                            // Group control: the overlay broadcasts into this queue.
+                            *tile.input.lock().unwrap() = Some(connector.input_sender());
                             *tile.status.lock().unwrap() = "已连接".to_string();
                         }
                         SessionEvent::Failed { msg, .. } => {
@@ -334,6 +397,17 @@ pub(crate) fn stop_tile(tile: &LiveTile) {
     tile.dead.store(true, Ordering::SeqCst);
 }
 
+/// Queue one input event toward this tile's host (group control). `false` when the tile is
+/// not connected yet (or the queue is gone) — the caller treats that as a no-op, not an
+/// error worth surfacing per event.
+pub(crate) fn send_input(tile: &LiveTile, ev: &punktfunk_core::input::InputEvent) -> bool {
+    tile.input
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.send(ev).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     /// The converter maps BT.709 limited-range grey to grey (chroma-neutral) and keeps the
@@ -399,34 +473,74 @@ mod tests {
 
 // ── The card face: live video on a per-frame D2D canvas ────────────────────────────────
 
+/// Shared draw body: take the newest published BGRA, (re)create the GPU bitmap when it
+/// changed, and draw it ASPECT-FIT (letterboxed) inside the canvas — the tile must always
+/// show the host's WHOLE screen, so a non-16:9 source gets bars, never a crop or a squash.
+/// When `record_fit` is set (the enlarged group-control view), the letterbox mapping is
+/// published into it for the overlay's pointer handlers.
+fn draw_tile(
+    t: &Arc<LiveTile>,
+    cache: &std::cell::RefCell<Option<(windows_canvas::Bitmap, u32, u32)>>,
+    cx: &windows_reactor::DrawContext<'_>,
+    record_fit: bool,
+) -> windows_reactor::Result<()> {
+    if let Some(b) = t.latest.lock().unwrap().take() {
+        if let Ok(bmp) = cx.create_bitmap(&b.pixels, b.width, b.height) {
+            *cache.borrow_mut() = Some((bmp, b.width, b.height));
+        }
+    }
+    cx.clear(windows_canvas::ColorF::new(0.05, 0.05, 0.07, 1.0));
+    if let Some((bmp, bw, bh)) = cache.borrow().as_ref() {
+        // The draw context works in f32; the published fit map is f64 (reactor layout and
+        // PointerEventInfo coordinates are f64).
+        let (bw32, bh32) = (*bw as f32, *bh as f32);
+        let scale = (cx.width / bw32).min(cx.height / bh32);
+        let (dw, dh) = (bw32 * scale, bh32 * scale);
+        let (ox, oy) = ((cx.width - dw) / 2.0, (cx.height - dh) / 2.0);
+        if record_fit {
+            *t.fit.lock().unwrap() = Some((
+                f64::from(ox),
+                f64::from(oy),
+                f64::from(scale),
+                *bw,
+                *bh,
+            ));
+        }
+        cx.draw_bitmap(
+            bmp,
+            &windows_canvas::Rect::from_xywh(ox, oy, dw, dh),
+            1.0,
+        );
+    }
+    Ok(())
+}
+
 /// A card's face while its wall tile is live: the newest decoded frame, redrawn by the
 /// composition clock. Frame DELIVERY runs off the UI thread (the tile's frames pump);
 /// this callback only takes the published BGRA, (re)creates the GPU bitmap when it changed,
-/// and draws it stretched to the cell. Called on the UI thread, every frame.
+/// and draws it aspect-fit to the cell. Called on the UI thread, every frame.
 /// Each tile canvas owns its D2D device (a process-wide shared device isn't `Send`/`Sync`,
 /// so it can't live in a static).
 pub(crate) fn live_face(tile: &Arc<LiveTile>, video_h: f64) -> Element {
     let t = tile.clone();
-    let cache: std::rc::Rc<std::cell::RefCell<Option<windows_canvas::Bitmap>>> =
+    let cache: std::rc::Rc<std::cell::RefCell<Option<(windows_canvas::Bitmap, u32, u32)>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
-    windows_reactor::animated_canvas(move |cx| {
-        if let Some(b) = t.latest.lock().unwrap().take() {
-            if let Ok(bmp) = cx.create_bitmap(&b.pixels, b.width, b.height) {
-                *cache.borrow_mut() = Some(bmp);
-            }
-        }
-        cx.clear(windows_canvas::ColorF::new(0.05, 0.05, 0.07, 1.0));
-        if let Some(bmp) = cache.borrow().as_ref() {
-            cx.draw_bitmap(
-                bmp,
-                &windows_canvas::Rect::from_xywh(0.0, 0.0, cx.width, cx.height),
-                1.0,
-            );
-        }
-        Ok(())
-    })
-    .height(video_h)
-    .into()
+    windows_reactor::animated_canvas(move |cx| draw_tile(&t, &cache, cx, false))
+        .height(video_h)
+        .into()
+}
+
+/// The enlarged group-control view's face: the same aspect-fit draw at a caller-chosen
+/// size, plus the letterbox mapping published into the tile's `fit` slot so the overlay's
+/// pointer handlers can map view coordinates onto the host's frame.
+pub(crate) fn live_face_fit(tile: &Arc<LiveTile>, w: f64, h: f64) -> Element {
+    let t = tile.clone();
+    let cache: std::rc::Rc<std::cell::RefCell<Option<(windows_canvas::Bitmap, u32, u32)>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    windows_reactor::animated_canvas(move |cx| draw_tile(&t, &cache, cx, true))
+        .width(w)
+        .height(h)
+        .into()
 }
 
 /// The card's face with no live tile: a dark 16:9 placeholder the name strip overlays.

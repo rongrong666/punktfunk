@@ -1715,6 +1715,15 @@ impl NativeClient {
         self.input_tx.send(*ev).map_err(|_| PunktfunkError::Closed)
     }
 
+    /// A cloneable handle on this session's input queue (zh-wg group control: the embedder
+    /// drives input from OUTSIDE the presenter's capture — one event stream is broadcast
+    /// into N in-process sessions at once). Cheap to clone; `send` is `send_input` verbatim.
+    pub fn input_sender(&self) -> InputSender {
+        InputSender {
+            tx: self.input_tx.clone(),
+        }
+    }
+
     /// The host capability bitfield the [`crate::quic::Welcome`] carried
     /// ([`crate::quic::HOST_CAP_GAMEPAD_STATE`], [`crate::quic::HOST_CAP_CLIPBOARD`]). A native
     /// client tests `host_caps() & HOST_CAP_CLIPBOARD` to decide whether to offer the
@@ -1960,6 +1969,19 @@ pub fn display_hdr_env_override() -> Option<HdrMeta> {
         max_cll: 0,
         max_fall: 0,
     })
+}
+
+/// See [`NativeClient::input_sender`].
+#[derive(Clone)]
+pub struct InputSender {
+    tx: tokio::sync::mpsc::UnboundedSender<InputEvent>,
+}
+
+impl InputSender {
+    /// Queue one input event (same contract as [`NativeClient::send_input`]).
+    pub fn send(&self, ev: &InputEvent) -> Result<()> {
+        self.tx.send(*ev).map_err(|_| PunktfunkError::Closed)
+    }
 }
 
 #[cfg(test)]

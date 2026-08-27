@@ -340,6 +340,12 @@ fn connect_spawn(
             // Ready that raced a Cancel (and hid the shell) can never strand it hidden.
             if matches!(event, SpawnEvent::Exited { .. }) {
                 crate::shell_window::restore();
+                // The child may have learned the host's real name and display mode into the
+                // known-hosts store mid-session (Welcome-driven). Wake the hosts page so the
+                // card shows them on return, not on the next unrelated re-render.
+                ctx2.shared
+                    .hosts_rev_wake
+                    .fetch_add(1, Ordering::SeqCst);
             }
             // A cancelled request-access connect that resolved late: tear down silently —
             // Cancel already killed the child and returned the UI to the host list.

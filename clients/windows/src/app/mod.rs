@@ -41,6 +41,7 @@
 //!   state, and root can only start a tween off a trigger it owns.
 
 mod connect;
+mod group_input;
 mod help;
 mod hosts;
 mod launcher_icons;
@@ -172,6 +173,14 @@ pub(crate) struct Shared {
     /// the grid re-rendered.
     pub(crate) wall: Mutex<Option<wall::WallState>>,
     pub(crate) wall_rev: std::sync::atomic::AtomicU64,
+    /// Group control ("群控"): the ticked hosts, the broadcast switch, and which tile is
+    /// enlarged. Read by the hosts page (render) and the low-level input hooks (broadcast).
+    pub(crate) group: Mutex<group_input::GroupState>,
+    /// Set by the spawned session child's exit path (it learned the host's real name/mode
+    /// into the store mid-session; the memoised hosts page must be forced to reload). The
+    /// root's housekeeping poll mirrors this into `hosts_rev` — the page's own handlers use
+    /// `set_hosts_rev` directly and never touch this counter.
+    pub(crate) hosts_rev_wake: std::sync::atomic::AtomicU64,
 }
 
 pub struct AppCtx {
@@ -205,6 +214,9 @@ pub fn run(identity: (String, String), gamepad: GamepadService) -> windows_react
         }
     }
     apply_window_icon_when_ready();
+    // The group-control low-level keyboard/wheel hooks (process-lifetime, gated on the
+    // enlarged overlay being open — cheap no-ops otherwise).
+    group_input::install(&ctx.shared);
     App::new()
         .title("Punktfunk")
         .inner_size(1000.0, 720.0)
@@ -315,6 +327,10 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
     // known-hosts store behind the tiles, and the bump is what makes the pinned tile appear
     // in the same gesture instead of on the next discovery tick.
     let (hosts_rev, set_hosts_rev) = cx.use_async_state(0u64);
+    // Publish-only mirror of `Shared::hosts_rev_wake` (bumped by the session child's exit
+    // path): a value change here is what forces the memoised hosts page to reload the store
+    // and pick up a name/mode the session learned mid-stream. The page reads nothing from it.
+    let (session_rev, set_session_rev) = cx.use_async_state(0u64);
     // Screen-wall re-render trigger: tile reader threads bump `Shared::wall_rev` and
     // publish the new number here (they can't read-modify-write an async state).
     let (wall_rev, set_wall_rev) = cx.use_async_state(0u64);
@@ -439,14 +455,30 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
     cx.use_effect((), {
         let shared = ctx.shared.clone();
         let set_hud = set_hud.clone();
+        let set_session_rev = set_session_rev.clone();
         move || {
             std::thread::Builder::new()
                 .name("pf-hud".into())
-                .spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
-                    set_hud.call(stream::HudSample {
-                        stats_line: shared.stats_line.lock().unwrap().clone(),
-                    });
+                .spawn(move || {
+                    let mut published_rev = 0u64;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        set_hud.call(stream::HudSample {
+                            stats_line: shared.stats_line.lock().unwrap().clone(),
+                        });
+                        // A session child that just exited may have learned the host's real
+                        // name/mode into the store mid-session; force the memoised hosts page
+                        // to reload so the card shows the name without waiting for the wall.
+                        // (`session_rev` is publish-only — the page never writes it, so unlike
+                        // `hosts_rev` there is no counter collision to manage.)
+                        let rev = shared
+                            .hosts_rev_wake
+                            .load(std::sync::atomic::Ordering::SeqCst);
+                        if rev != published_rev {
+                            published_rev = rev;
+                            set_session_rev.call(rev);
+                        }
+                    }
                 })
                 .ok();
         }
@@ -624,6 +656,7 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                 hover,
                 hosts_rev,
                 wall_rev,
+                session_rev,
                 set_forget,
                 set_rename,
                 set_show_add,

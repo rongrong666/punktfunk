@@ -37,11 +37,20 @@ fn connectable(hosts: &[crate::trust::KnownHost]) -> Vec<crate::trust::KnownHost
         .collect()
 }
 
-/// Start the wall: spin up every connectable host's in-process preview session and install
-/// the batch — the hosts grid re-renders (off the bump) with live tiles. With nothing
-/// connectable the user stays on a plain grid with an explanatory banner. A live wall is
-/// REPLACED by a fresh one (the hosts-page button toggles start/stop instead of calling
-/// this twice).
+/// The stable selection key for a saved host: its record id when minted (always, for stores
+/// written by this build), else addr:port — both survive the pending→real fingerprint learn
+/// a first connect performs, which `fp_hex` does not.
+pub(crate) fn host_key(h: &crate::trust::KnownHost) -> String {
+    h.id.clone()
+        .unwrap_or_else(|| format!("{}:{}", h.addr, h.port))
+}
+
+/// Start the wall: spin up in-process preview sessions and install the batch — the hosts
+/// grid re-renders (off the bump) with live tiles. With a non-empty group selection only the
+/// SELECTED hosts are pulled up; an empty selection keeps the old every-connectable-host
+/// behaviour. With nothing connectable the user stays on a plain grid with an explanatory
+/// banner. A live wall is REPLACED by a fresh one (the hosts-page button toggles start/stop
+/// instead of calling this twice).
 pub(crate) fn start_wall(
     ctx: &Arc<AppCtx>,
     set_status: &AsyncSetState<String>,
@@ -55,9 +64,19 @@ pub(crate) fn start_wall(
     }
 
     let known = KnownHosts::load();
-    let hosts = connectable(&known.hosts);
+    let hosts = {
+        let all = connectable(&known.hosts);
+        let selected = &ctx.shared.group.lock().unwrap().selected;
+        if selected.is_empty() {
+            all
+        } else {
+            all.into_iter()
+                .filter(|h| selected.contains(&host_key(h)))
+                .collect()
+        }
+    };
     if hosts.is_empty() {
-        set_status.call("没有可直接连接的主机——先添加主机并完成首次连接。".to_string());
+        set_status.call("没有可直接连接的主机——先添加主机并完成首次连接（勾选了主机时，只有勾选的会拉起）。".to_string());
         return;
     }
 
@@ -108,12 +127,14 @@ pub(crate) fn start_wall(
 }
 
 /// Stop the wall: every tile's session, pumps and relay unwind off their stop flags; the
-/// grid falls back to placeholder cards on the re-render the bump triggers.
+/// grid falls back to placeholder cards on the re-render the bump triggers. The group-control
+/// overlay goes with it — its input targets just stopped existing.
 pub(crate) fn stop_wall(ctx: &Arc<AppCtx>, set_wall_rev: &AsyncSetState<u64>) {
     if let Some(state) = ctx.shared.wall.lock().unwrap().take() {
         for tile in &state.tiles {
             live::stop_tile(tile);
         }
     }
+    ctx.shared.group.lock().unwrap().enlarged = None;
     bump(&ctx.shared.wall_rev, set_wall_rev);
 }

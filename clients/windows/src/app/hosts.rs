@@ -4,6 +4,7 @@
 //! This build has no mDNS discovery, no PIN pairing and no game library.
 
 use super::connect::{initiate, initiate_waking};
+use super::group_input;
 use super::live;
 use super::speed::SpeedState;
 use super::style::*;
@@ -77,6 +78,10 @@ pub(crate) struct HostsProps {
     /// connects / fails / ends, and the value is what re-renders this page (the tiles
     /// themselves live in `Shared::wall`, read directly at render).
     pub(crate) wall_rev: u64,
+    /// Publish-only: bumped by the housekeeping poll when a session child exits after
+    /// learning the host's real name/mode into the store mid-session. The page reads nothing
+    /// from it — the change is what forces this memoised page to reload `KnownHosts`.
+    pub(crate) session_rev: u64,
     pub(crate) set_forget: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_rename: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_show_add: AsyncSetState<bool>,
@@ -100,6 +105,7 @@ impl PartialEq for HostsProps {
             && self.hover == other.hover
             && self.hosts_rev == other.hosts_rev
             && self.wall_rev == other.wall_rev
+            && self.session_rev == other.session_rev
     }
 }
 
@@ -124,6 +130,7 @@ fn host_tile(
     video_h: f64,
     menu: Option<Button>,
     on_tap: Option<Box<dyn Fn()>>,
+    select: Option<(bool, Box<dyn Fn()>)>,
 ) -> Element {
     let face: Element = match &live {
         Some(t) => live::live_face(t, video_h),
@@ -175,6 +182,50 @@ fn host_tile(
         .vertical_alignment(VerticalAlignment::Bottom);
 
     let mut children: Vec<Element> = vec![face.into(), strip.into()];
+    if let Some((checked, on_toggle)) = select {
+        // The group-control tick, top-left: a custom chip rather than the CheckBox widget
+        // because it sits over live video in BOTH themes (the widget's glyph would be
+        // dark-on-dark in the light theme). A sibling of the tap face, never nested — WinUI
+        // bubbles Tapped (see the "…" menu's note above).
+        children.push(
+            border(
+                text_block(if checked { "✓" } else { "" })
+                    .font_size(12.0)
+                    .bold()
+                    .foreground(Color {
+                        a: 255,
+                        r: 255,
+                        g: 255,
+                        b: 255,
+                    })
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .vertical_alignment(VerticalAlignment::Center),
+            )
+            .width(22.0)
+            .height(22.0)
+            .background(if checked {
+                Color {
+                    a: 235,
+                    r: 0,
+                    g: 120,
+                    b: 212,
+                }
+            } else {
+                Color {
+                    a: 120,
+                    r: 10,
+                    g: 10,
+                    b: 14,
+                }
+            })
+            .corner_radius(4.0)
+            .on_tapped(on_toggle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .vertical_alignment(VerticalAlignment::Top)
+            .margin(edges(8.0, 8.0, 0.0, 0.0))
+            .into(),
+        );
+    }
     if let Some(m) = menu {
         // The "⋯" rides a small translucent-dark chip: over live video a theme-coloured
         // button glyph (dark in light theme) vanishes, so its foreground is forced white
@@ -640,21 +691,24 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     let tile_w =
         ((content_w - cols.saturating_sub(1) as f64 * TILE_GAP) / cols as f64).max(160.0);
     let video_h = (tile_w * 9.0 / 16.0).floor();
-    // The live wall, mapped for the tile loop below: fp_hex → its preview tile. Empty when
-    // the wall is off — cards then render their placeholder face.
+    // The live wall, mapped for the tile loop below: the record's stable key (id, else
+    // addr:port) → its preview tile. Keyed by id rather than fp_hex because a WG host's
+    // first connect REPLACES its pending fingerprint — an fp-keyed map would lose the tile
+    // mid-wall. Empty when the wall is off — cards then render their placeholder face.
     let wall_tiles: std::collections::HashMap<String, Arc<live::LiveTile>> = {
         let guard = ctx.shared.wall.lock().unwrap();
         guard
             .as_ref()
-            .map(|w| {
-                w.tiles
-                    .iter()
-                    .map(|t| (t.fp_hex.clone(), t.clone()))
-                    .collect()
-            })
+            .map(|w| w.tiles.iter().map(|t| (t.host_id.clone(), t.clone())).collect())
             .unwrap_or_default()
     };
     let wall_live = !wall_tiles.is_empty();
+    // Group-control selection + switches, read fresh each render (the handlers mutate the
+    // shared set and bump hosts_rev to get this page re-run).
+    let (group_selected, group_broadcast, group_enlarged) = {
+        let g = ctx.shared.group.lock().unwrap();
+        (g.selected.clone(), g.broadcast, g.enlarged.clone())
+    };
     let mut body: Vec<Element> = Vec::new();
 
     // Header: title block + the page actions. ONE labelled primary — Add host, in accent —
@@ -707,6 +761,54 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         }
                     })
                     .into(),
+                );
+                // 群控 controls: 全选 ticks every saved host, 群控 switches the enlarged
+                // view's input between "only this machine" and "every ticked machine". Both
+                // mutate Shared::group and bump hosts_rev — their handlers are wired in the
+                // reactor backend, so only a root-state bump re-renders the page (the same
+                // reason the flyout actions do it).
+                let all_keys: Vec<String> =
+                    known.hosts.iter().map(super::wall::host_key).collect();
+                let all_selected =
+                    !all_keys.is_empty() && all_keys.iter().all(|k| group_selected.contains(k));
+                actions.push(
+                    check_box(all_selected)
+                        .content("全选")
+                        .tooltip("勾选/取消全部主机——屏幕墙与群控只作用于勾选的机器")
+                        .on_checked({
+                            let (c, shr) = (ctx.clone(), props.set_hosts_rev.clone());
+                            let rev = props.hosts_rev;
+                            move |on: bool| {
+                                {
+                                    let mut g = c.shared.group.lock().unwrap();
+                                    if on {
+                                        for k in &all_keys {
+                                            g.selected.insert(k.clone());
+                                        }
+                                    } else {
+                                        g.selected.clear();
+                                    }
+                                }
+                                shr.call(rev + 1);
+                            }
+                        })
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .into(),
+                );
+                actions.push(
+                    check_box(group_broadcast)
+                        .content("群控")
+                        .tooltip("开启后，放大窗口里的键盘/鼠标操作同时发送到所有勾选的机器")
+                        .on_checked({
+                            let (c, shr) = (ctx.clone(), props.set_hosts_rev.clone());
+                            let rev = props.hosts_rev;
+                            move |on: bool| {
+                                c.shared.group.lock().unwrap().broadcast = on;
+                                shr.call(rev + 1);
+                            }
+                        })
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .into(),
                 );
                 actions.push(
                     icon_btn("键盘快捷键", Symbol::Keyboard)
@@ -943,19 +1045,42 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             let pinned_base = target.clone();
             // This host's live preview tile, when the wall owns one — the card's face becomes
             // its picture, and the tile's status rides under the name while it says something.
-            let live_tile = wall_tiles.get(&k.fp_hex).cloned();
+            // Keyed by the record's stable id (see the wall_tiles map's note).
+            let host_key = super::wall::host_key(k);
+            let live_tile = wall_tiles.get(&host_key).cloned();
             let live_status = live_tile
                 .as_ref()
                 .map(|t| t.status.lock().unwrap().clone());
-            tiles.push(host_tile(
-                &k.fp_hex,
-                &hover,
-                &k.name,
-                live_status,
-                live_tile,
-                video_h,
-                Some(menu),
-                Some(Box::new(move || {
+            // The group-control tick chip (top-left). Toggling mutates the shared selection
+            // and bumps hosts_rev — the chip's handler is backend-wired, like the flyout's.
+            let select: Option<(bool, Box<dyn Fn()>)> = {
+                let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
+                let key = host_key.clone();
+                Some((
+                    group_selected.contains(&host_key),
+                    Box::new(move || {
+                        {
+                            let mut g = c.shared.group.lock().unwrap();
+                            if !g.selected.remove(&key) {
+                                g.selected.insert(key.clone());
+                            }
+                        }
+                        shr.call(rev + 1);
+                    }),
+                ))
+            };
+            // A live wall tile already IS the connection: tapping its card opens the enlarged
+            // group-control view rather than dialing a second session (which the host would
+            // read as this client's reconnect and preempt the tile with).
+            let on_tap: Box<dyn Fn()> = if live_tile.is_some() {
+                let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
+                let key = host_key.clone();
+                Box::new(move || {
+                    c.shared.group.lock().unwrap().enlarged = Some(key.clone());
+                    shr.call(rev + 1);
+                })
+            } else {
+                Box::new(move || {
                     // Saved host with a known MAC that isn't advertising: fire a wake packet and
                     // DIAL IMMEDIATELY — mDNS absence ≠ unreachable (a routed/Tailscale host never
                     // advertises here); only a failed dial falls into the "Waking…" wait. An
@@ -965,7 +1090,18 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     } else {
                         initiate(&ctx2, target.clone(), &ss, &st);
                     }
-                })),
+                })
+            };
+            tiles.push(host_tile(
+                &k.fp_hex,
+                &hover,
+                &k.name,
+                live_status,
+                live_tile,
+                video_h,
+                Some(menu),
+                Some(on_tap),
+                select,
             ));
 
             // …then this host's pinned host+profile tiles, in the order they were pinned
@@ -1049,6 +1185,8 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             initiate(&ctx3, pinned_target.clone(), &ss3, &st3);
                         }
                     })),
+                    // Profile shortcut tiles stay out of the group-control selection.
+                    None,
                 ));
             }
         }
@@ -1361,5 +1499,159 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     } else {
         border(vstack(Vec::<Element>::new())).into()
     };
-    grid(vec![page, add_slot, edit_slot, forget_confirm]).into()
+    // The group-control overlay (its own stable slot): an enlarged, letterboxed view of one
+    // wall tile. Pointer position/buttons ride the reactor's own events (element-relative
+    // logical coordinates — what the letterbox mapping consumes); keys and the wheel are
+    // mirrored by group_input's low-level hooks. With 群控 on, all of it lands on EVERY
+    // ticked host at once; off, on just this one. Esc or a scrim tap closes.
+    let group_slot: Element = if let Some(enlarged_id) = group_enlarged.clone() {
+        let tile = ctx
+            .shared
+            .wall
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.tiles.iter().find(|t| t.host_id == enlarged_id).cloned());
+        match tile {
+            Some(tile) => {
+                let close = {
+                    let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
+                    move || {
+                        c.shared.group.lock().unwrap().enlarged = None;
+                        shr.call(rev + 1);
+                    }
+                };
+                // The panel fills ≈86% of the window (never fullscreen, per the design); the
+                // video area keeps a 16:9 ceiling under the window's height and the canvas
+                // letterboxes the real frame inside it.
+                let panel_w = (window.width * 0.86).clamp(360.0, 1600.0);
+                let video_w = panel_w - 40.0;
+                let video_h = (video_w * 9.0 / 16.0).min(window.height * 0.70);
+                // The hint's target count mirrors group_input::targets' rule.
+                let target_count = {
+                    let g = ctx.shared.group.lock().unwrap();
+                    let wall = ctx.shared.wall.lock().unwrap();
+                    wall.as_ref().map_or(0, |w| {
+                        w.tiles
+                            .iter()
+                            .filter(|t| {
+                                !t.dead.load(std::sync::atomic::Ordering::SeqCst)
+                                    && (!g.broadcast
+                                        || g.selected.is_empty()
+                                        || g.selected.contains(&t.host_id))
+                            })
+                            .count()
+                            .max(if g.broadcast { 0 } else { 1 })
+                    })
+                };
+                let tile_status = tile.status.lock().unwrap().clone();
+                let video: Element = {
+                    let (s1, s2, s3, s4, s5) = (
+                        ctx.shared.clone(),
+                        ctx.shared.clone(),
+                        ctx.shared.clone(),
+                        ctx.shared.clone(),
+                        ctx.shared.clone(),
+                    );
+                    Element::from(
+                        border(live::live_face_fit(&tile, video_w, video_h))
+                            .on_pointer_entered(move |_: PointerEventInfo| {
+                                group_input::set_pointer_inside(&s1, true)
+                            })
+                            .on_pointer_exited(move || {
+                                group_input::set_pointer_inside(&s2, false)
+                            })
+                            .on_pointer_moved(move |p: PointerEventInfo| {
+                                group_input::pointer_move(&s3, p.x, p.y)
+                            })
+                            .on_pointer_pressed(move |p: PointerEventInfo| {
+                                group_input::pointer_buttons(
+                                    &s4,
+                                    p.is_left_button_pressed,
+                                    p.is_middle_button_pressed,
+                                    p.is_right_button_pressed,
+                                )
+                            })
+                            .on_pointer_released(move |p: PointerEventInfo| {
+                                group_input::pointer_buttons(
+                                    &s5,
+                                    p.is_left_button_pressed,
+                                    p.is_middle_button_pressed,
+                                    p.is_right_button_pressed,
+                                )
+                            }),
+                    )
+                };
+                let modal = dialog_surface(vstack((
+                    grid((
+                        text_block(tile.name.clone())
+                            .font_size(15.0)
+                            .semibold()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(0),
+                        button("")
+                            .icon(Symbol::Cancel)
+                            .subtle()
+                            .tooltip("关闭")
+                            .automation_name("关闭")
+                            .on_click(close.clone())
+                            .grid_column(1),
+                    ))
+                    .columns([GridLength::Star(1.0), GridLength::Auto]),
+                    text_block(if group_broadcast {
+                        format!("群控广播中 —— 键盘/鼠标将同时发送到 {target_count} 台主机")
+                    } else {
+                        "单控模式 —— 键盘/鼠标仅发送到本机（勾选页头的\"群控\"可广播）".to_string()
+                    })
+                    .font_size(11.0)
+                    .foreground(ThemeRef::SecondaryText),
+                    video,
+                    if tile_status.is_empty() || tile_status == "已连接" {
+                        text_block("Esc 或点击空白处关闭")
+                            .font_size(10.0)
+                            .foreground(ThemeRef::SecondaryText)
+                    } else {
+                        text_block(tile_status)
+                            .font_size(11.0)
+                            .foreground(ThemeRef::SecondaryText)
+                    },
+                ))
+                .spacing(8.0))
+                .width(panel_w)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center);
+                let inside_tap = std::rc::Rc::new(std::cell::Cell::new(false));
+                let scrim_close = close.clone();
+                Element::from(
+                    border(Element::from(modal).on_tapped({
+                        let inside_tap = inside_tap.clone();
+                        move || inside_tap.set(true)
+                    }))
+                    .background(Color {
+                        a: 140,
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                    })
+                    .on_tapped(move || {
+                        if inside_tap.replace(false) {
+                            return;
+                        }
+                        scrim_close();
+                    }),
+                )
+                .keyboard_accelerator(KeyboardAccelerator::new(
+                    VirtualKey::Escape,
+                    VirtualKeyModifiers::None,
+                    close,
+                ))
+            }
+            // The tile vanished under the overlay (wall stopped / host died) — render the
+            // stable empty slot; the next wall_rev/hosts_rev pass clears `enlarged` too.
+            None => border(vstack(Vec::<Element>::new())).into(),
+        }
+    } else {
+        border(vstack(Vec::<Element>::new())).into()
+    };
+    grid(vec![page, add_slot, edit_slot, group_slot, forget_confirm]).into()
 }

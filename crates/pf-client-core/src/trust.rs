@@ -366,6 +366,12 @@ pub struct KnownHost {
     /// WireGuard tunnel config — see [`WgPeer`]. `None` = plain direct connect (unchanged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wg: Option<WgPeer>,
+    /// The display mode (width, height, refresh Hz) this host last actually streamed at,
+    /// learned from each session's negotiated `Welcome` mode. The screen wall's preview
+    /// tiles request THIS resolution (refresh capped) instead of forcing a small one, so
+    /// pulling the wall up no longer re-flows the host's desktop to a stamp-sized mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_mode: Option<(u32, u32, u32)>,
 }
 
 impl Default for KnownHost {
@@ -389,6 +395,7 @@ impl Default for KnownHost {
             pinned_profiles: Vec::new(),
             id: Some(crate::profiles::new_record_uuid()),
             wg: None,
+            last_mode: None,
         }
     }
 }
@@ -929,6 +936,30 @@ pub fn learn_name_by_addr(addr: &str, port: u16, name: &str) {
         return;
     }
     h.name = name.to_string();
+    let _ = known.save();
+}
+
+/// Learn the display mode a session actually ran at (the Welcome's resolved mode), keyed by
+/// the saved record's addr:port like [`learn_name_by_addr`]. The screen wall's tiles request
+/// this resolution so previewing never re-flows the host's desktop to a tiny mode. Always
+/// overwritten (a stale mode is never user data, unlike a typed name); a same-value learn is
+/// a no-op with no disk write.
+pub fn learn_mode_by_addr(addr: &str, port: u16, mode: (u32, u32, u32)) {
+    if mode.0 == 0 || mode.1 == 0 {
+        return;
+    }
+    let mut known = KnownHosts::load();
+    let Some(h) = known
+        .hosts
+        .iter_mut()
+        .find(|h| h.addr == addr && h.port == port)
+    else {
+        return;
+    };
+    if h.last_mode == Some(mode) {
+        return;
+    }
+    h.last_mode = Some(mode);
     let _ = known.save();
 }
 

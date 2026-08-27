@@ -1206,7 +1206,7 @@ mod session_main {
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
             json_status: true,
-            on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16, host_name: Option<String>| {
+            on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16, host_name: Option<String>, mode: (u32, u32, u32)| {
                 let fp = trust::hex(&fingerprint);
                 // WG mode connected with no pin: learn the host's TLS fingerprint NOW, keyed
                 // by its real address, so the shell can fill the card in (learn only when the
@@ -1221,6 +1221,10 @@ mod session_main {
                 if let Some(name) = host_name.as_deref() {
                     trust::learn_name_by_addr(&fp_learn_addr, port, name);
                 }
+                // The mode this session actually runs at — the screen wall's tiles request
+                // exactly this resolution later, so previewing never re-flows the host's
+                // desktop to a stamp-sized mode (zh-wg 屏幕墙全屏画面).
+                trust::learn_mode_by_addr(&fp_learn_addr, port, mode);
                 // This host's card carries the accent bar in the desktop client now.
                 trust::touch_last_used(&fp);
                 // Save where this host serves its library, learned from the session's own

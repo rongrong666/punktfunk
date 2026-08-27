@@ -184,7 +184,7 @@ pub fn run(target: Option<&str>) -> u8 {
         vsync: settings_at_start.vsync,
         allow_vrr: settings_at_start.allow_vrr,
         json_status,
-        on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16, host_name: Option<String>| {
+        on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16, host_name: Option<String>, _mode: (u32, u32, u32)| {
             let fp_hex = trust::hex(&fingerprint);
             trust::touch_last_used(&fp_hex);
             // A request-access connect just succeeded → the operator approved us. Save the

@@ -42,12 +42,14 @@ use std::time::{Duration, Instant};
 
 /// [`SessionOpts::on_connected`]'s callback: the host's certificate fingerprint, then the
 /// management-API port from its `Welcome` (`0` = it advertised none), then its advertised display
-/// name (`None` = it advertised none).
+/// name (`None` = it advertised none), then the session's negotiated mode — the value the
+/// known-hosts store learns so the screen wall's tiles can request the host's real resolution
+/// instead of forcing a small one.
 ///
 /// A named type rather than the inline `Box<dyn FnMut(...)>` because adding the second parameter
 /// tipped it over `clippy::type_complexity` — factoring it out is what that lint asks for, and it
 /// gives the positional arguments somewhere to be documented.
-pub type ConnectedFn = Box<dyn FnMut([u8; 32], u16, Option<String>)>;
+pub type ConnectedFn = Box<dyn FnMut([u8; 32], u16, Option<String>, (u32, u32, u32))>;
 
 pub struct SessionOpts {
     pub window_title: String,
@@ -1512,7 +1514,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     let host_name = c.host_name().map(str::to_owned);
                     st.connector = Some(c);
                     if let Some(f) = opts.on_connected.as_mut() {
-                        f(fingerprint, mgmt_port, host_name);
+                        f(fingerprint, mgmt_port, host_name, (m.width, m.height, m.refresh_hz));
                     }
                     if let Some(o) = overlay.as_mut() {
                         o.session_phase(SessionPhase::Streaming);
