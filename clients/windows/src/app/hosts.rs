@@ -8,7 +8,7 @@ use super::group_input;
 use super::live;
 use super::speed::SpeedState;
 use super::style::*;
-use super::{Screen, Shared, Svc, Target};
+use super::{AppCtx, Screen, Shared, Svc, Target};
 use crate::trust::{mint_pending_fp, KnownHost, KnownHosts, WgPeer};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,13 +41,6 @@ const MENU_FORGET: &str = "忘记\u{2026}";
 const TILE_MIN_WIDTH: f64 = 320.0;
 const TILE_GAP: f64 = 12.0;
 
-std::thread_local! {
-    /// The group-control overlay's in-progress drag: the pointer's title-bar-relative position
-    /// where the press landed. `overlay_drag` (root state) + this anchor give exact, drift-free
-    /// tracking: each move event sets translation = current + (event − anchor), so the panel
-    /// moving under the pointer between events never feeds back into the delta.
-    static DRAG_ANCHOR: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
-}
 
 /// Props for the hosts page: the services plus the changing status data that must
 /// drive its re-render (compared by value, so a new probe sweep or error refreshes the page).
@@ -90,9 +83,6 @@ pub(crate) struct HostsProps {
     /// learning the host's real name/mode into the store mid-session. The page reads nothing
     /// from it — the change is what forces this memoised page to reload `KnownHosts`.
     pub(crate) session_rev: u64,
-    /// The group-control overlay's drag translation (px from its centred rest position) —
-    /// pointer-handler-driven, so it lives in root state like everything else of that kind.
-    pub(crate) overlay_drag: (f64, f64),
     pub(crate) set_forget: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_rename: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_show_add: AsyncSetState<bool>,
@@ -101,7 +91,6 @@ pub(crate) struct HostsProps {
     /// Root re-render trigger for the screen wall's tile status — the wall button hands it
     /// to `wall::start_wall`, whose reader threads bump it.
     pub(crate) set_wall_rev: AsyncSetState<u64>,
-    pub(crate) set_overlay_drag: AsyncSetState<(f64, f64)>,
 }
 
 impl PartialEq for HostsProps {
@@ -118,7 +107,6 @@ impl PartialEq for HostsProps {
             && self.hosts_rev == other.hosts_rev
             && self.wall_rev == other.wall_rev
             && self.session_rev == other.session_rev
-            && self.overlay_drag == other.overlay_drag
     }
 }
 
@@ -367,6 +355,83 @@ fn wg_machine_keypair() -> Option<(String, String)> {
         .ok()?
         .join("client-wg.key");
     pf_wgtunnel::keys::load_or_create_keypair(&path).ok()
+}
+
+/// The ⛶ control window: spawn a REAL `punktfunk-session` for this host — windowed (never
+/// fullscreen), at the host's stored resolution, 60 Hz, 10 Mbps (the `群控主控` profile).
+/// That is the proven presenter path (hardware decode, GPU present, real input capture);
+/// the earlier in-app canvas overlay carried both the choppiness and a UI-freeze surface,
+/// so it was retired. The shell stays put (no hide, no screen change) — the grid keeps
+/// showing every other host behind the control window.
+///
+/// The host preempts this client's wall tile when the session connects (same identity), so
+/// the tile is stopped cleanly first and restarted on the session's exit.
+fn open_control_window(
+    ctx: &Arc<AppCtx>,
+    host: &KnownHost,
+    set_status: &AsyncSetState<String>,
+    set_wall_rev: &AsyncSetState<u64>,
+) {
+    let key = super::wall::host_key(host);
+
+    // 1. Stop the tile cleanly now (flag-driven; the session's connect would preempt it
+    //    anyway — better a clean stop than a zombie).
+    let dead = {
+        let mut guard = ctx.shared.wall.lock().unwrap();
+        guard.as_mut().and_then(|w| {
+            let idx = w.tiles.iter().position(|t| t.host_id == key)?;
+            Some(w.tiles.remove(idx))
+        })
+    };
+    if let Some(t) = dead {
+        live::stop_tile(&t);
+    }
+
+    // 2. The `群控主控` profile: 10 Mbps + 60 Hz + the host's stored resolution (no stored
+    //    mode → the session's own defaults). Re-synced on every open so a host whose
+    //    resolution changed streams at the new one.
+    let mut profs = pf_client_core::profiles::ProfilesFile::load();
+    let pid = "zhwg-control";
+    if profs.find_by_id(pid).is_none() {
+        let mut p = pf_client_core::profiles::StreamProfile::new("群控主控");
+        p.id = pid.to_string();
+        profs.profiles.push(p);
+    }
+    if let Some(p) = profs.profiles.iter_mut().find(|p| p.id == pid) {
+        p.overrides.bitrate_kbps = Some(10_000);
+        p.overrides.refresh_hz = Some(60);
+        let (w, h) = host
+            .last_mode
+            .map(|(w, h, _)| (Some(w), Some(h)))
+            .unwrap_or((None, None));
+        p.overrides.width = w;
+        p.overrides.height = h;
+        let _ = profs.save();
+    }
+
+    // 3. Spawn the session (WG hosts dial with an empty pin — the plan pulls the tunnel
+    //    config from the stored record itself).
+    let fp_arg = if host.wg.is_some() {
+        String::new()
+    } else {
+        host.fp_hex.clone()
+    };
+    let child = crate::spawn::SessionChild::default();
+    *ctx.shared.session.lock().unwrap() = child.clone();
+    let (c, swr) = (ctx.clone(), set_wall_rev.clone());
+    let key2 = key.clone();
+    let r = crate::spawn::spawn_session(&host.addr, host.port, &fp_arg, 15, None, Some(pid), child, move |event| {
+        if matches!(event, crate::spawn::SpawnEvent::Exited { .. }) {
+            crate::shell_window::restore();
+            // The wall is still up → put this host's preview tile back.
+            if c.shared.wall.lock().unwrap().is_some() {
+                super::wall::restart_tile(&c, &key2, &swr);
+            }
+        }
+    });
+    if let Err(e) = r {
+        set_status.call(format!("拉起主控窗口失败：{e}"));
+    }
 }
 
 /// The hover-tracking pair `host_tile` needs: the currently hovered tile id + its root setter.
@@ -1185,18 +1250,12 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             // quality LIVE (SetBitrate + request_mode — no reconnect, so the picture and the
             // input path never drop).
             let (on_tap, enlarge): (Option<Box<dyn Fn()>>, Option<Box<dyn Fn()>>) =
-                if let Some(t) = live_tile.clone() {
-                    let (c, shr, rev) =
-                        (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
-                    let key = host_key.clone();
+                if live_tile.is_some() {
+                    let (c, st, swr) =
+                        (ctx.clone(), set_status.clone(), props.set_wall_rev.clone());
+                    let host = k.clone();
                     let on_enlarge: Box<dyn Fn()> = Box::new(move || {
-                        // Bitrate + converter cap only. NO request_mode refresh switch: the
-                        // 30↔60 Hz live mode change rebuilt the host's capture/encoder in
-                        // place and left the session degraded (the tile stayed choppy even
-                        // after closing the overlay). The grid's 30 Hz is measured-smooth.
-                        live::set_quality(&t, live::ENLARGED_BITRATE_KBPS, live::ENLARGED_CAP);
-                        c.shared.group.lock().unwrap().enlarged = Some(key.clone());
-                        shr.call(rev + 1);
+                        open_control_window(&c, &host, &st, &swr);
                     });
                     (None, Some(on_enlarge))
                 } else {
@@ -1637,233 +1696,5 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     } else {
         border(vstack(Vec::<Element>::new())).into()
     };
-    // The group-control overlay (its own stable slot): an enlarged, letterboxed view of one
-    // wall tile. Pointer position/buttons ride the reactor's own events (element-relative
-    // logical coordinates — what the letterbox mapping consumes); keys and the wheel are
-    // mirrored by group_input's low-level hooks. With 群控 on, all of it lands on EVERY
-    // ticked host at once; off, on just this one. Esc or a scrim tap closes.
-    let group_slot: Element = if let Some(enlarged_id) = group_enlarged.clone() {
-        let tile = ctx
-            .shared
-            .wall
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|w| w.tiles.iter().find(|t| t.host_id == enlarged_id).cloned());
-        match tile {
-            Some(tile) => {
-                let close = {
-                    let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
-                    move || {
-                        {
-                            let mut g = c.shared.group.lock().unwrap();
-                            g.enlarged = None;
-                        }
-                        // Back to the grid share: the wall's clamped per-tile bitrate and the
-                        // 640-wide converter cap (enlarging raised both for the overlay) —
-                        // live-switched, the tile's session is never restarted.
-                        let grid_kbps =
-                            (c.settings.lock().unwrap().bitrate_kbps).clamp(800, 3_000);
-                        let tile = c
-                            .shared
-                            .wall
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .and_then(|w| {
-                                w.tiles.iter().find(|t| t.host_id == enlarged_id).cloned()
-                            });
-                        if let Some(t) = tile {
-                            live::set_quality(&t, grid_kbps, live::PREVIEW_WIDTH);
-                        }
-                        shr.call(rev + 1);
-                    }
-                };
-                // The panel is ≈2/3 the old size, per the operator: ≈57% of the window.
-                // No left/right/bottom frame at all — the video reaches those edges — and the
-                // top chrome is a single slim title strip. No metrics strip.
-                let panel_w = (window.width * 0.573).clamp(320.0, 1100.0);
-                let video_w = panel_w;
-                let video_h = (video_w * 9.0 / 16.0).min(window.height * 0.55);
-                // Drag translation (px from the centred rest position), clamped so the panel
-                // always keeps a visible edge inside the window. Applied as a DOUBLED margin:
-                // a centred element moves by half its margin (see the add modal's note).
-                let panel_h = video_h + 34.0; // the slim title strip, approximate
-                let xlim = ((window.width - panel_w) / 2.0 - 8.0).max(0.0);
-                let ylim = ((window.height - panel_h) / 2.0 - 8.0).max(0.0);
-                let (drag_x, drag_y) = (
-                    props.overlay_drag.0.clamp(-xlim, xlim),
-                    props.overlay_drag.1.clamp(-ylim, ylim),
-                );
-                // The hint's target count mirrors group_input::targets' rule.
-                let target_count = {
-                    let g = ctx.shared.group.lock().unwrap();
-                    let wall = ctx.shared.wall.lock().unwrap();
-                    wall.as_ref().map_or(0, |w| {
-                        w.tiles
-                            .iter()
-                            .filter(|t| {
-                                !t.dead.load(std::sync::atomic::Ordering::SeqCst)
-                                    && (!g.broadcast
-                                        || g.selected.is_empty()
-                                        || g.selected.contains(&t.host_id))
-                            })
-                            .count()
-                            .max(if g.broadcast { 0 } else { 1 })
-                    })
-                };
-                let tile_status = tile.status.lock().unwrap().clone();
-                let video: Element = {
-                    let (s1, s2, s3, s4, s5) = (
-                        ctx.shared.clone(),
-                        ctx.shared.clone(),
-                        ctx.shared.clone(),
-                        ctx.shared.clone(),
-                        ctx.shared.clone(),
-                    );
-                    let vkey = group_enlarged.clone().unwrap_or_default();
-                    Element::from(
-                        border(live::live_face_fit(&tile, video_w, video_h))
-                            .on_pointer_entered(move |_: PointerEventInfo| {
-                                group_input::set_pointer_inside(&s1, true)
-                            })
-                            .on_pointer_exited(move || {
-                                group_input::set_pointer_inside(&s2, false)
-                            })
-                            .on_pointer_moved(move |p: PointerEventInfo| {
-                                group_input::pointer_move(&s3, &vkey, p.x, p.y)
-                            })
-                            .on_pointer_pressed(move |p: PointerEventInfo| {
-                                group_input::pointer_buttons(
-                                    &s4,
-                                    p.is_left_button_pressed,
-                                    p.is_middle_button_pressed,
-                                    p.is_right_button_pressed,
-                                )
-                            })
-                            .on_pointer_released(move |p: PointerEventInfo| {
-                                group_input::pointer_buttons(
-                                    &s5,
-                                    p.is_left_button_pressed,
-                                    p.is_middle_button_pressed,
-                                    p.is_right_button_pressed,
-                                )
-                            }),
-                    )
-                };
-                // The title bar doubles as the drag handle. Exact, drift-free tracking: the
-                // anchor is the pointer's element-relative position at press; each move sets
-                // the translation to current + (event − anchor) — both absolute quantities,
-                // so the re-render moving the element under the pointer never feeds back.
-                let title_bar: Element = {
-                    let set_drag = props.set_overlay_drag.clone();
-                    let (cur_x, cur_y) = (drag_x, drag_y);
-                    Element::from(
-                        grid((
-                            hstack((
-                                text_block(tile.name.clone())
-                                    .font_size(12.0)
-                                    .semibold()
-                                    .vertical_alignment(VerticalAlignment::Center),
-                                text_block(if group_broadcast {
-                                    format!("群控·{target_count}台")
-                                } else {
-                                    "单控".to_string()
-                                })
-                                .font_size(10.0)
-                                .foreground(ThemeRef::SecondaryText)
-                                .vertical_alignment(VerticalAlignment::Center),
-                            ))
-                            .spacing(6.0)
-                            .grid_column(0),
-                            button("")
-                                .icon(Symbol::Cancel)
-                                .subtle()
-                                .tooltip("关闭")
-                                .automation_name("关闭")
-                                .on_click(close.clone())
-                                .grid_column(1),
-                        ))
-                        .columns([GridLength::Star(1.0), GridLength::Auto]),
-                    )
-                    .margin(edges(10.0, 2.0, 2.0, 4.0))
-                    .on_pointer_pressed(move |p: PointerEventInfo| {
-                        DRAG_ANCHOR.with(|a| a.set(Some((p.x, p.y))));
-                    })
-                    .on_pointer_moved(move |p: PointerEventInfo| {
-                        if !p.is_left_button_pressed {
-                            return;
-                        }
-                        let Some((ax, ay)) = DRAG_ANCHOR.with(|a| a.get()) else {
-                            return;
-                        };
-                        set_drag.call((
-                            (cur_x + (p.x - ax)).clamp(-xlim, xlim),
-                            (cur_y + (p.y - ay)).clamp(-ylim, ylim),
-                        ));
-                    })
-                    .on_pointer_released(move |_: PointerEventInfo| {
-                        DRAG_ANCHOR.with(|a| a.set(None));
-                    })
-                };
-                let modal = border(vstack((
-                    title_bar,
-                    video,
-                    // No metrics strip (per the operator). The row survives only while the
-                    // tile has something to say (a failure / disconnect reason).
-                    text_block(if tile_status.is_empty() || tile_status == "已连接" {
-                        String::new()
-                    } else {
-                        tile_status.clone()
-                    })
-                    .font_size(10.0)
-                    .foreground(ThemeRef::SecondaryText),
-                ))
-                .spacing(0.0))
-                .background(ThemeRef::SolidBackground)
-                .border_brush(ThemeRef::SurfaceStroke)
-                .border_thickness(uniform(1.0))
-                .corner_radius(8.0)
-                // No left/right/bottom frame; the top gets just the slim title strip's own
-                // margin (the halved top border).
-                .padding(edges(0.0, 0.0, 0.0, 0.0))
-                .width(panel_w)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center)
-                // A centred element moves by half its margin — double the drag translation.
-                .margin(edges(drag_x * 2.0, drag_y * 2.0, 0.0, 0.0));
-                let inside_tap = std::rc::Rc::new(std::cell::Cell::new(false));
-                let scrim_close = close.clone();
-                Element::from(
-                    border(Element::from(modal).on_tapped({
-                        let inside_tap = inside_tap.clone();
-                        move || inside_tap.set(true)
-                    }))
-                    .background(Color {
-                        a: 140,
-                        r: 0,
-                        g: 0,
-                        b: 0,
-                    })
-                    .on_tapped(move || {
-                        if inside_tap.replace(false) {
-                            return;
-                        }
-                        scrim_close();
-                    }),
-                )
-                .keyboard_accelerator(KeyboardAccelerator::new(
-                    VirtualKey::Escape,
-                    VirtualKeyModifiers::None,
-                    close,
-                ))
-            }
-            // The tile vanished under the overlay (wall stopped / host died) — render the
-            // stable empty slot; the next wall_rev/hosts_rev pass clears `enlarged` too.
-            None => border(vstack(Vec::<Element>::new())).into(),
-        }
-    } else {
-        border(vstack(Vec::<Element>::new())).into()
-    };
-    grid(vec![page, add_slot, edit_slot, group_slot, forget_confirm]).into()
+    grid(vec![page, add_slot, edit_slot, forget_confirm]).into()
 }

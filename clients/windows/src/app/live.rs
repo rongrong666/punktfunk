@@ -165,12 +165,6 @@ fn planes_to_bgra_scaled(
 /// only the CONVERTER's output cap for GRID tiles (a tile never displays larger). The
 /// enlarged group-control view runs its tile at [`ENLARGED_CAP`] instead.
 pub(crate) const PREVIEW_WIDTH: u32 = 640;
-/// The converter output cap for an ENLARGED tile (the overlay shows it ~1300+ px wide, so the
-/// 640 grid cap reads soft). 1600 keeps the scalar CSC and the software decode affordable.
-pub(crate) const ENLARGED_CAP: u32 = 1600;
-/// The enlarged tile's stream bitrate: 10 Mbps, per the operator's spec — grid tiles stay on
-/// the wall's clamped share.
-pub(crate) const ENLARGED_BITRATE_KBPS: u32 = 10_000;
 
 /// Start one host's preview session (+ its WG relay when the host is WG-mode; `relay` is the
 /// pre-allocated consecutive loopback pair). `notify` fires (off the UI thread) whenever the
@@ -354,17 +348,6 @@ pub(crate) fn start_tile(
                         // goes to the log — the overlay's on-screen strip was removed per the
                         // operator, but the numbers remain the ground truth for lag reports.
                         SessionEvent::Stats(s) => {
-                            if tile.cap.load(Ordering::Relaxed) != PREVIEW_WIDTH {
-                                tracing::info!(
-                                    tile = %tile.name,
-                                    fps = s.fps,
-                                    mbps = s.mbps,
-                                    decode_ms = s.decode_ms,
-                                    host_net_ms = s.host_net_ms,
-                                    lost = s.lost,
-                                    "enlarged tile stats"
-                                );
-                            }
                             *tile.stats.lock().unwrap() = Some(s);
                         }
                         SessionEvent::Failed { msg, .. } => {
@@ -474,15 +457,6 @@ pub(crate) fn send_input(tile: &LiveTile, ev: &punktfunk_core::input::InputEvent
         .is_some_and(|c| c.send_input(ev).is_ok())
 }
 
-/// Live-switch a tile's stream quality WITHOUT a reconnect (the group-control overlay's
-/// enlarge/close): `SetBitrate` re-targets the host's encoder mid-stream and the converter
-/// cap changes on the next frame. Instant — the picture never drops.
-pub(crate) fn set_quality(tile: &LiveTile, bitrate_kbps: u32, cap: u32) {
-    tile.cap.store(cap, Ordering::Relaxed);
-    if let Some(c) = tile.connector.lock().unwrap().as_ref() {
-        let _ = c.set_bitrate(bitrate_kbps);
-    }
-}
 
 
 #[cfg(test)]
@@ -599,18 +573,6 @@ pub(crate) fn live_face(tile: &Arc<LiveTile>, video_h: f64) -> Element {
         .into()
 }
 
-/// The enlarged group-control view's face: the same aspect-fit draw at a caller-chosen
-/// size, plus the letterbox mapping published into the tile's `fit` slot so the overlay's
-/// pointer handlers can map view coordinates onto the host's frame.
-pub(crate) fn live_face_fit(tile: &Arc<LiveTile>, w: f64, h: f64) -> Element {
-    let t = tile.clone();
-    let cache: std::rc::Rc<std::cell::RefCell<Option<(windows_canvas::Bitmap, u32, u32)>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
-    windows_reactor::animated_canvas(move |cx| draw_tile(&t, &cache, cx))
-        .width(w)
-        .height(h)
-        .into()
-}
 
 /// The card's face with no live tile: a dark 16:9 placeholder the name strip overlays.
 /// Slightly lifted from pure black (28,28,34) so the tile still reads as a card against

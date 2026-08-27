@@ -34,9 +34,9 @@ pub(crate) struct GroupState {
     /// only the enlarged tile receives it (plain single-machine remote control).
     pub(crate) broadcast: bool,
     /// The enlarged tile's host id; `Some` = the overlay is open (one of the hooks' gates).
+    /// (The in-app overlay was retired in favour of a real session window; this stays as the
+    /// hooks' master switch should a future overlay return.)
     pub(crate) enlarged: Option<String>,
-    /// Whether the pointer was last seen inside the enlarged view's video area.
-    pub(crate) pointer_inside: bool,
     /// The control-eligible grid tile the pointer is currently over (host id; set by the
     /// card face's enter/exit handlers). With 群控 on this makes the grid itself a control
     /// surface: keys/wheel broadcast while the pointer rides any selected tile.
@@ -156,12 +156,6 @@ pub(crate) fn pointer_buttons(shared: &Shared, left: bool, middle: bool, right: 
     }
 }
 
-/// The overlay video element's pointer enter/exit — one half of the wheel hook's "is the
-/// cursor over a control surface" gate (the LL hook knows only screen coordinates; the
-/// reactor's enter/exit already answered "inside?").
-pub(crate) fn set_pointer_inside(shared: &Shared, inside: bool) {
-    shared.group.lock().unwrap().pointer_inside = inside;
-}
 
 /// A control-eligible grid tile's pointer enter/exit (the other half of the wheel/keys
 /// gate): `Some(host_id)` while the pointer rides that tile, `None` on exit.
@@ -247,7 +241,7 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
                 if wheel && active(shared) && foreground_is_us() {
                     let inside = {
                         let g = shared.group.lock().unwrap();
-                        g.pointer_inside || (g.broadcast && g.pointer_tile.is_some())
+                        g.enlarged.is_some() || (g.broadcast && g.pointer_tile.is_some())
                     };
                     if inside {
                         let ms = &*(l.0 as *const MSLLHOOKSTRUCT);
