@@ -46,7 +46,6 @@ pub(crate) struct GroupState {
     /// the 连连控 "放大主视图同步" behaviour: the control host gets input natively from its
     /// own session, the mirrors reach the rest.
     pub(crate) control_window: Option<String>,
-    pub(crate) control_title: Option<String>,
 }
 
 /// The live broadcast set: 群控 on → the selected hosts' live tiles (or every live tile when
@@ -326,39 +325,65 @@ fn foreground_title() -> String {
 }
 
 #[cfg(windows)]
-fn foreground(shared: &Shared) -> Foreground {
+fn foreground() -> Foreground {
     let title = foreground_title();
     if title == "Punktfunk" {
         return Foreground::Shell;
     }
-    let ctl = shared.group.lock().unwrap().control_title.clone();
-    if ctl.as_deref().is_some_and(|t| t == title) {
+    // Session windows are titled "Punktfunk · …" (the shell is exactly "Punktfunk", matched
+    // above). The session appends the live mode to its title, so this is a PREFIX match.
+    if title.starts_with("Punktfunk · ") {
         return Foreground::Control;
     }
     Foreground::Other
 }
 
 /// The control window's CLIENT area in screen coordinates (the session window is all video)
-/// — the pointer mapping reference for mirroring. `None` when the window isn't found.
+/// — the pointer mapping reference for mirroring. The window is found by the session's title
+/// prefix (EnumWindows — FindWindowW wants the exact title, and the session appends its live
+/// mode). `None` when no control window exists.
 #[cfg(windows)]
-fn control_client_rect(shared: &Shared) -> Option<(i32, i32, u32, u32)> {
-    use windows::Win32::windef::{POINT, RECT};
-    use windows::Win32::winuser::{ClientToScreen, FindWindowW, GetClientRect};
-    let title = shared.group.lock().unwrap().control_title.clone()?;
-    let mut wide: Vec<u16> = title.encode_utf16().collect();
-    wide.push(0);
-    // SAFETY: FindWindowW takes our null-terminated buffer; GetClientRect/ClientToScreen
-    // write our stack values against the returned window handle.
-    unsafe {
-        let hwnd = FindWindowW(None, windows::core::PCWSTR(wide.as_ptr()));
-        if hwnd.0.is_null() {
-            return None;
+fn control_client_rect() -> Option<(i32, i32, u32, u32)> {
+    use windows::Win32::minwindef::LPARAM;
+    use windows::Win32::windef::{HWND, POINT, RECT};
+    use windows::Win32::winuser::{ClientToScreen, EnumWindows, GetClientRect, GetWindowTextW};
+    use windows::core::BOOL;
+
+    std::thread_local! {
+        static FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    unsafe extern "system" fn walker(hwnd: HWND, _lp: LPARAM) -> BOOL {
+        // SAFETY: GetWindowTextW writes at most buf.len() into our buffer per its contract.
+        unsafe {
+            let mut buf = [0u16; 256];
+            let n = GetWindowTextW(hwnd, &mut buf);
+            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).starts_with("Punktfunk · ")
+            {
+                FOUND.with(|f| f.set(hwnd.0 as usize));
+                return BOOL(0); // found — stop enumerating
+            }
         }
+        BOOL(1)
+    }
+    FOUND.with(|f| f.set(0));
+    // SAFETY: EnumWindows with our live callback; LPARAM unused.
+    unsafe { EnumWindows(Some(walker), LPARAM(0)) };
+    let raw = FOUND.with(|f| f.get());
+    if raw == 0 {
+        return None;
+    }
+    // SAFETY: the handle names a window EnumWindows just returned; both calls write our
+    // stack values against it.
+    unsafe {
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
         let mut pt = POINT { x: 0, y: 0 };
         let _ = ClientToScreen(hwnd, &mut pt);
-        let (w, h) = ((rc.right - rc.left).max(1) as u32, (rc.bottom - rc.top).max(1) as u32);
+        let (w, h) = (
+            (rc.right - rc.left).max(1) as u32,
+            (rc.bottom - rc.top).max(1) as u32,
+        );
         Some((pt.x, pt.y, w, h))
     }
 }
@@ -395,7 +420,7 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
                     // Shell: mirror only while the pointer rides a control-eligible tile.
                     // Control window: mirror everything to the OTHER ticked hosts (its own
                     // host gets the session's native input).
-                    let mirror = match foreground(shared) {
+                    let mirror = match foreground() {
                         Foreground::Shell => {
                             shared.group.lock().unwrap().pointer_tile.is_some()
                                 .then(|| batch_targets(shared))
@@ -435,7 +460,7 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
                 if active(shared) {
                     let msg = w.0 as i32;
                     let ms = &*(l.0 as *const MSLLHOOKSTRUCT);
-                    match foreground(shared) {
+                    match foreground() {
                         // Shell: the grid's own reactor handlers do moves/buttons; the hook
                         // only carries the wheel (no reactor event exists for it).
                         Foreground::Shell => {
@@ -478,7 +503,7 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
                                 match msg {
                                     WM_MOUSEMOVE => {
                                         if let Some((x0, y0, cw, ch)) =
-                                            control_client_rect(shared)
+                                            control_client_rect()
                                         {
                                             let (rx, ry) =
                                                 (ms.pt.x - x0, ms.pt.y - y0);
@@ -501,7 +526,7 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
                                     WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN
                                     | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {
                                         if let Some((x0, y0, cw, ch)) =
-                                            control_client_rect(shared)
+                                            control_client_rect()
                                         {
                                             let (rx, ry) =
                                                 (ms.pt.x - x0, ms.pt.y - y0);

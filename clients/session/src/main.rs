@@ -1163,7 +1163,21 @@ mod session_main {
         // connects silently; an unknown host is REFUSED — there is no dialog here, and a
         // silent TOFU would defeat the pinning model. Pair via the desktop client.
         let known = trust::KnownHosts::load();
-        let known_host = known.find_by_addr(&addr, port);
+        // WG sessions dial the loopback relay (--connect 127.0.0.1:PORT) — the saved record
+        // lives under the REAL server endpoint, which arrives as --wg-server. Everything
+        // record-keyed (pin lookup, the window title's host label, the fp/name/mode learns
+        // in on_connected) must use it, not the dial address.
+        let (record_addr, record_port) = if wg.is_some() {
+            arg_value("--wg-server")
+                .and_then(|s| {
+                    s.rsplit_once(':')
+                        .and_then(|(a, p)| p.parse::<u16>().ok().map(|p| (a.to_string(), p)))
+                })
+                .unwrap_or_else(|| (addr.clone(), port))
+        } else {
+            (addr.clone(), port)
+        };
+        let known_host = known.find_by_addr(&record_addr, record_port);
         let pin = arg_value("--fp")
             .as_deref()
             .and_then(trust::parse_hex32)
@@ -1193,7 +1207,7 @@ mod session_main {
             || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
 
         let wg_mode = wg.is_some();
-        let fp_learn_addr = addr.clone();
+        let fp_learn_addr = record_addr.clone();
         let opts = pf_presenter::SessionOpts {
             window_title: format!("Punktfunk · {title}"),
             fullscreen,
@@ -1214,18 +1228,18 @@ mod session_main {
                 // record's fp is still empty; it must run before touch_last_used, which
                 // matches by fp).
                 if wg_mode {
-                    trust::learn_fp_by_addr(&fp_learn_addr, port, &fp);
+                    trust::learn_fp_by_addr(&fp_learn_addr, record_port, &fp);
                 }
                 // The host's display name, learned from the same Welcome — the channel a
                 // manually-added / WG host's name arrives over now that discovery is gone.
                 // Conservative: only an empty/address-style stored name is replaced.
                 if let Some(name) = host_name.as_deref() {
-                    trust::learn_name_by_addr(&fp_learn_addr, port, name);
+                    trust::learn_name_by_addr(&fp_learn_addr, record_port, name);
                 }
                 // The mode this session actually runs at — the screen wall's tiles request
                 // exactly this resolution later, so previewing never re-flows the host's
                 // desktop to a stamp-sized mode (zh-wg 屏幕墙全屏画面).
-                trust::learn_mode_by_addr(&fp_learn_addr, port, mode);
+                trust::learn_mode_by_addr(&fp_learn_addr, record_port, mode);
                 // This host's card carries the accent bar in the desktop client now.
                 trust::touch_last_used(&fp);
                 // Save where this host serves its library, learned from the session's own

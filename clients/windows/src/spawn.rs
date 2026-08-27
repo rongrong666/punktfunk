@@ -178,6 +178,26 @@ pub(crate) fn spawn_session(
     slot: SessionChild,
     on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {
+    spawn_session_at(addr, port, fp_hex, connect_timeout_secs, launch, profile, true, slot, on_event)
+}
+
+/// [`spawn_session`] with control over window placement inheritance: `inherit_shell_pos` =
+/// the hide/show handoff behaviour (open where the shell is). The 群控 control window passes
+/// false — the shell STAYS visible behind it, and the shell's coordinates come in physical
+/// pixels while SDL positions in logical ones, which pushed the window's title bar off the
+/// top of the screen at 150 % DPI; centered instead.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_session_at(
+    addr: &str,
+    port: u16,
+    fp_hex: &str,
+    connect_timeout_secs: u64,
+    launch: Option<&str>,
+    profile: Option<&str>,
+    inherit_shell_pos: bool,
+    slot: SessionChild,
+    on_event: impl FnMut(SpawnEvent) + Send + 'static,
+) -> Result<(), String> {
     use pf_client_core::orchestrate::{ConnectPlan, HostTarget};
     let mut plan = ConnectPlan::for_target(
         HostTarget {
@@ -213,7 +233,9 @@ pub(crate) fn spawn_session(
         }
     };
     cmd.args(args);
-    add_window_pos(&mut cmd);
+    if inherit_shell_pos {
+        add_window_pos(&mut cmd);
+    }
     spawn_with(cmd, &format!("{addr}:{port}"), spec_path, slot, on_event)
 }
 

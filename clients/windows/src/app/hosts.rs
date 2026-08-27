@@ -432,23 +432,15 @@ fn open_control_window(
     };
     let child = crate::spawn::SessionChild::default();
     *ctx.shared.session.lock().unwrap() = child.clone();
-    {
-        let mut g = ctx.shared.group.lock().unwrap();
-        g.control_window = Some(key.clone());
-        // The session's window title (its own naming contract: "Punktfunk · <host label>") —
-        // the mirror hooks find the window by it for the pointer mapping.
-        g.control_title = Some(format!("Punktfunk · {}", host.name));
-    }
+    // The mirror hooks identify the control window by the session's title prefix
+    // ("Punktfunk · …") — no exact-title bookkeeping needed.
+    ctx.shared.group.lock().unwrap().control_window = Some(key.clone());
     let (c, swr) = (ctx.clone(), set_wall_rev.clone());
     let key2 = key.clone();
-    let r = crate::spawn::spawn_session(&host.addr, host.port, &fp_arg, 15, None, Some(pid), child, move |event| {
+    let r = crate::spawn::spawn_session_at(&host.addr, host.port, &fp_arg, 15, None, Some(pid), false, child, move |event| {
         if matches!(event, crate::spawn::SpawnEvent::Exited { .. }) {
             crate::shell_window::restore();
-            {
-                let mut g = c.shared.group.lock().unwrap();
-                g.control_window = None;
-                g.control_title = None;
-            }
+            c.shared.group.lock().unwrap().control_window = None;
             // The wall is still up → put this host's preview tile back.
             if c.shared.wall.lock().unwrap().is_some() {
                 super::wall::restart_tile(&c, &key2, &swr);
