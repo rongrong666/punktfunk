@@ -33,12 +33,14 @@ pub(crate) struct GroupState {
     /// 群控开关: input on the enlarged view broadcasts to every selected live tile. Off =
     /// only the enlarged tile receives it (plain single-machine remote control).
     pub(crate) broadcast: bool,
-    /// The enlarged tile's host id; `Some` = the overlay is open (the hooks' master gate).
+    /// The enlarged tile's host id; `Some` = the overlay is open (one of the hooks' gates).
     pub(crate) enlarged: Option<String>,
-    /// The pointer was last seen inside the enlarged view's video area — the wheel hook's
-    /// gate (the LL hook knows only screen coordinates; the reactor's enter/exit answered
-    /// "inside?" already).
+    /// Whether the pointer was last seen inside the enlarged view's video area.
     pub(crate) pointer_inside: bool,
+    /// The control-eligible grid tile the pointer is currently over (host id; set by the
+    /// card face's enter/exit handlers). With 群控 on this makes the grid itself a control
+    /// surface: keys/wheel broadcast while the pointer rides any selected tile.
+    pub(crate) pointer_tile: Option<String>,
 }
 
 /// The live broadcast set: 群控 on → the selected hosts' live tiles (or every live tile when
@@ -71,9 +73,11 @@ fn targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
     }
 }
 
-/// True while the overlay is open: the cheap gate every hook runs before doing any work.
+/// True while any control surface is live: the overlay is open, or (群控 on) the pointer is
+/// over a control-eligible grid tile. The cheap gate every hook runs before doing any work.
 fn active(shared: &Shared) -> bool {
-    shared.group.lock().unwrap().enlarged.is_some()
+    let g = shared.group.lock().unwrap();
+    g.enlarged.is_some() || (g.broadcast && g.pointer_tile.is_some())
 }
 
 fn send_all(shared: &Shared, kind: InputKind, code: u32, x: i32, y: i32, flags: u32) {
@@ -90,18 +94,17 @@ fn send_all(shared: &Shared, kind: InputKind, code: u32, x: i32, y: i32, flags: 
     }
 }
 
-/// The overlay video element's pointer move: `view_x/view_y` are element-relative logical
-/// coordinates; the enlarged tile's `fit` map (rewritten by its canvas on every draw) turns
-/// them into the host frame's pixel coordinates, which go on the wire as `MouseMoveAbs` with
-/// the frame extent in `flags` (the injector's documented mapping contract).
-pub(crate) fn pointer_move(shared: &Shared, view_x: f64, view_y: f64) {
+/// A control surface's pointer move: `view_x/view_y` are element-relative logical
+/// coordinates on the SOURCE surface (the overlay's video, or a grid tile's face — identified
+/// by `source`); that tile's `fit` map (rewritten by its canvas on every draw) turns them
+/// into the host frame's pixel coordinates, which go on the wire as `MouseMoveAbs` with the
+/// frame extent in `flags`. The host normalizes x/w, y/h, so every broadcast target maps the
+/// same RELATIVE point onto its own screen — different resolutions just work.
+pub(crate) fn pointer_move(shared: &Shared, source: &str, view_x: f64, view_y: f64) {
     let fit = {
-        let group = shared.group.lock().unwrap();
         let wall = shared.wall.lock().unwrap();
-        group
-            .enlarged
-            .as_ref()
-            .and_then(|id| wall.as_ref()?.tiles.iter().find(|t| &t.host_id == id))
+        wall.as_ref()
+            .and_then(|w| w.tiles.iter().find(|t| t.host_id == source))
             .and_then(|t| *t.fit.lock().unwrap())
     };
     let Some((ox, oy, scale, fw, fh)) = fit else {
@@ -153,11 +156,17 @@ pub(crate) fn pointer_buttons(shared: &Shared, left: bool, middle: bool, right: 
     }
 }
 
-/// The overlay video element's pointer enter/exit — the wheel hook's "is the cursor over the
-/// video" gate (the LL hook itself only knows screen coordinates, which would mean translating
-/// through DPI and window chrome; the reactor's own enter/exit already answered the question).
+/// The overlay video element's pointer enter/exit — one half of the wheel hook's "is the
+/// cursor over a control surface" gate (the LL hook knows only screen coordinates; the
+/// reactor's enter/exit already answered "inside?").
 pub(crate) fn set_pointer_inside(shared: &Shared, inside: bool) {
     shared.group.lock().unwrap().pointer_inside = inside;
+}
+
+/// A control-eligible grid tile's pointer enter/exit (the other half of the wheel/keys
+/// gate): `Some(host_id)` while the pointer rides that tile, `None` on exit.
+pub(crate) fn set_pointer_tile(shared: &Shared, tile: Option<String>) {
+    shared.group.lock().unwrap().pointer_tile = tile;
 }
 
 /// Install the process-lifetime low-level hooks on their own message-loop thread. Idempotent
@@ -236,7 +245,10 @@ unsafe fn hook_loop(shared: Arc<Shared>) {
                 let shared = &*ptr;
                 let wheel = matches!(w.0 as i32, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
                 if wheel && active(shared) && foreground_is_us() {
-                    let inside = shared.group.lock().unwrap().pointer_inside;
+                    let inside = {
+                        let g = shared.group.lock().unwrap();
+                        g.pointer_inside || (g.broadcast && g.pointer_tile.is_some())
+                    };
                     if inside {
                         let ms = &*(l.0 as *const MSLLHOOKSTRUCT);
                         let delta = ((ms.mouseData >> 16) & 0xffff) as i16 as i32;

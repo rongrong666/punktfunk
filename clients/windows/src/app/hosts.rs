@@ -8,7 +8,7 @@ use super::group_input;
 use super::live;
 use super::speed::SpeedState;
 use super::style::*;
-use super::{Screen, Svc, Target};
+use super::{Screen, Shared, Svc, Target};
 use crate::trust::{mint_pending_fp, KnownHost, KnownHosts, WgPeer};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -146,6 +146,12 @@ fn host_tile(
     // (checked, enabled, on_toggle) — the group-control tick chip. Disabled while the wall
     // runs (its tiles were started from the selection; changing it mid-wall would lie).
     select: Option<(bool, bool, Box<dyn Fn()>)>,
+    // The ⛶ button (top-right, left of "…") — the ONLY way into the enlarged overlay,
+    // per the operator's ask (a plain card tap no longer pops it).
+    enlarge: Option<Box<dyn Fn()>>,
+    // (shared, tile) — with 群控 on and this host ticked, the card's own face is a direct
+    // control surface: pointer over it maps through the tile's letterbox fit and broadcasts.
+    ctl: Option<(Arc<Shared>, Arc<live::LiveTile>)>,
 ) -> Element {
     let face: Element = match &live {
         Some(t) => live::live_face(t, video_h),
@@ -154,6 +160,39 @@ fn host_tile(
     let mut face = border(face);
     if let Some(f) = on_tap {
         face = face.on_tapped(f);
+    }
+    if let Some((sh, t)) = ctl {
+        // 群控 direct control on the grid face: position/buttons map through the tile's
+        // letterbox fit and broadcast to every ticked host; enter/exit feeds the hooks'
+        // wheel/keys gate. The host normalizes the coordinates, so every target lands on
+        // the same relative point of ITS screen.
+        let key = t.host_id.clone();
+        let (s1, s2, s3, s4, s5) = (sh.clone(), sh.clone(), sh.clone(), sh.clone(), sh);
+        let (k1, k2) = (key.clone(), key);
+        face = face
+            .on_pointer_entered(move |_: PointerEventInfo| {
+                group_input::set_pointer_tile(&s1, Some(k1.clone()))
+            })
+            .on_pointer_exited(move || group_input::set_pointer_tile(&s2, None))
+            .on_pointer_moved(move |p: PointerEventInfo| {
+                group_input::pointer_move(&s3, &k2, p.x, p.y)
+            })
+            .on_pointer_pressed(move |p: PointerEventInfo| {
+                group_input::pointer_buttons(
+                    &s4,
+                    p.is_left_button_pressed,
+                    p.is_middle_button_pressed,
+                    p.is_right_button_pressed,
+                )
+            })
+            .on_pointer_released(move |p: PointerEventInfo| {
+                group_input::pointer_buttons(
+                    &s5,
+                    p.is_left_button_pressed,
+                    p.is_middle_button_pressed,
+                    p.is_right_button_pressed,
+                )
+            });
     }
 
     // The name strip: translucent dark so it reads over any picture. The text is FORCED
@@ -241,6 +280,39 @@ fn host_tile(
             chip = chip.opacity(0.35);
         }
         children.push(chip.into());
+    }
+    if let Some(on_enlarge) = enlarge {
+        // The ⛶ button — same translucent-dark chip idiom as "⋯", sitting just left of it.
+        // Clicking it is the only route into the enlarged overlay (a plain card tap is inert
+        // while the tile is live).
+        children.push(
+            border(
+                button("")
+                    .icon(Symbol::FullScreen)
+                    .subtle()
+                    .tooltip("放大")
+                    .automation_name("放大")
+                    .on_click(move || on_enlarge())
+                    .foreground(Color {
+                        a: 255,
+                        r: 255,
+                        g: 255,
+                        b: 255,
+                    }),
+            )
+            .background(Color {
+                a: 120,
+                r: 10,
+                g: 10,
+                b: 14,
+            })
+            .corner_radius(14.0)
+            .padding(edges(10.0, 1.0, 10.0, 1.0))
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .vertical_alignment(VerticalAlignment::Top)
+            .margin(edges(0.0, 8.0, 46.0, 0.0))
+            .into(),
+        );
     }
     if let Some(m) = menu {
         // The "⋯" rides a small translucent-dark chip: over live video a theme-coloured
@@ -1102,32 +1174,49 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     }),
                 ))
             };
-            // A live wall tile already IS the connection: tapping its card opens the enlarged
-            // group-control view rather than dialing a second session (which the host would
-            // read as this client's reconnect and preempt the tile with). Enlarging switches
-            // the tile to its 10 Mbps / high-cap quality LIVE (SetBitrate — no reconnect, so
-            // the picture and the input path never drop).
-            let on_tap: Box<dyn Fn()> = if let Some(t) = live_tile.clone() {
-                let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
-                let key = host_key.clone();
-                Box::new(move || {
-                    live::set_quality(&t, live::ENLARGED_BITRATE_KBPS, live::ENLARGED_CAP);
-                    live::set_refresh(&t, 60);
-                    c.shared.group.lock().unwrap().enlarged = Some(key.clone());
-                    shr.call(rev + 1);
-                })
+            // A live wall tile already IS the connection. The plain card tap goes INERT while
+            // the tile is live (a second dial would read as this client's reconnect and
+            // preempt the tile host-side); the overlay opens ONLY from the ⛶ button, per the
+            // operator's ask. Enlarging switches the tile to its 10 Mbps / 60 Hz / high-cap
+            // quality LIVE (SetBitrate + request_mode — no reconnect, so the picture and the
+            // input path never drop).
+            let (on_tap, enlarge): (Option<Box<dyn Fn()>>, Option<Box<dyn Fn()>>) =
+                if let Some(t) = live_tile.clone() {
+                    let (c, shr, rev) =
+                        (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
+                    let key = host_key.clone();
+                    let on_enlarge: Box<dyn Fn()> = Box::new(move || {
+                        live::set_quality(&t, live::ENLARGED_BITRATE_KBPS, live::ENLARGED_CAP);
+                        live::set_refresh(&t, 60);
+                        c.shared.group.lock().unwrap().enlarged = Some(key.clone());
+                        shr.call(rev + 1);
+                    });
+                    (None, Some(on_enlarge))
+                } else {
+                    (
+                        Some(Box::new(move || {
+                            // Saved host with a known MAC that isn't advertising: fire a wake
+                            // packet and DIAL IMMEDIATELY — mDNS absence ≠ unreachable (a
+                            // routed/Tailscale host never advertises here); only a failed dial
+                            // falls into the "Waking…" wait. An online host dials straight away.
+                            if can_wake {
+                                initiate_waking(&ctx2, target.clone(), &ss, &st);
+                            } else {
+                                initiate(&ctx2, target.clone(), &ss, &st);
+                            }
+                        })),
+                        None,
+                    )
+                };
+            // 群控 direct control: with the switch on, every TICKED host's live card face
+            // accepts pointer input and broadcasts it (an empty selection means all live
+            // tiles, matching group_input::targets).
+            let ctl: Option<(Arc<Shared>, Arc<live::LiveTile>)> = if group_broadcast
+                && (group_selected.is_empty() || group_selected.contains(&host_key))
+            {
+                live_tile.clone().map(|t| (ctx.shared.clone(), t))
             } else {
-                Box::new(move || {
-                    // Saved host with a known MAC that isn't advertising: fire a wake packet and
-                    // DIAL IMMEDIATELY — mDNS absence ≠ unreachable (a routed/Tailscale host never
-                    // advertises here); only a failed dial falls into the "Waking…" wait. An
-                    // online host dials straight away.
-                    if can_wake {
-                        initiate_waking(&ctx2, target.clone(), &ss, &st);
-                    } else {
-                        initiate(&ctx2, target.clone(), &ss, &st);
-                    }
-                })
+                None
             };
             tiles.push(host_tile(
                 &k.fp_hex,
@@ -1137,8 +1226,10 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 face_tile,
                 video_h,
                 Some(menu),
-                Some(on_tap),
+                on_tap,
                 select,
+                enlarge,
+                ctl,
             ));
 
             // …then this host's pinned host+profile tiles, in the order they were pinned
@@ -1222,7 +1313,10 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             initiate(&ctx3, pinned_target.clone(), &ss3, &st3);
                         }
                     })),
-                    // Profile shortcut tiles stay out of the group-control selection.
+                    // Profile shortcut tiles stay out of the group-control selection, the
+                    // overlay button and direct control alike.
+                    None,
+                    None,
                     None,
                 ));
             }
@@ -1579,15 +1673,16 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         shr.call(rev + 1);
                     }
                 };
-                // The panel fills ≈86% of the window (never fullscreen, per the design); slim
-                // chrome (10 px padding) so the video is the panel, not the frame around it.
-                let panel_w = (window.width * 0.86).clamp(360.0, 1600.0);
-                let video_w = panel_w - 20.0;
-                let video_h = (video_w * 9.0 / 16.0).min(window.height * 0.72);
+                // The panel is ≈2/3 the old size, per the operator: ≈57% of the window.
+                // No left/right/bottom frame at all — the video reaches those edges — and the
+                // top chrome is a single slim title strip. No metrics strip.
+                let panel_w = (window.width * 0.573).clamp(320.0, 1100.0);
+                let video_w = panel_w;
+                let video_h = (video_w * 9.0 / 16.0).min(window.height * 0.55);
                 // Drag translation (px from the centred rest position), clamped so the panel
                 // always keeps a visible edge inside the window. Applied as a DOUBLED margin:
                 // a centred element moves by half its margin (see the add modal's note).
-                let panel_h = video_h + 96.0; // title + status + hint + padding, approximate
+                let panel_h = video_h + 34.0; // the slim title strip, approximate
                 let xlim = ((window.width - panel_w) / 2.0 - 8.0).max(0.0);
                 let ylim = ((window.height - panel_h) / 2.0 - 8.0).max(0.0);
                 let (drag_x, drag_y) = (
@@ -1620,6 +1715,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         ctx.shared.clone(),
                         ctx.shared.clone(),
                     );
+                    let vkey = group_enlarged.clone().unwrap_or_default();
                     Element::from(
                         border(live::live_face_fit(&tile, video_w, video_h))
                             .on_pointer_entered(move |_: PointerEventInfo| {
@@ -1629,7 +1725,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                                 group_input::set_pointer_inside(&s2, false)
                             })
                             .on_pointer_moved(move |p: PointerEventInfo| {
-                                group_input::pointer_move(&s3, p.x, p.y)
+                                group_input::pointer_move(&s3, &vkey, p.x, p.y)
                             })
                             .on_pointer_pressed(move |p: PointerEventInfo| {
                                 group_input::pointer_buttons(
@@ -1658,11 +1754,22 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     let (cur_x, cur_y) = (drag_x, drag_y);
                     Element::from(
                         grid((
-                            text_block(format!("{}  ·  拖动此栏移动", tile.name))
-                                .font_size(13.0)
-                                .semibold()
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .grid_column(0),
+                            hstack((
+                                text_block(tile.name.clone())
+                                    .font_size(12.0)
+                                    .semibold()
+                                    .vertical_alignment(VerticalAlignment::Center),
+                                text_block(if group_broadcast {
+                                    format!("群控·{target_count}台")
+                                } else {
+                                    "单控".to_string()
+                                })
+                                .font_size(10.0)
+                                .foreground(ThemeRef::SecondaryText)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            ))
+                            .spacing(6.0)
+                            .grid_column(0),
                             button("")
                                 .icon(Symbol::Cancel)
                                 .subtle()
@@ -1673,6 +1780,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         ))
                         .columns([GridLength::Star(1.0), GridLength::Auto]),
                     )
+                    .margin(edges(10.0, 2.0, 2.0, 4.0))
                     .on_pointer_pressed(move |p: PointerEventInfo| {
                         DRAG_ANCHOR.with(|a| a.set(Some((p.x, p.y))));
                     })
@@ -1694,51 +1802,25 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 };
                 let modal = border(vstack((
                     title_bar,
-                    text_block(if group_broadcast {
-                        format!("群控广播中 —— 键盘/鼠标将同时发送到 {target_count} 台主机")
-                    } else {
-                        "单控模式 —— 键盘/鼠标仅发送到本机（勾选页头的\"群控\"可广播）".to_string()
-                    })
-                    .font_size(11.0)
-                    .foreground(ThemeRef::SecondaryText),
                     video,
-                    {
-                        // Live diagnostics from the session's own 1 Hz stats window — the
-                        // ground truth for "where does the overlay's latency live".
-                        let stats_text = tile.stats.lock().unwrap().map(|s| {
-                            let net = if s.split { s.net_ms } else { s.host_net_ms };
-                            let mut line = format!(
-                                "{:.0} fps · {:.1} Mbps · 解码 {:.0}ms · 网络 {:.0}ms",
-                                s.fps, s.mbps, s.decode_ms, net
-                            );
-                            if s.split {
-                                line.push_str(&format!(" · 主机 {:.0}ms", s.host_ms));
-                            }
-                            if s.lost > 0 {
-                                line.push_str(&format!(" · 丢帧 {} ({:.1}%)", s.lost, s.lost_pct));
-                            }
-                            line
-                        });
-                        match stats_text {
-                            Some(t) => text_block(t)
-                                .font_size(10.0)
-                                .foreground(ThemeRef::SecondaryText),
-                            None => text_block(if tile_status.is_empty() || tile_status == "已连接" {
-                                "Esc 或点击空白处关闭".to_string()
-                            } else {
-                                tile_status.clone()
-                            })
-                            .font_size(10.0)
-                            .foreground(ThemeRef::SecondaryText),
-                        }
-                    },
+                    // No metrics strip (per the operator). The row survives only while the
+                    // tile has something to say (a failure / disconnect reason).
+                    text_block(if tile_status.is_empty() || tile_status == "已连接" {
+                        String::new()
+                    } else {
+                        tile_status.clone()
+                    })
+                    .font_size(10.0)
+                    .foreground(ThemeRef::SecondaryText),
                 ))
-                .spacing(6.0))
+                .spacing(0.0))
                 .background(ThemeRef::SolidBackground)
                 .border_brush(ThemeRef::SurfaceStroke)
                 .border_thickness(uniform(1.0))
                 .corner_radius(8.0)
-                .padding(uniform(10.0))
+                // No left/right/bottom frame; the top gets just the slim title strip's own
+                // margin (the halved top border).
+                .padding(edges(0.0, 0.0, 0.0, 0.0))
                 .width(panel_w)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .vertical_alignment(VerticalAlignment::Center)

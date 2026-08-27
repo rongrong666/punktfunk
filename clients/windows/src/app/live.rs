@@ -566,13 +566,13 @@ mod tests {
 /// Shared draw body: take the newest published BGRA, (re)create the GPU bitmap when it
 /// changed, and draw it ASPECT-FIT (letterboxed) inside the canvas — the tile must always
 /// show the host's WHOLE screen, so a non-16:9 source gets bars, never a crop or a squash.
-/// When `record_fit` is set (the enlarged group-control view), the letterbox mapping is
-/// published into it for the overlay's pointer handlers.
+/// The letterbox mapping is ALWAYS published into the tile's `fit` slot: the overlay's
+/// pointer handlers AND the grid's direct group control both map pointer coordinates
+/// through it.
 fn draw_tile(
     t: &Arc<LiveTile>,
     cache: &std::cell::RefCell<Option<(windows_canvas::Bitmap, u32, u32)>>,
     cx: &windows_reactor::DrawContext<'_>,
-    record_fit: bool,
 ) -> windows_reactor::Result<()> {
     if let Some(b) = t.latest.lock().unwrap().take() {
         if let Ok(bmp) = cx.create_bitmap(&b.pixels, b.width, b.height) {
@@ -587,15 +587,7 @@ fn draw_tile(
         let scale = (cx.width / bw32).min(cx.height / bh32);
         let (dw, dh) = (bw32 * scale, bh32 * scale);
         let (ox, oy) = ((cx.width - dw) / 2.0, (cx.height - dh) / 2.0);
-        if record_fit {
-            *t.fit.lock().unwrap() = Some((
-                f64::from(ox),
-                f64::from(oy),
-                f64::from(scale),
-                *bw,
-                *bh,
-            ));
-        }
+        *t.fit.lock().unwrap() = Some((f64::from(ox), f64::from(oy), f64::from(scale), *bw, *bh));
         cx.draw_bitmap(
             bmp,
             &windows_canvas::Rect::from_xywh(ox, oy, dw, dh),
@@ -615,7 +607,7 @@ pub(crate) fn live_face(tile: &Arc<LiveTile>, video_h: f64) -> Element {
     let t = tile.clone();
     let cache: std::rc::Rc<std::cell::RefCell<Option<(windows_canvas::Bitmap, u32, u32)>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
-    windows_reactor::animated_canvas(move |cx| draw_tile(&t, &cache, cx, false))
+    windows_reactor::animated_canvas(move |cx| draw_tile(&t, &cache, cx))
         .height(video_h)
         .into()
 }
@@ -627,7 +619,7 @@ pub(crate) fn live_face_fit(tile: &Arc<LiveTile>, w: f64, h: f64) -> Element {
     let t = tile.clone();
     let cache: std::rc::Rc<std::cell::RefCell<Option<(windows_canvas::Bitmap, u32, u32)>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
-    windows_reactor::animated_canvas(move |cx| draw_tile(&t, &cache, cx, true))
+    windows_reactor::animated_canvas(move |cx| draw_tile(&t, &cache, cx))
         .width(w)
         .height(h)
         .into()
