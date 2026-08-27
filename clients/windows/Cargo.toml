@@ -79,11 +79,6 @@ windows = { git = "https://github.com/microsoft/windows-rs", rev = "acb5a1a74410
     # SetWindowSubclass/DefSubclassProc — the deep-link WM_COPYDATA subclass hook.
     "commctrl",
     "consoleapi",
-    # D3D11 device + staging-texture readback for the wall tiles' hardware-decode frames
-    # (app/live.rs hw_readback): d3d11 + d3dcommon (driver type) + winnt (HANDLE).
-    "d3d11",
-    "d3dcommon",
-    "winnt",
     "dxgi",
     "errhandlingapi",
     "libloaderapi",

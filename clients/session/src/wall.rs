@@ -210,7 +210,6 @@ pub(crate) fn run(spec_path: &str) -> u8 {
             phase_lock: false,
             latch_grid: Arc::new(LatchGrid::default()),
             allow_software_av1: false,
-            d3d11_cpu_readback: false,
         };
         tiles.push(Tile {
             handle: pf_client_core::session::start(params),
