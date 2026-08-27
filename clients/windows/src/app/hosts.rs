@@ -37,6 +37,14 @@ const MENU_PIN: &str = "固定磁贴: ";
 const MENU_UNPIN: &str = "取消固定: ";
 const MENU_FORGET: &str = "忘记\u{2026}";
 
+/// The 群控 batch-ops flyout's item labels (clicked items are reported by their text).
+const BATCH_SEND_CLIP: &str = "发送剪贴板文本";
+const BATCH_SHOW_DESKTOP: &str = "显示桌面 (Win+D)";
+const BATCH_TASKMGR: &str = "任务管理器 (Ctrl+Shift+Esc)";
+const BATCH_ALT_TAB: &str = "切换窗口 (Alt+Tab)";
+const BATCH_COPY: &str = "复制 (Ctrl+C)";
+const BATCH_PASTE: &str = "粘贴 (Ctrl+V)";
+
 /// Tile-grid metrics: minimum tile width before dropping a column, and the gap between tiles.
 const TILE_MIN_WIDTH: f64 = 320.0;
 const TILE_GAP: f64 = 12.0;
@@ -965,6 +973,54 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             move |on: bool| {
                                 c.shared.group.lock().unwrap().broadcast = on;
                                 shr.call(rev + 1);
+                            }
+                        })
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .into(),
+                );
+                // 批量操作（连连控任务栏的对应物）:群控开启时可用,作用于所有勾选的活瓦片
+                // (一个都没勾选时 = 全部活瓦片,与广播目标一致)。
+                actions.push(
+                    button("批量操作")
+                        .icon(Symbol::Send)
+                        .enabled(group_broadcast)
+                        .tooltip(if group_broadcast {
+                            "对勾选的主机批量执行:发送剪贴板文本、组合键等"
+                        } else {
+                            "先勾选页头的\"群控\""
+                        })
+                        .menu_flyout(vec![
+                            menu_item(BATCH_SEND_CLIP),
+                            menu_separator(),
+                            menu_item(BATCH_SHOW_DESKTOP),
+                            menu_item(BATCH_TASKMGR),
+                            menu_item(BATCH_ALT_TAB),
+                            menu_separator(),
+                            menu_item(BATCH_COPY),
+                            menu_item(BATCH_PASTE),
+                        ])
+                        .on_item_clicked({
+                            let c = ctx.clone();
+                            move |item: String| {
+                                let sh = &c.shared;
+                                match item.as_str() {
+                                    BATCH_SEND_CLIP => {
+                                        match pf_client_core::clipboard::get_text() {
+                                            Some(text) => {
+                                                let n = group_input::send_text(sh, &text);
+                                                tracing::info!(hosts = n, len = text.len(), "batch clipboard text sent");
+                                            }
+                                            None => tracing::info!("batch clipboard: no text (or concealed)"),
+                                        }
+                                    }
+                                    // VK: LWIN 0x5B, LCTRL 0xA2, LSHIFT 0xA0, LMENU 0xA4.
+                                    BATCH_SHOW_DESKTOP => group_input::send_combo(sh, &[0x5B, 0x44]),
+                                    BATCH_TASKMGR => group_input::send_combo(sh, &[0xA2, 0xA0, 0x1B]),
+                                    BATCH_ALT_TAB => group_input::send_combo(sh, &[0xA4, 0x09]),
+                                    BATCH_COPY => group_input::send_combo(sh, &[0xA2, 0x43]),
+                                    BATCH_PASTE => group_input::send_combo(sh, &[0xA2, 0x56]),
+                                    _ => {}
+                                }
                             }
                         })
                         .vertical_alignment(VerticalAlignment::Center)

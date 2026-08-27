@@ -270,6 +270,19 @@ pub fn set_text(text: &str) {
     }
 }
 
+/// Read this machine's clipboard text — the 群控 batch "send clipboard" op (zh-wg). `None`
+/// when the clipboard holds no text or is marked concealed (a password manager's secret is
+/// never read out, let alone broadcast to remote machines).
+pub fn get_text() -> Option<String> {
+    if os::is_concealed() {
+        return None;
+    }
+    os::get(MIME_TEXT)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .filter(|s| !s.is_empty())
+}
+
 #[cfg(windows)]
 mod os {
     //! The Win32 clipboard seam. Every entry point opens the clipboard, does one thing and

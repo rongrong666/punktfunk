@@ -163,6 +163,105 @@ pub(crate) fn set_pointer_tile(shared: &Shared, tile: Option<String>) {
     shared.group.lock().unwrap().pointer_tile = tile;
 }
 
+// ── Batch ops (群控任务栏, the 连连控 checklist: 发送剪贴板 / 快捷操作 / …) ─────────────
+
+/// The batch-op target set: every SELECTED live tile — or every live tile when nothing is
+/// selected (the same rule the broadcast arm uses). Dead tiles drop out.
+pub(crate) fn batch_targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
+    let g = shared.group.lock().unwrap();
+    let wall = shared.wall.lock().unwrap();
+    let Some(w) = wall.as_ref() else {
+        return Vec::new();
+    };
+    w.tiles
+        .iter()
+        .filter(|t| {
+            !t.dead.load(Ordering::SeqCst)
+                && (g.selected.is_empty() || g.selected.contains(&t.host_id))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Broadcast a key combo to every selected host: downs in order, ups in reverse. VK codes —
+/// the same vocabulary the presenter sends (host injector takes VK verbatim).
+pub(crate) fn send_combo(shared: &Shared, vks: &[u32]) {
+    for t in batch_targets(shared) {
+        for &vk in vks {
+            live::send_input(
+                &t,
+                &InputEvent {
+                    kind: InputKind::KeyDown,
+                    _pad: [0; 3],
+                    code: vk,
+                    x: 0,
+                    y: 0,
+                    flags: 0,
+                },
+            );
+        }
+        for &vk in vks.iter().rev() {
+            live::send_input(
+                &t,
+                &InputEvent {
+                    kind: InputKind::KeyUp,
+                    _pad: [0; 3],
+                    code: vk,
+                    x: 0,
+                    y: 0,
+                    flags: 0,
+                },
+            );
+        }
+    }
+}
+
+/// Push clipboard text to every selected host as COMMITTED text — one TextInput event per
+/// Unicode scalar (the host injects KEYEVENTF_UNICODE: layout-independent, CJK included,
+/// lands in password fields too). '\n' goes as a Return press (the injector drops control
+/// scalars by contract). Returns the number of hosts it went to (0 = nothing selected/live).
+pub(crate) fn send_text(shared: &Shared, text: &str) -> usize {
+    let targets = batch_targets(shared);
+    let n = targets.len();
+    for t in targets {
+        for ch in text.chars() {
+            if ch == '\n' || ch == '\r' {
+                // Return, not a control scalar (the injector drops those by contract).
+                send_combo_one(&t, 0x0D);
+            } else if !ch.is_control() {
+                live::send_input(
+                    &t,
+                    &InputEvent {
+                        kind: InputKind::TextInput,
+                        _pad: [0; 3],
+                        code: ch as u32,
+                        x: 0,
+                        y: 0,
+                        flags: 0,
+                    },
+                );
+            }
+        }
+    }
+    n
+}
+
+fn send_combo_one(t: &live::LiveTile, vk: u32) {
+    for kind in [InputKind::KeyDown, InputKind::KeyUp] {
+        live::send_input(
+            t,
+            &InputEvent {
+                kind,
+                _pad: [0; 3],
+                code: vk,
+                x: 0,
+                y: 0,
+                flags: 0,
+            },
+        );
+    }
+}
+
 /// Install the process-lifetime low-level hooks on their own message-loop thread. Idempotent
 /// — the hosts page calls this once at startup; later calls are no-ops.
 pub(crate) fn install(shared: &Arc<Shared>) {
