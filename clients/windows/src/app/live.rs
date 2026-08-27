@@ -54,6 +54,12 @@ pub(crate) struct LiveTile {
     /// The converter's downsample cap, live-switchable: [`PREVIEW_WIDTH`] on the grid,
     /// [`ENLARGED_CAP`] while the tile is enlarged in the group-control overlay.
     pub(crate) cap: AtomicU32,
+    /// The session's negotiated mode (from `Connected`) — the overlay's 30↔60 Hz switch
+    /// re-requests it with a different refresh, never a reconnect.
+    pub(crate) mode: Mutex<(u32, u32, u32)>,
+    /// The pump's ~1 Hz stats window (fps / mbps / per-stage latencies / loss) — the
+    /// overlay's diagnostic strip reads it; `None` until the first window lands.
+    pub(crate) stats: Mutex<Option<pf_client_core::session::Stats>>,
     /// The enlarged view's letterbox mapping in VIEW px, rewritten by the fit canvas on
     /// every draw: (offset_x, offset_y, scale, frame_w, frame_h). The overlay's pointer
     /// handlers read it to map a view point back onto the host's frame coordinates.
@@ -220,19 +226,6 @@ pub(crate) fn start_tile(
         (None, _) => (host.addr.clone(), host.port),
     };
 
-    let tile = Arc::new(LiveTile {
-        name: host.name.clone(),
-        host_id: host.id.clone().unwrap_or_else(|| host.fp_hex.clone()),
-        status: Mutex::new("连接中…".to_string()),
-        dead: AtomicBool::new(false),
-        latest: Mutex::new(None),
-        stop,
-        session: Mutex::new(None),
-        connector: Mutex::new(None),
-        cap: AtomicU32::new(cap),
-        fit: Mutex::new(None),
-    });
-
     // The tile must show the host's REAL desktop, not re-flow it: request the mode the last
     // session actually ran at (learned into the record by the session's Welcome), capped to
     // 30 Hz for a preview. First-ever contact falls back to 1080p — a plain desktop mode
@@ -250,6 +243,20 @@ pub(crate) fn start_tile(
             refresh_hz: 30,
         },
     };
+    let tile = Arc::new(LiveTile {
+        name: host.name.clone(),
+        host_id: host.id.clone().unwrap_or_else(|| host.fp_hex.clone()),
+        status: Mutex::new("连接中…".to_string()),
+        dead: AtomicBool::new(false),
+        latest: Mutex::new(None),
+        stop,
+        session: Mutex::new(None),
+        connector: Mutex::new(None),
+        cap: AtomicU32::new(cap),
+        mode: Mutex::new((tile_mode.width, tile_mode.height, tile_mode.refresh_hz)),
+        stats: Mutex::new(None),
+        fit: Mutex::new(None),
+    });
     let params = SessionParams {
         host: dial_addr,
         port: dial_port,
@@ -332,8 +339,15 @@ pub(crate) fn start_tile(
                             );
                             // Group control + the enlarged view's live quality switch both
                             // drive the session through the stashed connector.
+                            *tile.mode.lock().unwrap() =
+                                (mode.width, mode.height, mode.refresh_hz);
                             *tile.connector.lock().unwrap() = Some(connector.clone());
                             *tile.status.lock().unwrap() = "已连接".to_string();
+                        }
+                        // The pump's ~1 Hz stats window — the overlay's diagnostic strip reads
+                        // it (fps / mbps / per-stage latency / loss). Bump so the strip moves.
+                        SessionEvent::Stats(s) => {
+                            *tile.stats.lock().unwrap() = Some(s);
                         }
                         SessionEvent::Failed { msg, .. } => {
                             *tile.status.lock().unwrap() = msg;
@@ -370,35 +384,33 @@ pub(crate) fn start_tile(
             .map_err(|e| format!("事件线程：{e}"))?;
     }
 
-    // Frames pump: block on the queue (bounded(2), newest-wins on the producer side),
-    // convert, publish. Exits on the stop flag or a closed channel.
+    // Frames pump: block on the queue until a frame arrives, drain to the newest queued one
+    // (bounded(2), newest-wins producer), convert, publish. Exits on a closed channel (the
+    // session's stop drops the sender). recv_blocking, not sleep-polling: polling added up to
+    // half its sleep quantum of dead latency to every single frame.
     {
         let tile = tile.clone();
-        let stop = tile.stop.clone();
         std::thread::Builder::new()
             .name(format!("tile-fb-{}", tile.name))
             .spawn(move || {
                 loop {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    // Drain to the newest queued frame (bounded(2), newest-wins producer);
-                    // sleep briefly when idle. Exits on the stop flag or a closed channel.
-                    let mut newest = None;
+                    let mut newest = match frames.recv_blocking() {
+                        Ok(f) => f,
+                        Err(_) => return, // channel closed — the session is gone
+                    };
                     loop {
                         match frames.try_recv() {
-                            Ok(f) => newest = Some(f),
+                            Ok(f) => newest = f,
                             Err(e) if e.is_closed() => return,
                             Err(_) => break,
                         }
                     }
-                    if let Some(frame) = newest {
-                        if let DecodedImage::Cpu(planar) = frame.image {
-                            let cap = tile.cap.load(Ordering::Relaxed);
-                            *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar, cap));
-                        }
-                    } else {
-                        std::thread::sleep(Duration::from_millis(15));
+                    if tile.stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let DecodedImage::Cpu(planar) = newest.image {
+                        let cap = tile.cap.load(Ordering::Relaxed);
+                        *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar, cap));
                     }
                 }
             })
@@ -440,6 +452,32 @@ pub(crate) fn set_quality(tile: &LiveTile, bitrate_kbps: u32, cap: u32) {
     tile.cap.store(cap, Ordering::Relaxed);
     if let Some(c) = tile.connector.lock().unwrap().as_ref() {
         let _ = c.set_bitrate(bitrate_kbps);
+    }
+}
+
+/// Live-switch the stream's refresh rate (`request_mode` — no reconnect; the host answers
+/// with an IDR at the new rate). The enlarged control view runs at 60 Hz, halving the
+/// 30 Hz grid's frame-pacing latency; closing returns to 30.
+pub(crate) fn set_refresh(tile: &LiveTile, hz: u32) {
+    let (w, h, cur) = *tile.mode.lock().unwrap();
+    if cur == hz {
+        return;
+    }
+    let ok = tile
+        .connector
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|c| {
+            c.request_mode(Mode {
+                width: w,
+                height: h,
+                refresh_hz: hz,
+            })
+            .is_ok()
+        });
+    if ok {
+        *tile.mode.lock().unwrap() = (w, h, hz);
     }
 }
 

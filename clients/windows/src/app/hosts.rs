@@ -1112,6 +1112,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 let key = host_key.clone();
                 Box::new(move || {
                     live::set_quality(&t, live::ENLARGED_BITRATE_KBPS, live::ENLARGED_CAP);
+                    live::set_refresh(&t, 60);
                     c.shared.group.lock().unwrap().enlarged = Some(key.clone());
                     shr.call(rev + 1);
                 })
@@ -1573,6 +1574,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             });
                         if let Some(t) = tile {
                             live::set_quality(&t, grid_kbps, live::PREVIEW_WIDTH);
+                            live::set_refresh(&t, 30);
                         }
                         shr.call(rev + 1);
                     }
@@ -1700,14 +1702,35 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     .font_size(11.0)
                     .foreground(ThemeRef::SecondaryText),
                     video,
-                    if tile_status.is_empty() || tile_status == "已连接" {
-                        text_block("Esc 或点击空白处关闭")
+                    {
+                        // Live diagnostics from the session's own 1 Hz stats window — the
+                        // ground truth for "where does the overlay's latency live".
+                        let stats_text = tile.stats.lock().unwrap().map(|s| {
+                            let net = if s.split { s.net_ms } else { s.host_net_ms };
+                            let mut line = format!(
+                                "{:.0} fps · {:.1} Mbps · 解码 {:.0}ms · 网络 {:.0}ms",
+                                s.fps, s.mbps, s.decode_ms, net
+                            );
+                            if s.split {
+                                line.push_str(&format!(" · 主机 {:.0}ms", s.host_ms));
+                            }
+                            if s.lost > 0 {
+                                line.push_str(&format!(" · 丢帧 {} ({:.1}%)", s.lost, s.lost_pct));
+                            }
+                            line
+                        });
+                        match stats_text {
+                            Some(t) => text_block(t)
+                                .font_size(10.0)
+                                .foreground(ThemeRef::SecondaryText),
+                            None => text_block(if tile_status.is_empty() || tile_status == "已连接" {
+                                "Esc 或点击空白处关闭".to_string()
+                            } else {
+                                tile_status.clone()
+                            })
                             .font_size(10.0)
-                            .foreground(ThemeRef::SecondaryText)
-                    } else {
-                        text_block(tile_status)
-                            .font_size(11.0)
-                            .foreground(ThemeRef::SecondaryText)
+                            .foreground(ThemeRef::SecondaryText),
+                        }
                     },
                 ))
                 .spacing(6.0))
