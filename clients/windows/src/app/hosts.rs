@@ -1081,21 +1081,15 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             };
             // A live wall tile already IS the connection: tapping its card opens the enlarged
             // group-control view rather than dialing a second session (which the host would
-            // read as this client's reconnect and preempt the tile with). The enlarge restarts
-            // the tile at the overlay's 10 Mbps / high-cap spec; closing drops it back.
-            let on_tap: Box<dyn Fn()> = if live_tile.is_some() {
+            // read as this client's reconnect and preempt the tile with). Enlarging switches
+            // the tile to its 10 Mbps / high-cap quality LIVE (SetBitrate — no reconnect, so
+            // the picture and the input path never drop).
+            let on_tap: Box<dyn Fn()> = if let Some(t) = live_tile.clone() {
                 let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
-                let swr = props.set_wall_rev.clone();
                 let key = host_key.clone();
                 Box::new(move || {
+                    live::set_quality(&t, live::ENLARGED_BITRATE_KBPS, live::ENLARGED_CAP);
                     c.shared.group.lock().unwrap().enlarged = Some(key.clone());
-                    super::wall::restart_tile(
-                        &c,
-                        &key,
-                        live::ENLARGED_BITRATE_KBPS,
-                        live::ENLARGED_CAP,
-                        &swr,
-                    );
                     shr.call(rev + 1);
                 })
             } else {
@@ -1535,23 +1529,28 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             Some(tile) => {
                 let close = {
                     let (c, shr, rev) = (ctx.clone(), props.set_hosts_rev.clone(), props.hosts_rev);
-                    let swr = props.set_wall_rev.clone();
                     move || {
                         {
                             let mut g = c.shared.group.lock().unwrap();
                             g.enlarged = None;
                         }
                         // Back to the grid share: the wall's clamped per-tile bitrate and the
-                        // 640-wide converter cap (enlarging raised both for the overlay).
+                        // 640-wide converter cap (enlarging raised both for the overlay) —
+                        // live-switched, the tile's session is never restarted.
                         let grid_kbps =
                             (c.settings.lock().unwrap().bitrate_kbps).clamp(800, 3_000);
-                        super::wall::restart_tile(
-                            &c,
-                            &enlarged_id,
-                            grid_kbps,
-                            live::PREVIEW_WIDTH,
-                            &swr,
-                        );
+                        let tile = c
+                            .shared
+                            .wall
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(|w| {
+                                w.tiles.iter().find(|t| t.host_id == enlarged_id).cloned()
+                            });
+                        if let Some(t) = tile {
+                            live::set_quality(&t, grid_kbps, live::PREVIEW_WIDTH);
+                        }
                         shr.call(rev + 1);
                     }
                 };

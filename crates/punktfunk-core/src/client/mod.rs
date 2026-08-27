@@ -1164,6 +1164,16 @@ impl NativeClient {
             .map_err(|_| PunktfunkError::Closed)
     }
 
+    /// Re-target the live session's encoder bitrate (the ABR `SetBitrate` control — no
+    /// reconnect). Non-blocking, fire-and-forget; the host clamps to its own range. The
+    /// zh-wg group-control overlay uses this to pull the enlarged tile up to a high-quality
+    /// rate and drop it back to the grid share on close, with zero stream interruption.
+    pub fn set_bitrate(&self, bitrate_kbps: u32) -> Result<()> {
+        self.ctrl_tx
+            .try_send(CtrlRequest::SetBitrate(bitrate_kbps))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
     /// Tell the host who renders the pointer (cursor-forward sessions —
     /// design/remote-desktop-sweep.md §8): `true` = this client draws it locally (the desktop
     /// mouse model; the host excludes the pointer from the video and forwards shape/state),

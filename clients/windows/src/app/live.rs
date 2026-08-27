@@ -17,7 +17,7 @@ use pf_client_core::session::{LatchGrid, SessionEvent, SessionHandle, SessionPar
 use pf_client_core::trust;
 use pf_client_core::video::{DecodedImage, csc_rows};
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_reactor::*;
@@ -47,9 +47,13 @@ pub(crate) struct LiveTile {
     /// its own handle flag, set together in [`stop_all`]).
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) session: Mutex<Option<SessionHandle>>,
-    /// The session's input queue, stashed from the `Connected` event's connector — the
-    /// group-control overlay's broadcast target. `None` until connected.
-    pub(crate) input: Mutex<Option<punktfunk_core::client::InputSender>>,
+    /// The live session's connector, stashed from the `Connected` event — group control
+    /// sends input through it, and the enlarged view re-targets its bitrate through it
+    /// (`SetBitrate`, no reconnect). `None` until connected.
+    pub(crate) connector: Mutex<Option<Arc<punktfunk_core::client::NativeClient>>>,
+    /// The converter's downsample cap, live-switchable: [`PREVIEW_WIDTH`] on the grid,
+    /// [`ENLARGED_CAP`] while the tile is enlarged in the group-control overlay.
+    pub(crate) cap: AtomicU32,
     /// The enlarged view's letterbox mapping in VIEW px, rewritten by the fit canvas on
     /// every draw: (offset_x, offset_y, scale, frame_w, frame_h). The overlay's pointer
     /// handlers read it to map a view point back onto the host's frame coordinates.
@@ -219,7 +223,8 @@ pub(crate) fn start_tile(
         latest: Mutex::new(None),
         stop,
         session: Mutex::new(None),
-        input: Mutex::new(None),
+        connector: Mutex::new(None),
+        cap: AtomicU32::new(cap),
         fit: Mutex::new(None),
     });
 
@@ -315,8 +320,9 @@ pub(crate) fn start_tile(
                                 learn_port,
                                 (mode.width, mode.height, mode.refresh_hz),
                             );
-                            // Group control: the overlay broadcasts into this queue.
-                            *tile.input.lock().unwrap() = Some(connector.input_sender());
+                            // Group control + the enlarged view's live quality switch both
+                            // drive the session through the stashed connector.
+                            *tile.connector.lock().unwrap() = Some(connector.clone());
                             *tile.status.lock().unwrap() = "已连接".to_string();
                         }
                         SessionEvent::Failed { msg, .. } => {
@@ -378,6 +384,7 @@ pub(crate) fn start_tile(
                     }
                     if let Some(frame) = newest {
                         if let DecodedImage::Cpu(planar) = frame.image {
+                            let cap = tile.cap.load(Ordering::Relaxed);
                             *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar, cap));
                         }
                     } else {
@@ -409,11 +416,21 @@ pub(crate) fn stop_tile(tile: &LiveTile) {
 /// not connected yet (or the queue is gone) — the caller treats that as a no-op, not an
 /// error worth surfacing per event.
 pub(crate) fn send_input(tile: &LiveTile, ev: &punktfunk_core::input::InputEvent) -> bool {
-    tile.input
+    tile.connector
         .lock()
         .unwrap()
         .as_ref()
-        .is_some_and(|s| s.send(ev).is_ok())
+        .is_some_and(|c| c.send_input(ev).is_ok())
+}
+
+/// Live-switch a tile's stream quality WITHOUT a reconnect (the group-control overlay's
+/// enlarge/close): `SetBitrate` re-targets the host's encoder mid-stream and the converter
+/// cap changes on the next frame. Instant — the picture never drops.
+pub(crate) fn set_quality(tile: &LiveTile, bitrate_kbps: u32, cap: u32) {
+    tile.cap.store(cap, Ordering::Relaxed);
+    if let Some(c) = tile.connector.lock().unwrap().as_ref() {
+        let _ = c.set_bitrate(bitrate_kbps);
+    }
 }
 
 #[cfg(test)]
