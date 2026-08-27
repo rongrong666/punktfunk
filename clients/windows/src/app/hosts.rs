@@ -408,6 +408,10 @@ fn open_control_window(
     if let Some(p) = profs.profiles.iter_mut().find(|p| p.id == pid) {
         p.overrides.bitrate_kbps = Some(10_000);
         p.overrides.refresh_hz = Some(60);
+        // The control window is a WINDOW — never the user's "fullscreen on stream"
+        // preference (that setting is for the couch/primary session, not a panel that
+        // must share the screen with the wall).
+        p.overrides.fullscreen_on_stream = Some(false);
         let (w, h) = host
             .last_mode
             .map(|(w, h, _)| (Some(w), Some(h)))
