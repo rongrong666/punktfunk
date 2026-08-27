@@ -266,8 +266,11 @@ pub(crate) fn start_tile(
         bitrate_kbps,
         audio_channels: 2,
         audio_format: "opus".into(),
-        // Prefer AV1 (see allow_software_av1 below); 0 = no preference for hosts without it.
-        preferred_codec: punktfunk_core::quic::CODEC_AV1,
+        // Prefer H.264: the native D3D11VA rung decodes H.264/H.265 in HARDWARE (AV1 is not
+        // on that rung — preferring AV1 forced every tile onto rav1d's CPU threads, the
+        // enlarged 60 Hz view could not hold cadence). No-GPU clients fall back to software
+        // as before (allow_software_av1 keeps multithreaded rav1d available there).
+        preferred_codec: punktfunk_core::quic::CODEC_H264,
         exclude_codecs: 0,
         // 8-bit SDR only — a preview tile is small, and 10-bit/HDR would buy nothing.
         video_caps: 0,
