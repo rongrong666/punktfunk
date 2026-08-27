@@ -41,6 +41,14 @@ const MENU_FORGET: &str = "忘记\u{2026}";
 const TILE_MIN_WIDTH: f64 = 320.0;
 const TILE_GAP: f64 = 12.0;
 
+std::thread_local! {
+    /// The group-control overlay's in-progress drag: the pointer's title-bar-relative position
+    /// where the press landed. `overlay_drag` (root state) + this anchor give exact, drift-free
+    /// tracking: each move event sets translation = current + (event − anchor), so the panel
+    /// moving under the pointer between events never feeds back into the delta.
+    static DRAG_ANCHOR: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Props for the hosts page: the services plus the changing status data that must
 /// drive its re-render (compared by value, so a new probe sweep or error refreshes the page).
 ///
@@ -82,6 +90,9 @@ pub(crate) struct HostsProps {
     /// learning the host's real name/mode into the store mid-session. The page reads nothing
     /// from it — the change is what forces this memoised page to reload `KnownHosts`.
     pub(crate) session_rev: u64,
+    /// The group-control overlay's drag translation (px from its centred rest position) —
+    /// pointer-handler-driven, so it lives in root state like everything else of that kind.
+    pub(crate) overlay_drag: (f64, f64),
     pub(crate) set_forget: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_rename: AsyncSetState<Option<(String, String)>>,
     pub(crate) set_show_add: AsyncSetState<bool>,
@@ -90,6 +101,7 @@ pub(crate) struct HostsProps {
     /// Root re-render trigger for the screen wall's tile status — the wall button hands it
     /// to `wall::start_wall`, whose reader threads bump it.
     pub(crate) set_wall_rev: AsyncSetState<u64>,
+    pub(crate) set_overlay_drag: AsyncSetState<(f64, f64)>,
 }
 
 impl PartialEq for HostsProps {
@@ -106,6 +118,7 @@ impl PartialEq for HostsProps {
             && self.hosts_rev == other.hosts_rev
             && self.wall_rev == other.wall_rev
             && self.session_rev == other.session_rev
+            && self.overlay_drag == other.overlay_drag
     }
 }
 
@@ -1059,6 +1072,16 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             let live_status = live_tile
                 .as_ref()
                 .map(|t| t.status.lock().unwrap().clone());
+            // While this tile is enlarged in the overlay the card shows a static note, not a
+            // second live canvas: two canvases on one tile steal each other's published frames
+            // (newest-wins take) and double the per-frame GPU upload — a real lag source for
+            // the overlay.
+            let enlarged_here = group_enlarged.as_deref() == Some(host_key.as_str());
+            let (face_tile, face_status) = if enlarged_here {
+                (None, Some("放大显示中…".to_string()))
+            } else {
+                (live_tile.clone(), live_status)
+            };
             // The group-control tick chip (top-left). Toggling mutates the shared selection
             // and bumps hosts_rev — the chip's handler is backend-wired, like the flyout's.
             // Locked while the wall runs (its tiles were started FROM the selection).
@@ -1109,8 +1132,8 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 &k.fp_hex,
                 &hover,
                 &k.name,
-                live_status,
-                live_tile,
+                face_status,
+                face_tile,
                 video_h,
                 Some(menu),
                 Some(on_tap),
@@ -1554,12 +1577,21 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         shr.call(rev + 1);
                     }
                 };
-                // The panel fills ≈86% of the window (never fullscreen, per the design); the
-                // video area keeps a 16:9 ceiling under the window's height and the canvas
-                // letterboxes the real frame inside it.
+                // The panel fills ≈86% of the window (never fullscreen, per the design); slim
+                // chrome (10 px padding) so the video is the panel, not the frame around it.
                 let panel_w = (window.width * 0.86).clamp(360.0, 1600.0);
-                let video_w = panel_w - 40.0;
-                let video_h = (video_w * 9.0 / 16.0).min(window.height * 0.70);
+                let video_w = panel_w - 20.0;
+                let video_h = (video_w * 9.0 / 16.0).min(window.height * 0.72);
+                // Drag translation (px from the centred rest position), clamped so the panel
+                // always keeps a visible edge inside the window. Applied as a DOUBLED margin:
+                // a centred element moves by half its margin (see the add modal's note).
+                let panel_h = video_h + 96.0; // title + status + hint + padding, approximate
+                let xlim = ((window.width - panel_w) / 2.0 - 8.0).max(0.0);
+                let ylim = ((window.height - panel_h) / 2.0 - 8.0).max(0.0);
+                let (drag_x, drag_y) = (
+                    props.overlay_drag.0.clamp(-xlim, xlim),
+                    props.overlay_drag.1.clamp(-ylim, ylim),
+                );
                 // The hint's target count mirrors group_input::targets' rule.
                 let target_count = {
                     let g = ctx.shared.group.lock().unwrap();
@@ -1615,22 +1647,51 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             }),
                     )
                 };
-                let modal = dialog_surface(vstack((
-                    grid((
-                        text_block(tile.name.clone())
-                            .font_size(15.0)
-                            .semibold()
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .grid_column(0),
-                        button("")
-                            .icon(Symbol::Cancel)
-                            .subtle()
-                            .tooltip("关闭")
-                            .automation_name("关闭")
-                            .on_click(close.clone())
-                            .grid_column(1),
-                    ))
-                    .columns([GridLength::Star(1.0), GridLength::Auto]),
+                // The title bar doubles as the drag handle. Exact, drift-free tracking: the
+                // anchor is the pointer's element-relative position at press; each move sets
+                // the translation to current + (event − anchor) — both absolute quantities,
+                // so the re-render moving the element under the pointer never feeds back.
+                let title_bar: Element = {
+                    let set_drag = props.set_overlay_drag.clone();
+                    let (cur_x, cur_y) = (drag_x, drag_y);
+                    Element::from(
+                        grid((
+                            text_block(format!("{}  ·  拖动此栏移动", tile.name))
+                                .font_size(13.0)
+                                .semibold()
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .grid_column(0),
+                            button("")
+                                .icon(Symbol::Cancel)
+                                .subtle()
+                                .tooltip("关闭")
+                                .automation_name("关闭")
+                                .on_click(close.clone())
+                                .grid_column(1),
+                        ))
+                        .columns([GridLength::Star(1.0), GridLength::Auto]),
+                    )
+                    .on_pointer_pressed(move |p: PointerEventInfo| {
+                        DRAG_ANCHOR.with(|a| a.set(Some((p.x, p.y))));
+                    })
+                    .on_pointer_moved(move |p: PointerEventInfo| {
+                        if !p.is_left_button_pressed {
+                            return;
+                        }
+                        let Some((ax, ay)) = DRAG_ANCHOR.with(|a| a.get()) else {
+                            return;
+                        };
+                        set_drag.call((
+                            (cur_x + (p.x - ax)).clamp(-xlim, xlim),
+                            (cur_y + (p.y - ay)).clamp(-ylim, ylim),
+                        ));
+                    })
+                    .on_pointer_released(move |_: PointerEventInfo| {
+                        DRAG_ANCHOR.with(|a| a.set(None));
+                    })
+                };
+                let modal = border(vstack((
+                    title_bar,
                     text_block(if group_broadcast {
                         format!("群控广播中 —— 键盘/鼠标将同时发送到 {target_count} 台主机")
                     } else {
@@ -1649,10 +1710,17 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             .foreground(ThemeRef::SecondaryText)
                     },
                 ))
-                .spacing(8.0))
+                .spacing(6.0))
+                .background(ThemeRef::SolidBackground)
+                .border_brush(ThemeRef::SurfaceStroke)
+                .border_thickness(uniform(1.0))
+                .corner_radius(8.0)
+                .padding(uniform(10.0))
                 .width(panel_w)
                 .horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center);
+                .vertical_alignment(VerticalAlignment::Center)
+                // A centred element moves by half its margin — double the drag translation.
+                .margin(edges(drag_x * 2.0, drag_y * 2.0, 0.0, 0.0));
                 let inside_tap = std::rc::Rc::new(std::cell::Cell::new(false));
                 let scrim_close = close.clone();
                 Element::from(

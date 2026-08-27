@@ -101,9 +101,10 @@ fn planes_to_bgra(
 }
 
 /// [`planes_to_bgra`] with nearest-neighbour downsampling: when the source is wider than
-/// `max_w`, only every `step`-th pixel (`step = w / max_w`, integer) is converted, so the
-/// output is ≈`max_w` across. A tile never displays larger than that, so the skipped pixels
-/// would be discarded by the draw stretch anyway.
+/// `max_w` the output is exactly `max_w` across (height keeps the aspect), sampling the
+/// source at fractional positions via integer math (`src = out * W / OUT`) — NO integer-step
+/// restriction, so cap 1600 on a 2560-wide source yields 1600 (not a step=1 full-res pass,
+/// which is what made the enlarged view's converter/upload cost explode).
 #[allow(clippy::too_many_arguments)]
 fn planes_to_bgra_scaled(
     w: u32,
@@ -117,15 +118,19 @@ fn planes_to_bgra_scaled(
     max_w: u32,
 ) -> Bgra {
     let (w, h) = (w as usize, h as usize);
-    let step = (w / max_w.max(1) as usize).max(1);
-    let (ow, oh) = ((w / step).max(1), (h / step).max(1));
+    let (ow, oh) = if w > max_w.max(1) as usize {
+        let ow = max_w as usize;
+        (ow, (h * ow / w).max(1))
+    } else {
+        (w, h)
+    };
     let m = csc_rows(color, 8, false);
     let mut out = Vec::with_capacity(ow * oh * 4);
     for orow in 0..oh {
-        let row = orow * step;
+        let row = orow * h / oh;
         let crow = (row / 2).min(ch.saturating_sub(1));
         for ocol in 0..ow {
-            let col = ocol * step;
+            let col = ocol * w / ow;
             let ccol = (col / 2).min(cw.saturating_sub(1));
             // csc_rows works on NORMALIZED 0..1 samples (offsets are folded in on that
             // scale) and returns 0..1 RGB — mirror video_software's shader_rgb reference.

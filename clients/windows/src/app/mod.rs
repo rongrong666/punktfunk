@@ -331,6 +331,11 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
     // path): a value change here is what forces the memoised hosts page to reload the store
     // and pick up a name/mode the session learned mid-stream. The page reads nothing from it.
     let (session_rev, set_session_rev) = cx.use_async_state(0u64);
+    // The group-control overlay's drag translation (px, relative to its centred rest
+    // position). Root async state like every pointer-handler-driven value (backend-wired
+    // handlers don't pump the reconciler — see the module docs); the page maps it to the
+    // panel's margin (doubled — a centred element moves by half its margin).
+    let (overlay_drag, set_overlay_drag) = cx.use_async_state((0.0f64, 0.0f64));
     // Screen-wall re-render trigger: tile reader threads bump `Shared::wall_rev` and
     // publish the new number here (they can't read-modify-write an async state).
     let (wall_rev, set_wall_rev) = cx.use_async_state(0u64);
@@ -657,12 +662,14 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                 hosts_rev,
                 wall_rev,
                 session_rev,
+                overlay_drag,
                 set_forget,
                 set_rename,
                 set_show_add,
                 set_hover,
                 set_hosts_rev: set_hosts_rev.clone(),
                 set_wall_rev: set_wall_rev.clone(),
+                set_overlay_drag: set_overlay_drag.clone(),
             },
         ),
         // connecting_page / request_access_page / waking_page / settings_page / licenses_page /
