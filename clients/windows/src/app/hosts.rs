@@ -1127,7 +1127,6 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 let (sf, sr) = (set_forget.clone(), set_rename.clone());
                 let (fp, name) = (k.fp_hex.clone(), k.name.clone());
                 let menu_profiles = profiles.clone();
-                let pinned_now = k.pinned_profiles.clone();
                 let (hosts_rev, set_hosts_rev) = (props.hosts_rev, props.set_hosts_rev.clone());
                 let (link_host, link_profile) = (k.clone(), None::<String>);
                 let shortcut_host = k.clone();
@@ -1143,16 +1142,6 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         // SUBMENUS — one "Connect with" and one "Pin tiles" — so the top level
                         // stays a fixed handful whatever the catalog grows to.
                         let mut items = vec![menu_item(MENU_CONNECT)];
-                        // One-off connects: "Connect with" NEVER rebinds the host. Submenu
-                        // leaves report their own text, so the leaf names stay bare.
-                        if !profiles.is_empty() {
-                            let mut leaves: Vec<MenuItemDef> = profiles
-                                .iter()
-                                .map(|(_, name, _)| menu_item(name.clone()))
-                                .collect();
-                            leaves.push(menu_item(SUB_WITH_DEFAULT));
-                            items.push(menu_sub_item(SUB_WITH, leaves));
-                        }
 
                         items.push(menu_separator());
                         // The speed test dials the host's QUIC port directly, which a
@@ -1168,23 +1157,6 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         items.push(menu_separator());
                         items.push(menu_item(MENU_COPY_LINK));
                         items.push(menu_item(MENU_SHORTCUT));
-                        // Pin/unpin a profile's one-click tile, beside the other tile-shaped
-                        // shortcuts. The verb prefixes stay on the leaves: "Connect with"'s
-                        // leaves are bare names, and the shared click callback only gets the
-                        // leaf text — the prefix is what keeps the two families apart.
-                        if !profiles.is_empty() {
-                            let leaves: Vec<MenuItemDef> = profiles
-                                .iter()
-                                .map(|(id, name, _)| {
-                                    let pinned = pinned_now.iter().any(|x| x == id);
-                                    menu_item(format!(
-                                        "{}{name}",
-                                        if pinned { MENU_UNPIN } else { MENU_PIN }
-                                    ))
-                                })
-                                .collect();
-                            items.push(menu_sub_item(SUB_PIN, leaves));
-                        }
 
                         items.push(menu_separator());
                         items.push(menu_item(MENU_EDIT));
