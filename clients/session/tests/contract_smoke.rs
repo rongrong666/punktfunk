@@ -1,4 +1,4 @@
-//! Runs the REAL `punktfunk-session` binary and asserts it speaks the stdout contract.
+//! Runs the REAL `yunhuan-session` binary and asserts it speaks the stdout contract.
 //!
 //! 0.22.0 shipped a stub as `punktfunk-session` — a stray copy of the GTK shell replaced
 //! this crate's `main.rs`, and every build gate stayed green because the wrong program
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// desktop this may flash a window for under a second; the connect refuses immediately.)
 #[test]
 fn a_failing_connect_still_speaks_the_contract() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_punktfunk-session"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yunhuan-session"))
         .args([
             "--connect",
             "127.0.0.1:1",
@@ -31,7 +31,7 @@ fn a_failing_connect_still_speaks_the_contract() {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn punktfunk-session");
+        .expect("spawn yunhuan-session");
 
     let mut stdout = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
@@ -45,12 +45,12 @@ fn a_failing_connect_still_speaks_the_contract() {
     // blocked) gets anywhere near it.
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        match child.try_wait().expect("wait on punktfunk-session") {
+        match child.try_wait().expect("wait on yunhuan-session") {
             Some(_) => break,
             None if Instant::now() > deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("punktfunk-session neither exited nor spoke within 120 s");
+                panic!("yunhuan-session neither exited nor spoke within 120 s");
             }
             None => std::thread::sleep(Duration::from_millis(200)),
         }

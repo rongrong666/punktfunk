@@ -1347,7 +1347,8 @@ pub struct Settings {
     pub width: u32,
     pub height: u32,
     pub refresh_hz: u32,
-    /// Requested encoder bitrate (kbps); 0 = host default.
+    /// Requested encoder bitrate (kbps); 0 = host default. Ships 40000 (40 Mb/s —
+    /// deployment decision 2026-09-08).
     pub bitrate_kbps: u32,
     /// Render-resolution multiplier: the client asks the host to render/encode at
     /// `resolved mode × render_scale` and the presenter downscales the larger decoded frame to the
@@ -1459,7 +1460,8 @@ pub struct Settings {
     /// ending a session over a dropdown. `default` so pre-existing stores load on the Opus plane.
     #[serde(default = "default_audio_format")]
     pub audio_format: String,
-    /// Preferred video codec: `"auto"` (host decides), `"hevc"`, `"h264"`, or `"av1"`. A soft
+    /// Preferred video codec: `"hevc"` (the shipped default since 2026-09-08), `"auto"`
+    /// (host decides), `"h264"`, or `"av1"`. A soft
     /// preference — the host honors it when it can emit it, else falls back to the best shared codec.
     #[serde(default = "default_codec")]
     pub codec: String,
@@ -1483,18 +1485,18 @@ pub struct Settings {
     /// stores (and the Linux shells, which have no picker yet) load.
     #[serde(default)]
     pub adapter: String,
-    /// Ask the host for full-chroma **4:4:4** video (`quic::VIDEO_CAP_444`). Default off: it
-    /// costs bandwidth and encode headroom, and only lands when everything lines up — HEVC,
-    /// the host's own policy, and a GPU that can actually encode 4:4:4. It is what makes small
-    /// text and thin UI lines crisp on a remote desktop, which is why this is a per-profile
-    /// choice rather than a global one (a "Work" profile wants it; "Game" usually doesn't).
-    #[serde(default)]
+    /// Ask the host for full-chroma **4:4:4** video (`quic::VIDEO_CAP_444`). Default ON
+    /// (deployment decision 2026-09-08: crisp small text / thin UI lines on the remote
+    /// desktop win over the bandwidth and encode headroom it costs). It still only lands
+    /// when everything lines up — HEVC, the host's own policy, and a GPU that can
+    /// actually encode 4:4:4.
+    #[serde(default = "default_true")]
     pub enable_444: bool,
     /// Advertise 10-bit + HDR10 so the host upgrades HDR content to a Main10/PQ stream.
     /// The presenter handles the display side dynamically either way (HDR10 swapchain
     /// where offered, tonemap where not) — off means "never send me 10-bit".
-    /// `default = true`: the Linux stores never carried this and always advertised.
-    #[serde(default = "default_true")]
+    /// Default OFF (deployment decision 2026-09-08: the deployed hosts are SDR desktops).
+    #[serde(default)]
     pub hdr_enabled: bool,
     /// Presentation intent: `"latency"` (default) or `"smooth"` — the Apple/Android
     /// clients' shared `present_priority` profile key, resolved with
@@ -1519,8 +1521,8 @@ pub struct Settings {
     /// Let a variable-refresh display follow the stream cadence: prefers the present
     /// mode that drives VRR panels directly when fullscreen. Inert on fixed-refresh
     /// displays (detection is measured from on-glass timestamps, not queried). The
-    /// shared `allow_vrr` profile key. Default ON, like the Apple client.
-    #[serde(default = "default_true")]
+    /// shared `allow_vrr` profile key. Default OFF (deployment decision 2026-09-08).
+    #[serde(default)]
     pub allow_vrr: bool,
     /// Legacy on/off for the stats overlay — superseded by `stats_verbosity` but kept
     /// written in sync (`set_stats_verbosity`) so pre-tier binaries reading the same
@@ -1647,8 +1649,10 @@ pub struct Settings {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// The shipped codec preference — HEVC (deployment decision 2026-09-08; the deployed
+/// hosts all encode it). Also the serde fallback for a store too old to carry the key.
 fn default_codec() -> String {
-    "auto".into()
+    "hevc".into()
 }
 
 /// The Opus plane — every session before the lossless one existed, and the one a store written by
@@ -1763,7 +1767,7 @@ impl Default for Settings {
             width: 0,
             height: 0,
             refresh_hz: 0,
-            bitrate_kbps: 0,
+            bitrate_kbps: 40000,
             render_scale: 1.0,
             gamepad: "auto".into(),
             gamepad_forwarding: true,
@@ -1778,16 +1782,16 @@ impl Default for Settings {
             echo_cancel: true,
             audio_channels: 2,
             audio_format: default_audio_format(),
-            codec: "auto".into(),
+            codec: "hevc".into(),
             decoder: "auto".into(),
             adapter: String::new(),
-            enable_444: false,
-            hdr_enabled: true,
+            enable_444: true,
+            hdr_enabled: false,
             present_priority: "latency".into(),
             smooth_buffer: 0,
             vsync: true,
-            allow_vrr: true,
-            show_stats: true,
+            allow_vrr: false,
+            show_stats: false,
             stats_verbosity: None,
             fullscreen_on_stream: true,
             ui_palette: default_ui_palette(),
@@ -2007,7 +2011,7 @@ mod tests {
     }
 
     /// A settings file predating the presentation cluster loads with the shipped
-    /// defaults (latency intent, Automatic buffer, tear-free, VRR allowed), and the
+    /// defaults (latency intent, Automatic buffer, tear-free, VRR off), and the
     /// resolution rules match the Apple/Android reference: anything but an explicit
     /// `"smooth"` is latency, and a smooth buffer outside 1..=3 becomes 2.
     #[test]
@@ -2017,7 +2021,7 @@ mod tests {
         assert_eq!(s.present_priority, "latency");
         assert_eq!(s.smooth_buffer, 0);
         assert!(s.vsync);
-        assert!(s.allow_vrr);
+        assert!(!s.allow_vrr);
         assert_eq!(s.present_priority(), PresentPriority::Latency);
 
         assert_eq!(
@@ -2132,12 +2136,13 @@ mod tests {
     }
 
     /// Stats-tier resolution: a pre-tier store falls back to `show_stats` (off → Off,
-    /// on/absent → Normal), an explicit tier wins, and setting a tier keeps the legacy
-    /// bool in sync so pre-tier binaries reading the same file agree on off vs on.
+    /// on → Normal; absent → the shipped default, Off since 2026-09-08), an explicit tier
+    /// wins, and setting a tier keeps the legacy bool in sync so pre-tier binaries reading
+    /// the same file agree on off vs on.
     #[test]
     fn stats_verbosity_migrates_and_round_trips() {
         let mut s: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s.stats_verbosity(), StatsVerbosity::Normal);
+        assert_eq!(s.stats_verbosity(), StatsVerbosity::Off);
         let off: Settings = serde_json::from_str(r#"{"show_stats":false}"#).unwrap();
         assert_eq!(off.stats_verbosity(), StatsVerbosity::Off);
 
