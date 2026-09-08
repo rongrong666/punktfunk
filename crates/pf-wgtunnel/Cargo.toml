@@ -6,11 +6,18 @@ description = "Userspace WireGuard tunnel shell for punktfunk/1 — one public U
 
 [dependencies]
 # 0.4 (not 0.5/0.6): 0.5+ pins curve25519-dalek 4.0.0-rc.3 via x25519-dalek
-# 2.0.0-rc.3, which cargo cannot resolve next to punktfunk-core's spake2 →
+# 2.0.0-rc.3, which cargo cannot resolve next to yunhuan-core's spake2 →
 # curve25519-dalek ^4. 0.4 uses x25519-dalek 1.x / curve25519-dalek 3.x.
 boringtun = "0.4"
 base64 = "0.22"
 socket2 = { version = "0.6", features = ["all"] }
+
+# DPAPI (CryptProtectData) for at-rest protection of the WG private key file.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
 
 [[bin]]
 name = "pf-wgtunnel"
@@ -19,3 +26,8 @@ path = "src/main.rs"
 [lib]
 name = "pf_wgtunnel"
 path = "src/lib.rs"
+
+# Windows icon/version resources (branded exe in Explorer / Task Manager); same winresource
+# pattern as clients/session and yunhuan-tray. cfg(windows) target-only.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

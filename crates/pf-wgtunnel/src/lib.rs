@@ -20,6 +20,8 @@ use std::net::{SocketAddr, UdpSocket};
 use boringtun::noise::{Tunn, TunnResult};
 
 pub mod client;
+#[cfg(windows)]
+pub(crate) mod dpapi;
 pub mod ippkt;
 pub mod keys;
 pub mod server;

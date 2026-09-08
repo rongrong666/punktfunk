@@ -76,7 +76,10 @@ fn run() -> Result<(), String> {
             match out {
                 Some(prefix) => {
                     let pub_path = PathBuf::from(format!("{}.pub", prefix.display()));
-                    keys::save_key(&prefix, &private)
+                    // Private key at rest is DPAPI-protected on Windows (see keys.rs); the
+                    // public key stays plaintext — it's public by definition, and the host
+                    // setup scripts print it verbatim.
+                    keys::save_private_key(&prefix, &private)
                         .map_err(|e| format!("write {}: {e}", prefix.display()))?;
                     keys::save_key(&pub_path, &public)
                         .map_err(|e| format!("write {}: {e}", pub_path.display()))?;
