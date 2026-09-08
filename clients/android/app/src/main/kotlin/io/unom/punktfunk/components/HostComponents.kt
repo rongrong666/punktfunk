@@ -83,7 +83,8 @@ fun HostCard(
     name: String,
     address: String,
     status: HostStatus,
-    online: Boolean = false,
+    /** Presence: true/false draws the online/offline dot; null (WG-only build) draws none. */
+    online: Boolean? = null,
     /** OS-identity chain (mDNS `os` TXT / stored), drawn as the avatar's mark. "" = the initial. */
     os: String = "",
     enabled: Boolean,
@@ -172,7 +173,7 @@ fun HostCard(
                     IconButton(enabled = enabled, onClick = { menu = true }) {
                         Icon(
                             Icons.Filled.MoreVert,
-                            contentDescription = "More",
+                            contentDescription = "更多",
                             modifier = Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                         )
@@ -180,7 +181,7 @@ fun HostCard(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         if (onWake != null) {
                             DropdownMenuItem(
-                                text = { Text("Wake host") },
+                                text = { Text("唤醒主机") },
                                 onClick = {
                                     menu = false
                                     onWake()
@@ -189,7 +190,7 @@ fun HostCard(
                         }
                         if (onEdit != null) {
                             DropdownMenuItem(
-                                text = { Text("Edit…") },
+                                text = { Text("编辑…") },
                                 onClick = {
                                     menu = false
                                     onEdit()
@@ -198,7 +199,7 @@ fun HostCard(
                         }
                         if (onForget != null) {
                             DropdownMenuItem(
-                                text = { Text("Forget") },
+                                text = { Text("删除") },
                                 onClick = {
                                     menu = false
                                     onForget()
@@ -279,7 +280,7 @@ private val PRESENCE_ONLINE = Color(0xFF4ADE80)
  * colour-blind reader and a screenshot in greyscale. TalkBack gets the word either way.
  */
 @Composable
-fun HostAvatar(name: String, online: Boolean = false, os: String = "") {
+fun HostAvatar(name: String, online: Boolean? = null, os: String = "") {
     val letter = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     val cardColor = CardDefaults.elevatedCardColors().containerColor
     val osIcon = resolveOsIcon(os)
@@ -309,27 +310,29 @@ fun HostAvatar(name: String, online: Boolean = false, os: String = "") {
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(13.dp)
-                .clip(CircleShape)
-                // A ring in the card's own colour is what makes the dot read as sitting ON the
-                // avatar rather than beside it.
-                .background(cardColor)
-                .padding(2.dp)
-                .clip(CircleShape)
-                .then(
-                    if (online) {
-                        Modifier.background(PRESENCE_ONLINE)
-                    } else {
-                        Modifier
-                            .background(cardColor)
-                            .border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
-                    },
-                )
-                .semantics { contentDescription = if (online) "Online" else "Offline" },
-        )
+        if (online != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(13.dp)
+                    .clip(CircleShape)
+                    // A ring in the card's own colour is what makes the dot read as sitting ON the
+                    // avatar rather than beside it.
+                    .background(cardColor)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (online) {
+                            Modifier.background(PRESENCE_ONLINE)
+                        } else {
+                            Modifier
+                                .background(cardColor)
+                                .border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+                        },
+                    )
+                    .semantics { contentDescription = if (online) "在线" else "离线" },
+            )
+        }
     }
 }
 
@@ -361,10 +364,10 @@ fun EmptyHostsState() {
         modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("No hosts yet", style = MaterialTheme.typography.titleMedium)
+        Text("还没有主机", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
         Text(
-            "Hosts on your network show up here automatically.\nTap “Add host” to enter one by address.",
+            "点击右下角“添加主机”，输入主机的公网地址与服务器公钥。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

@@ -21,7 +21,11 @@ android {
             envFile.inputStream().use { props.load(it) }
         }
 
-        applicationId = "io.unom.punktfunk"
+        // Brand rename (2026-09-01): the application IDENTITY moved to com.yunhuan.cloudpc (an old
+        // install is a different app — uninstall before installing this). The namespace and the
+        // Kotlin package do NOT move: the JNI symbols embed io.unom.punktfunk, and the native lib
+        // stays libpunktfunk_android.so.
+        applicationId = "com.yunhuan.cloudpc"
         // Android 9. Reaches older Android TV boxes (e.g. Amlogic streamers still on Android 9–11);
         // the handful of API 31+ APIs we use are runtime-gated (Material You → brand palette, rumble
         // → legacy Vibrator, NEARBY_WIFI/lights/ADPF already gated), so nothing is lost above 28.

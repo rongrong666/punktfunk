@@ -2,7 +2,7 @@
 //!
 //! Architecture: the **Rust-heavy** client model (like `punktfunk-client-linux`, *not* the
 //! thin-native-over-C-ABI Apple model). This `cdylib` links `punktfunk-core` directly and drives
-//! the whole `punktfunk/1` protocol through [`punktfunk_core::client::NativeClient`]; Kotlin owns
+//! the whole `punktfunk/1` protocol through [`yunhuan_core::client::NativeClient`]; Kotlin owns
 //! only the Android-framework surface (Compose UI, `SurfaceView` lifecycle, input capture, the
 //! Wi-Fi `MulticastLock` + permission UX, Keystore). The JNI seam below is the one place the two
 //! languages meet.
@@ -56,11 +56,15 @@ mod mic;
 mod pad_audio;
 mod session;
 mod stats;
-// Ungated like `discovery`: pure `jni` + `punktfunk_core::wol` (no Android framework), so it links
+// Ungated like `discovery`: pure `jni` + `yunhuan_core::wol` (no Android framework), so it links
 // into the host workspace build too. Kotlin only ever calls it on device.
 mod wol;
-// Ungated like `wol`: pure `jni` + `punktfunk_core::client` (the reachability probe). Kotlin calls
+// Ungated like `wol`: pure `jni` + `yunhuan_core::client` (the reachability probe). Kotlin calls
 // it off the main thread to light saved-host "online" pips independently of mDNS.
+// Ungated like `discovery`/`wol`: pure `jni` + `pf-wgtunnel` (boringtun over std sockets, no
+// Android framework), so the JNI seam links into the host workspace build too. Kotlin only ever
+// calls it on device.
+mod wg;
 mod probe;
 
 /// Every `log` record, teed: to logcat (via [`android_logger::AndroidLogger`]) AND into
@@ -117,7 +121,7 @@ pub extern "system" fn JNI_OnLoad(
     }
     log::info!(
         "punktfunk_android loaded (core ABI v{})",
-        punktfunk_core::ABI_VERSION
+        yunhuan_core::ABI_VERSION
     );
     jni::sys::JNI_VERSION_1_6
 }
@@ -130,7 +134,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_abiVersion(
     _env: EnvUnowned,
     _this: JObject,
 ) -> jint {
-    punktfunk_core::ABI_VERSION as jint
+    yunhuan_core::ABI_VERSION as jint
 }
 
 /// `NativeBridge.coreVersion(): String` — the crate version, proving JNI string marshaling works.

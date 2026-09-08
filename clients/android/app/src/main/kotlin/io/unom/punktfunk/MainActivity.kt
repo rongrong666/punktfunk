@@ -246,7 +246,7 @@ class MainActivity : ComponentActivity() {
             if (!targetsHost(intent, live)) {
                 Toast.makeText(
                     this,
-                    "Already streaming — end this session first.",
+                    "正在串流中——请先结束当前会话。",
                     Toast.LENGTH_LONG,
                 ).show()
             }

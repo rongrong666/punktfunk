@@ -33,6 +33,13 @@ data class PendingTrust(
      */
     val profile: String? = null,
     val launch: String? = null,
+    /**
+     * The WG server public key carried through the trust detour for a host that can only be
+     * reached through the WireGuard tunnel: the PIN ceremony and the request-access connect both
+     * dial BEFORE any record exists to look the key up in, so the Add-host sheet's entry rides
+     * here and is written onto the record once trust lands. Empty = direct dial.
+     */
+    val wgServerPub: String = "",
 ) {
     enum class Kind { TRUST_NEW, FP_CHANGED, PAIR, REQUEST_ACCESS }
 }
@@ -91,7 +98,7 @@ data class LibraryReturn(val hostId: String, val profileId: String? = null)
 
 /** Trust state of a host, shown as a colored pill on its card. */
 enum class HostStatus(val label: String) {
-    PAIRED("Paired"),
-    PAIRING("PIN pairing"),
-    TOFU("Trust on first use"),
+    PAIRED("已配对"),
+    PAIRING("PIN 配对"),
+    TOFU("首次使用信任"),
 }

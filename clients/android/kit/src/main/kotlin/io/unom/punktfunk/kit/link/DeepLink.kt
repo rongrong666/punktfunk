@@ -48,7 +48,7 @@ object DeepLinks {
         val sep = url.indexOf("://")
         if (sep < 0) return DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME)
         val scheme = url.substring(0, sep)
-        if (!scheme.equals("punktfunk", ignoreCase = true) && !scheme.equals("pf", ignoreCase = true)) {
+        if (!scheme.equals("yunhuan", ignoreCase = true) && !scheme.equals("punktfunk", ignoreCase = true) && !scheme.equals("pf", ignoreCase = true)) {
             return DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME)
         }
         // A fragment is never part of this grammar; drop it rather than folding it into the last
@@ -371,7 +371,7 @@ data class DeepLink(
 ) {
     /** The canonical URL for this link — always `punktfunk://`, never the `pf://` alias. */
     fun toUrl(): String {
-        val sb = StringBuilder("punktfunk://${route.word}/${DeepLinks.encode(hostRef)}")
+        val sb = StringBuilder("yunhuan://${route.word}/${DeepLinks.encode(hostRef)}")
         var sep = '?'
         fun push(key: String, value: String) {
             sb.append(sep).append(key).append('=').append(DeepLinks.encode(value))

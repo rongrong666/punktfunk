@@ -19,12 +19,12 @@
 
 mod access;
 mod clipboard;
-mod connect;
+pub(crate) mod connect;
 mod input;
 mod planes;
 mod probe;
 
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,7 +34,7 @@ use std::thread::JoinHandle;
 ///
 /// A panic unwinding out of an `extern "system"` function aborts the whole process on Rust ≥ 1.81 —
 /// a hard crash of the embedding Android app with no logcat trace. This mirrors the discipline the C
-/// ABI already enforces (`punktfunk_core::abi` wraps every entry point in `catch_unwind`); the
+/// ABI already enforces (`yunhuan_core::abi` wraps every entry point in `catch_unwind`); the
 /// `panic = "unwind"` profile in the workspace `Cargo.toml` exists precisely so these guards work.
 /// We apply it to the teardown + background-thread shims (the "leaving a stream" path), where an
 /// unexpected panic (e.g. a poisoned `Mutex` during concurrent teardown) must degrade to a logged

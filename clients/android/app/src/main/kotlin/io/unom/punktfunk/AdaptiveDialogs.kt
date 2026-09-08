@@ -96,19 +96,19 @@ fun TrustNewHostPrompt(
     onDismiss: () -> Unit,
 ) {
     PunktfunkDialog(
-        title = "Trust this host?",
+        title = "信任这台主机？",
         onDismiss = onDismiss,
         actions = listOf(
-            DialogAction("Trust (TOFU)", primary = true, onClick = onTrust),
-            DialogAction("Pair with PIN…", onClick = onPairInstead),
-            DialogAction("Cancel", onClick = onDismiss),
+            DialogAction("信任（TOFU）", primary = true, onClick = onTrust),
+            DialogAction("使用 PIN 配对…", onClick = onPairInstead),
+            DialogAction("取消", onClick = onDismiss),
         ),
     ) {
-        PromptText("First connection to ${pt.host}:${pt.port}.")
-        pt.advertisedFp?.let { PromptText("Fingerprint ${it.take(16)}…") }
+        PromptText("首次连接 ${pt.host}:${pt.port}。")
+        pt.advertisedFp?.let { PromptText("指纹 ${it.take(16)}…") }
         PromptText(
-            "This host allows trust-on-first-use, but that can't tell an impostor from the real " +
-                "host. Pairing with a PIN is stronger — it proves both sides.",
+            "该主机允许首次使用即信任（TOFU），但这无法区分冒名者与真实主机。使用 PIN 配对" +
+                "更安全——它能同时验证双方。",
         )
     }
 }
@@ -121,17 +121,16 @@ fun FingerprintChangedPrompt(
     onDismiss: () -> Unit,
 ) {
     PunktfunkDialog(
-        title = "Host identity changed",
+        title = "主机身份已变更",
         onDismiss = onDismiss,
         actions = listOf(
-            DialogAction("Re-pair", primary = true, onClick = onRepair),
-            DialogAction("Cancel", onClick = onDismiss),
+            DialogAction("重新配对", primary = true, onClick = onRepair),
+            DialogAction("取消", onClick = onDismiss),
         ),
     ) {
         PromptText(
-            "The pinned fingerprint for ${pt.host} no longer matches what it now advertises. " +
-                "This can mean a host reinstall — or an impostor. Re-pair with the host's PIN to " +
-                "continue.",
+            "为 ${pt.host} 保存的指纹与其现在广播的指纹不一致。可能是主机重装——也可能是" +
+                "冒名者。请使用主机显示的 PIN 重新配对后再继续。",
         )
     }
 }
@@ -149,18 +148,18 @@ fun RequestAccessPrompt(
     onDismiss: () -> Unit,
 ) {
     PunktfunkDialog(
-        title = "Pairing required",
+        title = "需要配对",
         onDismiss = onDismiss,
         actions = listOf(
-            DialogAction("Request access", primary = true, onClick = onRequestAccess),
-            DialogAction("Use a PIN…", onClick = onUsePin),
-            DialogAction("Cancel", onClick = onDismiss),
+            DialogAction("申请访问", primary = true, onClick = onRequestAccess),
+            DialogAction("使用 PIN…", onClick = onUsePin),
+            DialogAction("取消", onClick = onDismiss),
         ),
     ) {
-        PromptText("${pt.host}:${pt.port} requires pairing before it will stream.")
+        PromptText("${pt.host}:${pt.port} 要求先配对才能串流。")
         PromptText(
-            "Request access and approve this device in the host's console (or web UI) — no PIN " +
-                "needed. Or pair with the 4-digit PIN the host displays.",
+            "可申请访问并在主机控制台（或网页界面）批准本设备——无需 PIN。也可以输入主机显示的" +
+                " 4 位 PIN 进行配对。",
         )
     }
 }
@@ -176,9 +175,9 @@ fun RequestAccessPrompt(
 @Composable
 fun AwaitingApprovalPrompt(hostLabel: String, onCancel: () -> Unit) {
     PunktfunkDialog(
-        title = "Waiting for approval",
+        title = "等待批准",
         onDismiss = onCancel,
-        actions = listOf(DialogAction("Cancel", primary = true, onClick = onCancel)),
+        actions = listOf(DialogAction("取消", primary = true, onClick = onCancel)),
         dismissOnOutsideTap = false,
     ) {
         // MUST be the name the connect actually knocked with (`HostConnect`), or this sends the
@@ -194,13 +193,12 @@ fun AwaitingApprovalPrompt(hostLabel: String, onCancel: () -> Unit) {
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                "Approve this device on $hostLabel.",
+                "请在 $hostLabel 上批准本设备。",
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
         PromptText(
-            "Open the host's console (or web UI) and approve “$label”. It connects " +
-                "automatically once you approve — no PIN needed.",
+            "打开主机的控制台（或网页界面），批准“$label”。批准后会自动连接——无需 PIN。",
         )
     }
 }
@@ -217,21 +215,19 @@ fun LocalNetworkPrompt(
     onDismiss: () -> Unit,
 ) {
     PunktfunkDialog(
-        title = "Allow local network access",
+        title = "允许本地网络访问",
         onDismiss = onDismiss,
         actions = listOf(
-            DialogAction("Allow", primary = true, onClick = onAllow),
-            DialogAction("Open settings", onClick = onSettings),
-            DialogAction("Not now", onClick = onDismiss),
+            DialogAction("允许", primary = true, onClick = onAllow),
+            DialogAction("打开设置", onClick = onSettings),
+            DialogAction("暂不", onClick = onDismiss),
         ),
     ) {
         PromptText(
-            "Android blocks Punktfunk from talking to devices on your network, so it can't find " +
-                "or reach any host until you allow it.",
+            "安卓阻止云环云电脑与局域网设备通信，授权之前无法发现或连接任何主机。",
         )
         PromptText(
-            "If no prompt appears after you allow it, enable “Nearby devices” for Punktfunk in " +
-                "system settings.",
+            "如果允许后没有弹出授权框，请在系统设置中为云环云电脑开启“附近的设备”权限。",
         )
     }
 }
@@ -252,7 +248,7 @@ fun SpeedTestPrompt(
 ) {
     val done = phase as? SpeedTestPhase.Done
     PunktfunkDialog(
-        title = "Network speed test",
+        title = "网络测速",
         onDismiss = onDismiss,
         // Measuring bursts traffic for two seconds; a tap outside must not abandon it midway.
         dismissOnOutsideTap = phase !is SpeedTestPhase.Measuring,
@@ -261,26 +257,26 @@ fun SpeedTestPrompt(
                 add(
                     DialogAction(
                         when (target) {
-                            SpeedTestTarget.Global -> "Apply"
-                            is SpeedTestTarget.Profile -> "Apply to “${target.profile.name}”"
-                            is SpeedTestTarget.Ask -> "Set in “${target.profile.name}”"
+                            SpeedTestTarget.Global -> "应用"
+                            is SpeedTestTarget.Profile -> "应用到“${target.profile.name}”"
+                            is SpeedTestTarget.Ask -> "设置到“${target.profile.name}”"
                         },
                         primary = true,
                     ) { onApply(true) },
                 )
                 if (target is SpeedTestTarget.Ask) {
-                    add(DialogAction("Set as default") { onApply(false) })
+                    add(DialogAction("设为默认") { onApply(false) })
                 }
             }
-            add(DialogAction("Close", primary = done == null, onClick = onDismiss))
+            add(DialogAction("关闭", primary = done == null, onClick = onDismiss))
         },
     ) {
         PromptText(hostName)
         when (phase) {
-            SpeedTestPhase.Connecting -> PromptText("Connecting…")
+            SpeedTestPhase.Connecting -> PromptText("正在连接…")
             SpeedTestPhase.Measuring ->
                 PromptText(
-                    "Measuring — the host is bursting test traffic for two seconds.",
+                    "正在测速——主机将持续两秒发送测试流量。",
                 )
             is SpeedTestPhase.Failed -> Text(
                 phase.message,
@@ -289,13 +285,13 @@ fun SpeedTestPrompt(
             )
             is SpeedTestPhase.Done -> {
                 Text(
-                    "%.0f Mbit/s measured · %.1f %% loss".format(phase.measuredMbps, phase.lossPct),
+                    "实测 %.0f Mbit/s · 丢包 %.1f %%".format(phase.measuredMbps, phase.lossPct),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 PromptText(
-                    "Recommended bitrate: %.0f Mbit/s".format(phase.recommendedMbps),
+                    "建议码率：%.0f Mbit/s".format(phase.recommendedMbps),
                 )
                 PromptText(speedTestTargetNote(target))
             }
@@ -306,12 +302,10 @@ fun SpeedTestPrompt(
 /** One line saying which layer an Apply will write to, and why that one. */
 private fun speedTestTargetNote(target: SpeedTestTarget): String = when (target) {
     SpeedTestTarget.Global ->
-        "This host uses the default settings, so the bitrate goes there."
+        "该主机使用默认设置，码率将写入默认设置。"
     is SpeedTestTarget.Profile ->
-        "This host streams with “${target.profile.name}”, which sets its own bitrate — " +
-            "that override is what it actually reads."
+        "该主机以“${target.profile.name}”串流，该方案自带码率——实际读取的就是这个覆盖值。"
     is SpeedTestTarget.Ask ->
-        "This host streams with “${target.profile.name}”, which currently inherits the default " +
-            "bitrate. Setting it in the profile affects only this host's profile; setting it as " +
-            "the default affects everything that inherits it."
+        "该主机以“${target.profile.name}”串流，当前继承默认码率。设置到方案中只影响该主机的" +
+            "此方案；设为默认则影响所有继承默认值的配置。"
 }

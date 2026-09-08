@@ -6,11 +6,38 @@ import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.VideoDecoders
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.KnownHostStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Handshake budget for a normal / library-launch connect (not the long request-access park). */
 const val CONNECT_TIMEOUT_MS = 10_000
+
+/** The WG relay's loopback QUIC listener — the native side binds the same constant (and +1 for data). */
+private const val WG_LOCAL_QUIC_PORT = 9777
+
+/** Where a dial should aim: [tunnelUp] means the WG relay was started and [host]/[port] are its loopback. */
+internal data class WgDial(val host: String, val port: Int, val tunnelUp: Boolean)
+
+/**
+ * Where a dial to [host]:[port] should actually aim, given the host's WireGuard configuration —
+ * the in-process WG relay's loopback listener when this host is WG-only (the tunnel is started
+ * HERE, before the dial), the host itself otherwise. [wgServerPub] `null` resolves the key from
+ * the saved record (the normal reconnect path); a non-null value (a PendingTrust-carried key,
+ * possibly empty) wins, because the first-connect legs dial before any record exists. A `null`
+ * return means the host needs the tunnel and it failed to start — the "wg" last-error token is
+ * already set for the UI. Call off the main thread.
+ */
+internal fun wgDialTarget(context: Context, host: String, port: Int, wgServerPub: String?): WgDial? {
+    val pub = wgServerPub ?: KnownHostStore(context).get(host, port)?.wgServerPub.orEmpty()
+    if (pub.isEmpty()) return WgDial(host, port, tunnelUp = false)
+    val res = NativeBridge.nativeWgStart("$host:$port", pub, context.filesDir.absolutePath)
+    if (res != "ok") {
+        Log.e("pf.wg", "tunnel start failed for $host:$port — $res")
+        return null
+    }
+    return WgDial("127.0.0.1", WG_LOCAL_QUIC_PORT, tunnelUp = true)
+}
 
 /**
  * The one place [NativeBridge.nativeConnect] is assembled — shared by [ConnectScreen] and the library
@@ -28,6 +55,11 @@ suspend fun connectToHost(
     pinHex: String,
     launch: String?,
     timeoutMs: Int = CONNECT_TIMEOUT_MS,
+    /**
+     * WG server public key override — see [wgDialTarget]. `null` (every saved-host reconnect)
+     * resolves from the record; the trust-detour legs pass theirs explicitly.
+     */
+    wgServerPub: String? = null,
 ): Long {
     // Advertise HDR only when the user enabled it AND this device's display can present it (else the
     // host sends a proper SDR stream rather than PQ the panel would mis-tone-map).
@@ -78,8 +110,12 @@ suspend fun connectToHost(
                 " → multiSlice=$multiSlice parts=$frameParts prefer=$preferredCodec" +
                 " (lowLatency=${settings.lowLatencyMode})",
         )
-        NativeBridge.nativeConnect(
-            host, port, w, h, hz,
+        // WG-only host: the tunnel comes up FIRST and the dial then aims at the relay's loopback
+        // listener — nativeConnect itself runs unchanged, and a failed dial brings the tunnel
+        // straight back down (a live session's teardown stops it via nativeClose).
+        val dial = wgDialTarget(context, host, port, wgServerPub) ?: return@withContext 0L
+        val handle = NativeBridge.nativeConnect(
+            dial.host, dial.port, w, h, hz,
             identity.certPem, identity.privateKeyPem, pinHex,
             settings.bitrateKbps, settings.compositor, gamepadPref,
             hdrEnabled, multiSlice,
@@ -102,5 +138,7 @@ suspend fun connectToHost(
             // user with it off does not make the host provision endpoints it will never feed.
             settings.padHaptics || settings.padSpeaker,
         )
+        if (handle == 0L && dial.tunnelUp) NativeBridge.nativeWgStop()
+        handle
     }
 }

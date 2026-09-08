@@ -29,6 +29,6 @@ internal fun putLinkOnClipboard(context: Context, url: String): Boolean {
  */
 internal fun linkCopyMessage(copied: Boolean): String? = when {
     copied && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> null
-    copied -> "Link copied."
-    else -> "Couldn't copy the link to the clipboard."
+    copied -> "链接已复制。"
+    else -> "无法将链接复制到剪贴板。"
 }

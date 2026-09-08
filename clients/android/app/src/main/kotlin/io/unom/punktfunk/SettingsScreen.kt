@@ -226,7 +226,7 @@ fun SettingsScreen(
         )
         if (active != null) {
             Text(
-                "Overrides the default settings for hosts that use “${active.name}”.",
+                "将为使用“${active.name}”的主机覆盖默认设置。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp),
@@ -325,8 +325,8 @@ fun SettingsScreen(
     editing?.let { intent ->
         val existing = (intent as? EditIntent.Existing)?.profile
         ProfileEditorDialog(
-            title = if (existing == null) "New profile" else "Edit profile",
-            confirmLabel = if (existing == null) "Create" else "Save",
+            title = if (existing == null) "新建配置方案" else "编辑配置方案",
+            confirmLabel = if (existing == null) "创建" else "保存",
             initialName = existing?.name.orEmpty(),
             initialAccent = existing?.accent ?: (intent as? EditIntent.New)?.accent,
             creating = existing == null,
@@ -370,9 +370,9 @@ private sealed interface EditIntent {
     data class Existing(val profile: StreamProfile) : EditIntent
 }
 
-/** "Work" → "Work copy" → "Work copy 2" — the first name Duplicate can actually save. */
+/** "Work" → "Work 副本" → "Work 副本 2" — the first name Duplicate can actually save. */
 private fun uniqueName(store: ProfileStore, base: String): String {
-    val first = "$base copy"
+    val first = "$base 副本"
     if (!store.nameTaken(first)) return first
     var n = 2
     while (store.nameTaken("$first $n")) n++
@@ -429,13 +429,13 @@ private fun OverrideBadge(field: String?) {
     ) {
         AccentDot(MaterialTheme.colorScheme.primary, size = 6)
         Text(
-            "Overridden",
+            "已覆盖",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 6.dp).weight(1f),
         )
         Text(
-            "Reset",
+            "重置",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
@@ -461,12 +461,12 @@ enum class SettingsCategory(
     val icon: ImageVector,
     internal val profileable: Boolean = true,
 ) {
-    General("General", Icons.Filled.Tune),
-    Display("Display", Icons.Filled.Tv),
-    Input("Input", Icons.Filled.TouchApp),
-    Audio("Audio", Icons.AutoMirrored.Filled.VolumeUp),
-    Controllers("Controllers", Icons.Filled.SportsEsports),
-    About("About", Icons.Filled.Info, profileable = false),
+    General("通用", Icons.Filled.Tune),
+    Display("显示", Icons.Filled.Tv),
+    Input("输入", Icons.Filled.TouchApp),
+    Audio("音频", Icons.AutoMirrored.Filled.VolumeUp),
+    Controllers("控制器", Icons.Filled.SportsEsports),
+    About("关于", Icons.Filled.Info, profileable = false),
 }
 
 /** The category list — the settings root. Highlights the [selected] row when it drives a detail pane. */
@@ -485,7 +485,7 @@ private fun CategoryList(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
-            "Settings",
+            "设置",
             style = MaterialTheme.typography.headlineMedium,
             modifier = Modifier.padding(start = 8.dp, bottom = 12.dp),
         )
@@ -541,7 +541,7 @@ private fun CategoryDetail(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
                 IconButton(onClick = onBack, modifier = Modifier.padding(end = 4.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                 }
             }
             Text(category.title, style = MaterialTheme.typography.headlineMedium)
@@ -560,40 +560,40 @@ private fun CategoryDetail(
 @Composable
 private fun GeneralSettings(s: Settings, update: (Settings) -> Unit) {
     DeviceScopeOnly {
-        SettingsGroup("Session") {
+        SettingsGroup("会话") {
             ToggleRow(
-                title = "Auto-wake on connect",
-                subtitle = "Wake a sleeping saved host before connecting. Turn off if hosts " +
-                    "behind a VPN look offline when they aren't.",
+                title = "连接时自动唤醒",
+                subtitle = "连接前唤醒休眠的已保存主机。若 VPN 后的主机误显示为离线，" +
+                    "可关闭此项。",
                 checked = s.autoWakeEnabled,
                 onCheckedChange = { on -> update(s.copy(autoWakeEnabled = on)) },
             )
         }
     }
-    SettingsGroup("Statistics") {
+    SettingsGroup("统计") {
         SettingDropdown(
-            label = "Stats overlay",
+            label = "统计浮层",
             options = STATS_VERBOSITY_OPTIONS,
             selected = s.statsVerbosity,
             field = "stats_verbosity",
-            caption = "Compact is one line; Detailed adds the decoder and latency breakdown. " +
-                "A 3-finger tap, or Select + X on a pad, cycles the tiers in-stream.",
+            caption = "“简洁”为一行；“详细”会增加解码器与延迟分解。" +
+                "串流中三指轻点或手柄 Select + X 可循环切换。",
         ) { v -> update(s.copy(statsVerbosity = v)) }
     }
     DeviceScopeOnly {
-        SettingsGroup("Library") {
+        SettingsGroup("游戏库") {
             ToggleRow(
-                title = "Game library",
-                subtitle = "Browse a paired host's games and launch one directly.",
+                title = "游戏库",
+                subtitle = "浏览已配对主机的游戏并直接启动。",
                 checked = s.libraryEnabled,
                 onCheckedChange = { on -> update(s.copy(libraryEnabled = on)) },
             )
         }
-        SettingsGroup("Interface") {
+        SettingsGroup("界面") {
             ToggleRow(
-                title = "Controller-optimized UI",
-                subtitle = "Swap the touch home for the console home — the host carousel and " +
-                    "gamepad chrome. A TV always uses it.",
+                title = "手柄优化界面",
+                subtitle = "将触屏主页换成控制台主页——主机轮播与手柄界面。" +
+                    "电视始终使用控制台主页。",
                 checked = s.gamepadUiEnabled,
                 onCheckedChange = { on -> update(s.copy(gamepadUiEnabled = on)) },
             )
@@ -602,12 +602,11 @@ private fun GeneralSettings(s: Settings, update: (Settings) -> Unit) {
             // no picker, and this group is short enough that nothing jumps far.
             if (s.gamepadUiEnabled) {
                 SettingDropdown(
-                    label = "Show it",
+                    label = "显示方式",
                     options = GAMEPAD_UI_MODE_OPTIONS,
                     selected = s.gamepadUiMode,
-                    caption = "With a controller: the touch home comes back when the last one " +
-                        "disconnects. Always keeps the console home either way — for a device " +
-                        "that lives docked to a TV.",
+                    caption = "“连接手柄时”：最后一个手柄断开后恢复触屏主页。" +
+                        "“始终”则一直保持控制台主页——适合长期连接电视的设备。",
                 ) { v -> update(s.copy(gamepadUiMode = v)) }
             }
         }
@@ -626,23 +625,22 @@ private fun DisplaySettings(s: Settings, update: (Settings) -> Unit, context: an
     // from the stored size, never flagged (see [isCustomResolution]), so nothing new persists.
     var customPicked by remember { mutableStateOf(false) }
     val showCustom = customPicked || s.isCustomResolution()
-    SettingsGroup("Resolution") {
+    SettingsGroup("分辨率") {
         SettingDropdown(
-            label = "Resolution",
+            label = "分辨率",
             options = RESOLUTION_OPTIONS.map { (w, h, lbl) ->
                 (w to h) to when (w) {
-                    0 -> "$lbl ($nw × $nh)"
-                    SAFE_AREA_MODE -> "$lbl ($sw × $sh)"
+                    0 -> "$lbl（$nw × $nh）"
+                    SAFE_AREA_MODE -> "$lbl（$sw × $sh）"
                     else -> lbl
                 }
             } +
                 // The (-1, -1) sentinel can't collide with a real size; once a custom size is
                 // stored its label carries the live value, like the native row carries ($nw × $nh).
-                ((-1 to -1) to if (s.isCustomResolution()) "Custom (${s.width} × ${s.height})" else "Custom…"),
+                ((-1 to -1) to if (s.isCustomResolution()) "自定义（${s.width} × ${s.height}）" else "自定义…"),
             selected = if (showCustom) -1 to -1 else s.width to s.height,
             field = SettingsOverlay.FIELD_RESOLUTION,
-            caption = "The host makes a display exactly this size — no scaling. Native follows " +
-                "this device's panel.",
+            caption = "主机会创建正好此尺寸的显示器——无缩放。“原生”跟随本机屏幕。",
         ) { (w, h) ->
             // ONLY -1 is "Custom…". The other negative value is the safe-area sentinel, which is a
             // stored mode like any preset — a blanket `w < 0` here would open the custom fields for it
@@ -659,42 +657,41 @@ private fun DisplaySettings(s: Settings, update: (Settings) -> Unit, context: an
         }
         if (showCustom) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ResolutionField(label = "Width", value = s.width, modifier = Modifier.weight(1f)) { w ->
+                ResolutionField(label = "宽度", value = s.width, modifier = Modifier.weight(1f)) { w ->
                     update(s.copy(width = w))
                 }
-                ResolutionField(label = "Height", value = s.height, modifier = Modifier.weight(1f)) { h ->
+                ResolutionField(label = "高度", value = s.height, modifier = Modifier.weight(1f)) { h ->
                     update(s.copy(height = h))
                 }
             }
         }
 
         SettingDropdown(
-            label = "Refresh rate",
-            options = REFRESH_OPTIONS.map { (hz, lbl) -> hz to (if (hz == 0) "$lbl ($nhz Hz)" else lbl) },
+            label = "刷新率",
+            options = REFRESH_OPTIONS.map { (hz, lbl) -> hz to (if (hz == 0) "$lbl（$nhz Hz）" else lbl) },
             selected = s.hz,
             field = "refresh_hz",
-            caption = "Native follows this device's refresh rate.",
+            caption = "“原生”跟随本机刷新率。",
         ) { hz -> update(s.copy(hz = hz)) }
     }
 
-    SettingsGroup("Quality") {
+    SettingsGroup("画质") {
         SettingDropdown(
-            label = "Render scale",
+            label = "渲染比例",
             options = RENDER_SCALE_OPTIONS,
             // Snap the stored value (a Float round-tripped to Double) to the nearest preset so the
             // exact Double keys match.
             selected = RenderScale.PRESETS.minByOrNull { kotlin.math.abs(it - s.renderScale) } ?: 1.0,
             field = "render_scale",
-            caption = "Above native is sharper but costs bandwidth and decode; below is " +
-                "lighter on the host.",
+            caption = "高于原生更清晰，但占用带宽与解码资源；低于原生可减轻主机负担。",
         ) { scale -> update(s.copy(renderScale = scale)) }
 
         SettingDropdown(
-            label = "Bitrate",
+            label = "码率",
             options = BITRATE_OPTIONS,
             selected = s.bitrateKbps,
             field = "bitrate_kbps",
-            caption = "Automatic lets the host decide.",
+            caption = "“自动”由主机决定。",
         ) { kbps -> update(s.copy(bitrateKbps = kbps)) }
 
         // Only codecs this device can actually decode are offered — a preference the client never
@@ -706,15 +703,14 @@ private fun DisplaySettings(s: Settings, update: (Settings) -> Unit, context: an
             VideoDecoders.decodableCodecBits() and 4 != 0 && !VideoDecoders.partialFrameCapable()
         }
         SettingDropdown(
-            label = "Video codec",
+            label = "视频编码",
             options = codecOptionsFor(s.codec, av1Capable),
             selected = s.codec,
             field = "codec",
             caption = if (autoPrefersAv1) {
-                "A preference — the host falls back if it can't encode this one. " +
-                    "Automatic prefers AV1 on this device."
+                "仅为偏好——主机无法编码时会回退。本机的“自动”偏好 AV1。"
             } else {
-                "A preference — the host falls back if it can't encode this one."
+                "仅为偏好——主机无法编码时会回退。"
             },
         ) { c -> update(s.copy(codec = c)) }
 
@@ -724,9 +720,9 @@ private fun DisplaySettings(s: Settings, update: (Settings) -> Unit, context: an
         ToggleRow(
             title = "HDR",
             subtitle = if (hdrCapable) {
-                "10-bit HDR10, when the host has HDR content to send."
+                "当主机有 HDR 内容可发送时，使用 10-bit HDR10。"
             } else {
-                "This display can't present HDR10 — streams stay SDR"
+                "此屏幕无法呈现 HDR10——串流将保持 SDR"
             },
             checked = s.hdrEnabled && hdrCapable,
             enabled = hdrCapable,
@@ -739,11 +735,10 @@ private fun DisplaySettings(s: Settings, update: (Settings) -> Unit, context: an
     // they are facts about that machine's hardware. Android has neither choice (MediaCodec resolves
     // both), and the one knob it does have IS worth varying per host: a marginal link is exactly
     // where you want the plain decode path back (design §3 lists it as an Android-only profileable).
-    SettingsGroup("Decoding") {
+    SettingsGroup("解码") {
         ToggleRow(
-            title = "Low-latency mode",
-            subtitle = "The fast decode pipeline. Turn it off if the stream stutters or " +
-                "glitches on this device.",
+            title = "低延迟模式",
+            subtitle = "快速解码管线。若本机串流出现卡顿或花屏，请关闭。",
             checked = s.lowLatencyMode,
             field = "low_latency_mode",
             onCheckedChange = { on -> update(s.copy(lowLatencyMode = on)) },
@@ -751,60 +746,59 @@ private fun DisplaySettings(s: Settings, update: (Settings) -> Unit, context: an
         // The timeline presenter's intent — the Apple client's "Prioritize" pair, same stored
         // values, so a profile written on one platform means the same thing here.
         SettingDropdown(
-            label = "Prioritize",
+            label = "优先策略",
             options = PRESENT_PRIORITY_OPTIONS,
             selected = if (s.presentPriority == "smooth") "smooth" else "latency",
             field = "present_priority",
-            caption = "Lowest latency shows each frame the moment it can reach the panel; " +
-                "Smoothness buffers a little to absorb network jitter.",
+            caption = "“最低延迟”在帧可到达屏幕时立即显示；“流畅”会少量缓冲以吸收网络抖动。",
         ) { v -> update(s.copy(presentPriority = v)) }
         if (s.presentPriority == "smooth") {
             SettingDropdown(
-                label = "Smoothness buffer",
+                label = "流畅缓冲",
                 options = smoothBufferOptions(if (s.hz > 0) s.hz else nhz),
                 selected = if (s.smoothBuffer in 1..3) s.smoothBuffer else 0,
                 field = "smooth_buffer",
-                caption = "Each buffered frame absorbs one refresh of jitter and adds one of " +
-                    "display latency — the cost shown is at the session's refresh rate.",
+                caption = "每缓冲一帧可吸收一个刷新周期的抖动，并增加等量显示延迟——" +
+                    "所示代价以会话刷新率计。",
             ) { v -> update(s.copy(smoothBuffer = v)) }
         }
     }
 
-    SettingsGroup("Host output", footer = "Display changes apply from the next session.") {
+    SettingsGroup("主机输出", footer = "显示更改从下次会话开始生效。") {
         SettingDropdown(
-            label = "Compositor",
+            label = "合成器",
             options = COMPOSITOR_OPTIONS.mapIndexed { i, lbl -> i to lbl },
             selected = s.compositor,
             field = "compositor",
-            caption = "Linux hosts only; falls back to auto-detection when unavailable.",
+            caption = "仅限 Linux 主机；不可用时回退为自动检测。",
         ) { c -> update(s.copy(compositor = c)) }
     }
 }
 
 @Composable
 private fun InputSettings(s: Settings, update: (Settings) -> Unit) {
-    SettingsGroup("Touch & pointer") {
+    SettingsGroup("触摸与指针") {
         SettingDropdown(
-            label = "Touch input",
+            label = "触摸输入",
             options = TOUCH_MODE_OPTIONS,
             selected = s.touchMode,
             field = "touch_mode",
-            caption = "Trackpad moves the cursor by relative swipes; Direct pointer jumps it " +
-                "to your finger; Passthrough sends real multi-touch.",
+            caption = "触控板模式以相对滑动移动光标；直接指针模式光标跳到手指位置；" +
+                "直通模式发送真实多点触控。",
         ) { mode -> update(s.copy(touchMode = mode)) }
     }
-    SettingsGroup("Keyboard & mouse") {
+    SettingsGroup("键盘与鼠标") {
         SettingDropdown(
-            label = "Mouse input",
+            label = "鼠标输入",
             options = MOUSE_MODE_OPTIONS,
             selected = s.mouseMode,
             field = "mouse_mode",
-            caption = "Capture locks the pointer to the stream for mouse-look; Desktop leaves " +
-                "it free. Ctrl+Alt+Shift+Q flips it live.",
+            caption = "捕获模式将指针锁定到串流内（鼠标视角）；桌面模式保持自由。" +
+                "Ctrl+Alt+Shift+Q 可实时切换。",
         ) { mode -> update(s.copy(mouseMode = mode)) }
         ToggleRow(
-            title = "Invert scroll direction",
-            subtitle = "Reverses wheel and two-finger scrolling",
+            title = "反转滚动方向",
+            subtitle = "反转滚轮与双指滚动",
             checked = s.invertScroll,
             field = "invert_scroll",
             onCheckedChange = { on -> update(s.copy(invertScroll = on)) },
@@ -816,13 +810,13 @@ private fun InputSettings(s: Settings, update: (Settings) -> Unit) {
 
 @Composable
 private fun AudioSettings(s: Settings, update: (Settings) -> Unit, onMicChange: (Boolean) -> Unit) {
-    SettingsGroup(footer = "Applies from the next session.") {
+    SettingsGroup(footer = "从下次会话开始生效。") {
         SettingDropdown(
-            label = "Audio channels",
+            label = "声道",
             options = AUDIO_CHANNEL_OPTIONS,
             selected = s.audioChannels,
             field = "audio_channels",
-            caption = "Requested from the host; it downmixes if it has fewer.",
+            caption = "向主机请求；主机声道不足时会自动混音。",
         ) { ch -> update(s.copy(audioChannels = ch)) }
         // Offered at every channel count. It used to be hidden on 5.1/7.1, because a lossless
         // surround frame did not fit one QUIC datagram at the default MTU — but the frame ladder is
@@ -831,26 +825,25 @@ private fun AudioSettings(s: Settings, update: (Settings) -> Unit, onMicChange: 
         // actually have depends on the host, this device's output and the path MTU, none of which
         // this screen knows; the HUD's `audio lossless …` line is what reports the answer.
         SettingDropdown(
-            label = "Audio format",
+            label = "音频格式",
             options = AUDIO_FORMAT_OPTIONS,
             selected = s.audioFormat,
             field = "audio_format",
-            caption = "Lossless sends uncompressed audio on top of the video — 2.3 Mbps at " +
-                "48 kHz, 4.6 at 96, 8.5 at 176.4 — and the top rates are often declined, " +
-                "surround especially. The host has its own switch and both must be on; " +
-                "otherwise the session stays on Opus, which is already effectively " +
-                "transparent. The overlay shows what a session actually got.",
+            caption = "无损会在视频之上发送未压缩音频——48 kHz 约 2.3 Mbps、96 kHz 约 4.6、" +
+                "176.4 kHz 约 8.5——且最高档常被拒绝，环绕声尤其如此。主机有独立开关，" +
+                "两边都开启才生效；否则会话保持 Opus（实际听感已接近透明）。" +
+                "浮层会显示会话实际获得的格式。",
         ) { f -> update(s.copy(audioFormat = f)) }
         ToggleRow(
-            title = "Microphone",
-            subtitle = "Feeds this device's microphone to the host",
+            title = "麦克风",
+            subtitle = "将本机麦克风传输给主机",
             checked = s.micEnabled,
             field = "mic_enabled",
             onCheckedChange = onMicChange,
         )
         ToggleRow(
-            title = "Echo cancellation",
-            subtitle = "Filters the stream's own audio out of the mic pickup",
+            title = "回声消除",
+            subtitle = "从麦克风拾音中滤除串流本身的声音",
             checked = s.echoCancel,
             enabled = s.micEnabled,
             field = "echo_cancel",
@@ -861,51 +854,49 @@ private fun AudioSettings(s: Settings, update: (Settings) -> Unit, onMicChange: 
 
 @Composable
 private fun ControllerSettings(s: Settings, update: (Settings) -> Unit, onOpenControllers: () -> Unit) {
-    SettingsGroup(footer = "Applies from the next session.") {
+    SettingsGroup(footer = "从下次会话开始生效。") {
         // The master switch, above everything it governs. Profileable, so it shows in both
         // scopes: a "Work" profile can decline to forward what "Game" forwards.
         ToggleRow(
-            title = "Forward controllers",
-            subtitle = "Send this device's controllers to the host. Turn it off when your " +
-                "controller already reaches the host another way — USB passthrough such as " +
-                "VirtualHere, or a pad plugged into the host — so games don't see two of them",
+            title = "转发控制器",
+            subtitle = "将本机控制器发送给主机。若你的手柄已通过其他方式到达主机——" +
+                "如 VirtualHere 之类的 USB 透传，或直接插在主机上——请关闭，" +
+                "避免游戏中出现两个手柄",
             checked = s.gamepadForwarding,
             field = "gamepad_forwarding",
             onCheckedChange = { on -> update(s.copy(gamepadForwarding = on)) },
         )
         SettingDropdown(
-            label = "Controller type",
+            label = "控制器类型",
             options = GAMEPAD_OPTIONS,
             selected = s.gamepad,
             field = "gamepad",
             enabled = s.gamepadForwarding,
-            caption = "The virtual pad the host creates. Automatic matches your controller; " +
-                "every connected one is forwarded as its own player. An X-Box type has no " +
-                "gyroscope, so pick a DualSense-class one if you want motion.",
+            caption = "主机创建的虚拟手柄。“自动”匹配你的控制器；每个连接的手柄都作为" +
+                "独立玩家转发。X-Box 类型无陀螺仪，需要体感请选择 DualSense 类型。",
         ) { g -> update(s.copy(gamepad = g)) }
         SettingDropdown(
-            label = "Guide button",
+            label = "向导键",
             options = SYSTEM_BUTTON_OPTIONS,
             selected = s.systemButtons,
             field = "system_buttons",
             enabled = s.gamepadForwarding,
-            caption = "Where the guide (Xbox/PS) and share presses go while streaming. " +
-                "Automatic sends them to the host whenever this device delivers them.",
+            caption = "串流时向导键（Xbox/PS）与分享键的去向。“自动”在本机送达时" +
+                "转发给主机。",
         ) { v -> update(s.copy(systemButtons = v)) }
         SettingDropdown(
-            label = "Hold Select for guide",
+            label = "长按 Select 作为向导键",
             options = GUIDE_GESTURE_OPTIONS,
             selected = s.guideGesture,
             field = "guide_gesture",
             enabled = s.gamepadForwarding,
-            caption = "Hold Select alone to press the host's guide button — keep holding for a " +
-                "Gaming-Mode host's quick-access menu. A Select tap still goes through, " +
-                "slightly delayed. For devices that intercept the real guide button.",
+            caption = "单独长按 Select 触发主机向导键——持续按住可呼出游戏模式主机的" +
+                "快捷菜单。Select 点按仍会生效，略有延迟。适用于拦截真实向导键的设备。",
         ) { v -> update(s.copy(guideGesture = v)) }
         DeviceScopeOnly {
             ClickableRow(
-                title = "Connected controllers",
-                subtitle = "What the app detects, with a live input test",
+                title = "已连接的控制器",
+                subtitle = "查看应用检测到的手柄，并可实时测试输入",
                 onClick = onOpenControllers,
             )
             // Rumble mirroring needs a body vibrator to mirror ONTO — a TV box has none, so the row
@@ -914,8 +905,8 @@ private fun ControllerSettings(s: Settings, update: (Settings) -> Unit, onOpenCo
             val hasBodyVibrator = remember { deviceBodyVibrator(context) != null }
             if (hasBodyVibrator) {
                 ToggleRow(
-                    title = "Rumble on this phone",
-                    subtitle = "Also play controller 1's rumble on this phone's motor",
+                    title = "手机马达震动",
+                    subtitle = "同时在手机马达上播放 1 号手柄的震动",
                     checked = s.rumbleOnPhone,
                     onCheckedChange = { on -> update(s.copy(rumbleOnPhone = on)) },
                 )
@@ -925,9 +916,8 @@ private fun ControllerSettings(s: Settings, update: (Settings) -> Unit, onOpenCo
             val hasGyroscope = remember { DeviceGyro.available(context) }
             if (hasGyroscope) {
                 ToggleRow(
-                    title = "Gyro from this phone",
-                    subtitle = "When the controller has no gyro, send this phone's motion " +
-                        "sensors as controller 1's",
+                    title = "手机陀螺仪",
+                    subtitle = "当手柄无陀螺仪时，将本机的运动传感器作为 1 号手柄的陀螺仪",
                     checked = s.gyroOnPhone,
                     onCheckedChange = { on -> update(s.copy(gyroOnPhone = on)) },
                 )
@@ -936,9 +926,9 @@ private fun ControllerSettings(s: Settings, update: (Settings) -> Unit, onOpenCo
             // with rumbling this device's body, and the gate hid the toggle on exactly the machines
             // that most want it — TV boxes, where a Steam Controller 2 is the whole input story.
             ToggleRow(
-                title = "Steam Controller 2 passthrough",
-                subtitle = "Stream a Steam Controller 2 as-is — Steam on the host drives its " +
-                    "trackpads, gyro and haptics directly",
+                title = "Steam Controller 2 直通",
+                subtitle = "将 Steam Controller 2 原样串流——主机上的 Steam 直接驱动其" +
+                    "触控板、陀螺仪与触觉反馈",
                 checked = s.sc2Capture,
                 enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update(s.copy(sc2Capture = on)) },
@@ -946,18 +936,18 @@ private fun ControllerSettings(s: Settings, update: (Settings) -> Unit, onOpenCo
             // Same no-vibrator-gate reasoning as the SC2 row: this capture renders feedback on
             // the CONTROLLER's own motors/LEDs, not this device's.
             ToggleRow(
-                title = "DualSense / DualShock passthrough (USB)",
-                subtitle = "Drive a USB-connected Sony pad directly — rumble on any phone, " +
-                    "plus adaptive triggers, lightbar and gyro",
+                title = "DualSense / DualShock 直通（USB）",
+                subtitle = "直接驱动 USB 连接的索尼手柄——任意手机均可震动，" +
+                    "另有自适应扳机、灯条与陀螺仪",
                 checked = s.dsCapture,
                 enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update(s.copy(dsCapture = on)) },
             )
             // Both only ever apply to a captured pad, so they follow that row and gate on it.
             ToggleRow(
-                title = "Controller haptics",
-                subtitle = "Play the host's fine-grained DualSense haptics on the pad itself — " +
-                    "the pad keeps ordinary rumble for games that don't send them",
+                title = "手柄触觉反馈",
+                subtitle = "在手柄上播放主机细粒度 DualSense 触觉反馈——" +
+                    "不发送触觉反馈的游戏仍使用普通震动",
                 checked = s.padHaptics,
                 enabled = s.gamepadForwarding && s.dsCapture,
                 onCheckedChange = { on -> update(s.copy(padHaptics = on)) },
@@ -967,9 +957,9 @@ private fun ControllerSettings(s: Settings, update: (Settings) -> Unit, onOpenCo
             // subtitle exists to pre-empt, after it cost a full evening of host-side measuring.
             // Say the default out loud rather than describing only what "on" does.
             ToggleRow(
-                title = "Controller speaker",
-                subtitle = "Play audio the game sends to the controller's own speaker — " +
-                    "off by default, so the pad's speaker stays silent until you turn this on",
+                title = "手柄扬声器",
+                subtitle = "播放游戏发送到手柄扬声器的音频——默认关闭，" +
+                    "开启前手柄扬声器保持静音",
                 checked = s.padSpeaker,
                 enabled = s.gamepadForwarding && s.dsCapture,
                 onCheckedChange = { on -> update(s.copy(padSpeaker = on)) },
@@ -990,18 +980,18 @@ private fun AboutSettings(context: android.content.Context, onOpenLicenses: () -
     }
     SettingsGroup {
         Column {
-            Text("Punktfunk", style = MaterialTheme.typography.titleLarge)
+            Text("云环云电脑", style = MaterialTheme.typography.titleLarge)
             if (version.isNotEmpty()) {
                 Text(
-                    "Version $version",
+                    "版本 $version",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         ClickableRow(
-            title = "Open-source licenses",
-            subtitle = "Third-party notices and credits",
+            title = "开源许可",
+            subtitle = "第三方声明与致谢",
             onClick = onOpenLicenses,
         )
     }

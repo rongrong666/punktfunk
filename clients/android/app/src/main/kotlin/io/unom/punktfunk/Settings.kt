@@ -267,8 +267,8 @@ enum class TouchMode { TRACKPAD, POINTER, TOUCH }
  *   pad than by a locked mouse, and this is what the platform did before the setting existed).
  */
 enum class MouseMode(val storedName: String, val label: String) {
-    CAPTURE("capture", "Capture (games)"),
-    DESKTOP("desktop", "Desktop (absolute)"),
+    CAPTURE("capture", "捕获（游戏）"),
+    DESKTOP("desktop", "桌面（绝对）"),
 }
 
 /**
@@ -283,10 +283,10 @@ enum class MouseMode(val storedName: String, val label: String) {
  * A 3-finger tap in-stream cycles Off → Compact → Normal → Detailed → Off (see [next]).
  */
 enum class StatsVerbosity(val label: String) {
-    OFF("Off"),
-    COMPACT("Compact"),
-    NORMAL("Normal"),
-    DETAILED("Detailed");
+    OFF("关闭"),
+    COMPACT("简洁"),
+    NORMAL("标准"),
+    DETAILED("详细");
 
     /** The next tier for the live 3-finger-tap cycle (wraps Detailed → Off). */
     fun next(): StatsVerbosity = entries[(ordinal + 1) % entries.size]
@@ -639,10 +639,10 @@ object RenderScale {
     /** Clamp a raw multiplier into [0.5, 4.0]; a missing / non-positive / NaN value → 1.0. */
     fun sanitize(raw: Double): Double = if (raw > 0.0) raw.coerceIn(0.5, 4.0) else 1.0
 
-    /** "Native (1×)" / "1.5×" / "2× · supersample" — the picker label. */
+    /** "原生（1×）" / "1.5×" / "2× · 超采样" — the picker label. */
     fun label(scale: Double): String = when {
-        scale == 1.0 -> "Native (1×)"
-        scale > 1.0 -> "${trim(scale)}× · supersample"
+        scale == 1.0 -> "原生（1×）"
+        scale > 1.0 -> "${trim(scale)}× · 超采样"
         else -> "${trim(scale)}×"
     }
 
@@ -676,8 +676,8 @@ val RENDER_SCALE_OPTIONS = RenderScale.PRESETS.map { it to RenderScale.label(it)
 
 /** (width, height, label). `(0,0)` = native display; [SAFE_AREA_MODE] = native minus the cutout. */
 val RESOLUTION_OPTIONS = listOf(
-    Triple(0, 0, "Native display"),
-    Triple(SAFE_AREA_MODE, SAFE_AREA_MODE, "Native display (safe area)"),
+    Triple(0, 0, "原生分辨率"),
+    Triple(SAFE_AREA_MODE, SAFE_AREA_MODE, "原生分辨率（安全区域）"),
     Triple(1280, 720, "1280 × 720"),
     Triple(1920, 1080, "1920 × 1080"),
     Triple(2560, 1440, "2560 × 1440"),
@@ -692,7 +692,7 @@ fun Settings.isCustomResolution(): Boolean =
 
 /** (hz, label). `0` = native refresh. */
 val REFRESH_OPTIONS = listOf(
-    0 to "Native",
+    0 to "原生",
     30 to "30 Hz",
     60 to "60 Hz",
     90 to "90 Hz",
@@ -704,9 +704,9 @@ val REFRESH_OPTIONS = listOf(
 
 /** (channel count, label). 2 = stereo (default), 6 = 5.1, 8 = 7.1. */
 val AUDIO_CHANNEL_OPTIONS = listOf(
-    2 to "Stereo",
-    6 to "5.1 Surround",
-    8 to "7.1 Surround",
+    2 to "立体声",
+    6 to "5.1 环绕声",
+    8 to "7.1 环绕声",
 )
 
 /** Opus 48 kHz — the default, and byte-for-byte the session every earlier build ran. */
@@ -775,12 +775,12 @@ const val AUDIO_FORMAT_LOSSLESS_1764 = "lossless1764"
  * bandwidth.
  */
 val AUDIO_FORMAT_OPTIONS = listOf(
-    AUDIO_FORMAT_OPUS to "Standard (Opus)",
-    AUDIO_FORMAT_LOSSLESS_441 to "Lossless 44.1 kHz / 24-bit",
-    AUDIO_FORMAT_LOSSLESS_48 to "Lossless 48 kHz / 24-bit",
-    AUDIO_FORMAT_LOSSLESS_882 to "Lossless 88.2 kHz / 24-bit",
-    AUDIO_FORMAT_LOSSLESS_96 to "Lossless 96 kHz / 24-bit",
-    AUDIO_FORMAT_LOSSLESS_1764 to "Lossless 176.4 kHz / 24-bit",
+    AUDIO_FORMAT_OPUS to "标准（Opus）",
+    AUDIO_FORMAT_LOSSLESS_441 to "无损 44.1 kHz / 24-bit",
+    AUDIO_FORMAT_LOSSLESS_48 to "无损 48 kHz / 24-bit",
+    AUDIO_FORMAT_LOSSLESS_882 to "无损 88.2 kHz / 24-bit",
+    AUDIO_FORMAT_LOSSLESS_96 to "无损 96 kHz / 24-bit",
+    AUDIO_FORMAT_LOSSLESS_1764 to "无损 176.4 kHz / 24-bit",
 )
 
 /**
@@ -838,11 +838,11 @@ val AUDIO_FORMAT_WIRE_UNSPECIFIED = 0 to 0
  * be a dead setting that silently resolves to HEVC).
  */
 val CODEC_OPTIONS = listOf(
-    "auto" to "Automatic",
+    "auto" to "自动",
     "hevc" to "HEVC (H.265)",
     "h264" to "H.264 (AVC)",
     "av1" to "AV1",
-    "pyrowave" to "PyroWave (wired LAN)",
+    "pyrowave" to "PyroWave（有线局域网）",
 )
 
 /**
@@ -881,7 +881,7 @@ fun Settings.preferredCodec(): Int = when (codec) {
 
 /** (kbps, label). `0` = host default. */
 val BITRATE_OPTIONS = listOf(
-    0 to "Automatic",
+    0 to "自动",
     10_000 to "10 Mbps",
     20_000 to "20 Mbps",
     50_000 to "50 Mbps",
@@ -894,7 +894,7 @@ val BITRATE_OPTIONS = listOf(
 
 /** index = CompositorPref wire byte. */
 val COMPOSITOR_OPTIONS = listOf(
-    "Automatic",
+    "自动",
     "KWin (KDE Plasma)",
     "wlroots (Sway / Hyprland)",
     "Mutter (GNOME)",
@@ -910,8 +910,8 @@ fun Settings.presentPriorityWire(): Int = if (presentPriority == "smooth") 1 els
 
 /** (stored value, label) for the presenter-intent picker — the Apple client's table verbatim. */
 val PRESENT_PRIORITY_OPTIONS = listOf(
-    "latency" to "Lowest latency",
-    "smooth" to "Smoothness",
+    "latency" to "最低延迟",
+    "smooth" to "流畅",
 )
 
 /** (frames, label) for the smoothness-buffer picker; each buffered frame ≈ one refresh interval
@@ -920,25 +920,25 @@ fun smoothBufferOptions(hz: Int): List<Pair<Int, String>> {
     val periodMs = 1000.0 / maxOf(24, hz)
     fun cost(frames: Int) = "+%.0f ms".format(periodMs * frames)
     return listOf(
-        0 to "Automatic",
-        1 to "1 frame (${cost(1)})",
-        2 to "2 frames (${cost(2)})",
-        3 to "3 frames (${cost(3)})",
+        0 to "自动",
+        1 to "1 帧 (${cost(1)})",
+        2 to "2 帧 (${cost(2)})",
+        3 to "3 帧 (${cost(3)})",
     )
 }
 
 /** (stored value, label) for when the console UI takes over — the Apple client's table verbatim.
  * Only offered while [Settings.gamepadUiEnabled] is on; a TV is in console mode either way. */
 val GAMEPAD_UI_MODE_OPTIONS = listOf(
-    GAMEPAD_UI_WHEN_CONNECTED to "With a controller",
-    GAMEPAD_UI_ALWAYS to "Always",
+    GAMEPAD_UI_WHEN_CONNECTED to "连接手柄时",
+    GAMEPAD_UI_ALWAYS to "始终",
 )
 
 /** (mode, label) for the touch-input model. */
 val TOUCH_MODE_OPTIONS = listOf(
-    TouchMode.TRACKPAD to "Trackpad",
-    TouchMode.POINTER to "Direct pointer",
-    TouchMode.TOUCH to "Touch passthrough",
+    TouchMode.TRACKPAD to "触控板",
+    TouchMode.POINTER to "直接指针",
+    TouchMode.TOUCH to "触摸直通",
 )
 
 /** (mode, label) for the physical-mouse model. */
@@ -951,7 +951,7 @@ val MOUSE_MODE_OPTIONS = MouseMode.entries.map { it to it.label }
  * clients' picker shows.
  */
 val GAMEPAD_OPTIONS = listOf(
-    io.unom.punktfunk.kit.Gamepad.PREF_AUTO to "Automatic",
+    io.unom.punktfunk.kit.Gamepad.PREF_AUTO to "自动",
     io.unom.punktfunk.kit.Gamepad.PREF_XBOX360 to "Xbox 360",
     io.unom.punktfunk.kit.Gamepad.PREF_DUALSENSE to "DualSense",
     io.unom.punktfunk.kit.Gamepad.PREF_XBOXONE to "Xbox One",
@@ -961,14 +961,14 @@ val GAMEPAD_OPTIONS = listOf(
 
 /** (stored `system_buttons` value, label) — where the guide/share presses land while streaming. */
 val SYSTEM_BUTTON_OPTIONS = listOf(
-    "auto" to "Automatic",
-    "forward" to "Send to host",
-    "local" to "This device",
+    "auto" to "自动",
+    "forward" to "发送给主机",
+    "local" to "本机",
 )
 
 /** (stored `guide_gesture` value, label) — the hold-Select guide gesture. */
 val GUIDE_GESTURE_OPTIONS = listOf(
-    "auto" to "Automatic",
-    "on" to "On",
-    "off" to "Off",
+    "auto" to "自动",
+    "on" to "开",
+    "off" to "关",
 )

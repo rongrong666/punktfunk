@@ -64,6 +64,15 @@ data class KnownHost(
      * that no longer exist are dropped when the cards are rendered.
      */
     val pinnedProfileIds: List<String> = emptyList(),
+    /**
+     * The host's WireGuard server public key (base64), when this host is reached through the WG
+     * tunnel instead of a direct QUIC dial — a WG-only host exposes one public UDP port (the WG
+     * gate) and no mDNS, so [address]/[port] then name the GATE, and the connect dials the
+     * in-process relay's loopback listener instead. Empty = direct connect (every host today
+     * unless the user entered a key). This device's own WG keypair lives in app-private storage
+     * (see `NativeBridge.nativeWgClientPubkey`), not on this record.
+     */
+    val wgServerPub: String = "",
 ) {
     /**
      * Where this host's management API actually is: the port learned from its advert, else 47990.
@@ -220,6 +229,7 @@ class KnownHostStore(context: Context) {
             clipboardSync = j.optBoolean("clip", true),
             profileId = j.optString("profile", "").ifEmpty { null },
             pinnedProfileIds = stringList(j.optJSONArray("pins")),
+            wgServerPub = j.optString("wgsp", ""),
         )
     }.getOrNull()
 
@@ -304,6 +314,7 @@ class KnownHostStore(context: Context) {
             .put("clip", host.clipboardSync)
             .put("profile", host.profileId ?: "")
             .put("pins", JSONArray(host.pinnedProfileIds))
+            .put("wgsp", host.wgServerPub)
             .toString()
 
         private fun stringList(a: JSONArray?): List<String> {

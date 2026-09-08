@@ -25,24 +25,24 @@ class SessionAccessTest {
 
     @Test
     fun `preset labels derive from the mask`() {
-        assertEquals("Full control", SessionAccess.label(SessionAccess.ALL))
-        assertEquals("Controller only", SessionAccess.label(SessionAccess.GAMEPAD))
-        assertEquals("View only", SessionAccess.label(0))
+        assertEquals("完全控制", SessionAccess.label(SessionAccess.ALL))
+        assertEquals("仅控制器", SessionAccess.label(SessionAccess.GAMEPAD))
+        assertEquals("仅观看", SessionAccess.label(0))
         // Any other combination is Custom — including controller + clipboard, the design's
         // media-remote example.
         assertEquals(
-            "Custom",
+            "自定义",
             SessionAccess.label(SessionAccess.GAMEPAD or SessionAccess.CLIPBOARD),
         )
-        assertEquals("Custom", SessionAccess.label(SessionAccess.ALL and SessionAccess.LAUNCH.inv()))
+        assertEquals("自定义", SessionAccess.label(SessionAccess.ALL and SessionAccess.LAUNCH.inv()))
     }
 
     @Test
     fun `remaining label is compact and never empty`() {
-        assertEquals("1 h 58 m", SessionAccess.remainingLabel(7130))
-        assertEquals("2 h", SessionAccess.remainingLabel(7200))
-        assertEquals("12 m", SessionAccess.remainingLabel(725))
-        assertEquals("45 s", SessionAccess.remainingLabel(45))
-        assertEquals("0 s", SessionAccess.remainingLabel(0))
+        assertEquals("1 小时 58 分", SessionAccess.remainingLabel(7130))
+        assertEquals("2 小时", SessionAccess.remainingLabel(7200))
+        assertEquals("12 分钟", SessionAccess.remainingLabel(725))
+        assertEquals("45 秒", SessionAccess.remainingLabel(45))
+        assertEquals("0 秒", SessionAccess.remainingLabel(0))
     }
 }

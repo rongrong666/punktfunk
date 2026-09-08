@@ -53,38 +53,23 @@ import kotlinx.coroutines.withContext
 private const val REQUEST_ACCESS_TIMEOUT_MS = 185_000
 
 /**
- * A no-PIN "request access" connect in flight — the host being requested (drives the cancelable
- * "Waiting for approval…" dialog) and a per-attempt flag the Cancel button trips. The connect is a
- * blocking call with no abort, so Cancel returns the UI immediately and a late result checks
- * [cancelled] and tears the (possibly just-approved) session down silently rather than navigating.
- */
-private class RequestAccessState(val target: PendingTrust) {
-    val cancelled = AtomicBoolean(false)
-}
-
-/**
  * A plain dial in flight — [hostName] labels the unified [ConnectOverlay]'s "Connecting…" phase, and
  * [cancelled] lets its Cancel abort. The native connect is a blocking call with no abort, so Cancel
  * returns the UI immediately and a late-arriving handle is torn down silently rather than navigating
- * into a session the user already backed out of. Mirrors [RequestAccessState]'s late-result handling.
+ * into a session the user already backed out of.
  */
 private class ConnectAttempt(val hostName: String) {
     val cancelled = AtomicBoolean(false)
 }
 
 /**
- * The connect screen — discovery, trust and the dial itself, under either interface.
+ * The connect screen — the trust store and the dial itself.
  *
- * What is left in this file is the STATE and the engine: the mDNS browse and the permission that
- * gates it, the identity, the host and profile stores, the trust decision, the dial and its wake
- * fallback, and the `punktfunk://` router. What was drawn from that state now lives beside it —
- * `buildHomeTiles` (the console carousel's contents), `ConnectGrid` (the touch home) and
- * `ConnectPrompts` (everything modal, plus the connect takeover). They hold no state of their own,
- * which is why they could leave: each one takes what it displays and hands back what was pressed.
- *
- * The engine did NOT leave, and shouldn't until it has somewhere to live: it closes over ~20 locals
- * that a dozen callbacks read and write, and hoisting it means inventing a state holder — a second
- * refactor, and a second thing to get wrong.
+ * WireGuard is the ONLY connect path in this build: no mDNS discovery, no LAN direct dial, no
+ * WoL, no PIN ceremony. A host is added manually (address + the host's WG server public key),
+ * the first connect trusts on first use and pins the fingerprint the host presents, and every
+ * later connect is a pinned reconnect through the tunnel. `wgDialTarget` (HostConnect.kt) is
+ * the dial path; native `discovery`/`wol` entry points still exist but are never called.
  */
 @Composable
 fun ConnectScreen(
@@ -108,6 +93,8 @@ fun ConnectScreen(
     var host by remember { mutableStateOf("") }
     var hostName by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("9777") }
+    // The Add-host sheet's optional WireGuard server key — hoisted like the other sheet fields.
+    var wgPub by remember { mutableStateOf("") }
     var connecting by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     // A confirmation, as opposed to [status]'s failures — "75 Mbit/s set in “Travel”". Separate
@@ -120,89 +107,6 @@ fun ConnectScreen(
     // The host streams at exactly this mode; "Native" settings resolve from the device display.
     val (w, h, hz) = settings.effectiveMode(context)
 
-    // mDNS discovery scoped to this screen, via the native mdns-sd browse (HostDiscovery) — its
-    // onChange fires on the main thread, so it can set Compose state directly. (Emulator SLIRP drops
-    // multicast → empty; that's the network, not the API.) Raw multicast reception only needs the
-    // Wi-Fi MulticastLock (HostDiscovery holds it), NOT NEARBY_WIFI_DEVICES — that gated the old
-    // NsdManager path. We still request NEARBY_WIFI_DEVICES opportunistically (some OEMs filter
-    // multicast without it; harmless where it isn't), but never block discovery on the grant — a
-    // denial used to leave discovery dead forever.
-    val discovery = remember { HostDiscovery(context) }
-    var discovered by remember { mutableStateOf<List<DiscoveredHost>>(emptyList()) }
-    // Android 17 Local Network Protection: with targetSdk 37, EVERYTHING this screen does — the mDNS
-    // browse, the QUIC dial (UDP 9777), Wake-on-LAN, the library fetch — is blocked until the user
-    // grants ACCESS_LOCAL_NETWORK (a runtime permission in the NEARBY_DEVICES group). Blocked UDP
-    // fails with EPERM, which quinn experiences as a silent handshake timeout — so without this gate
-    // a denial looks exactly like a dead host. Unlike NEARBY_WIFI_DEVICES below, this one is
-    // load-bearing: request it on entry, and surface a denial as an actionable dialog/banner (with a
-    // system-settings deep link) instead of dead-ending on timeouts.
-    var lnpGranted by remember { mutableStateOf(hasLocalNetworkPermission(context)) }
-    var lnpPrompt by remember { mutableStateOf(false) }
-    val localNetLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        lnpGranted = granted
-        if (granted) {
-            lnpPrompt = false
-            // The browse started while blocked (its sockets failed or received nothing) — restart it
-            // now that the grant makes them work.
-            discovery.restart()
-        } else {
-            lnpPrompt = true // rationale + "Open settings" (a permanently-denied request returns instantly)
-        }
-    }
-    val nearbyLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { _ -> /* best-effort hint; discovery runs regardless of the result */ }
-    LaunchedEffect(Unit) {
-        if (!lnpGranted) {
-            localNetLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNearbyPermission(context)) {
-            // The old opportunistic multicast hedge (some OEMs filter multicast without it). On API
-            // 37+ it shares the NEARBY_DEVICES group with ACCESS_LOCAL_NETWORK, so once that is
-            // granted this auto-grants without a second prompt.
-            nearbyLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
-        }
-    }
-    // Re-check on resume: our dialog deep-links to system settings, and granting there doesn't kill
-    // or otherwise notify the app — this observer is what turns the grant into a live discovery.
-    DisposableEffect(Unit) {
-        val lifecycle = (context as? LifecycleOwner)?.lifecycle
-        // Whether we've actually been away. ON_RESUME also fires on first entry, right after the
-        // effect below starts the browse — restarting it there would be pure churn.
-        var wasPaused = false
-        val obs = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> wasPaused = true
-                Lifecycle.Event.ON_RESUME -> {
-                    if (!lnpGranted && hasLocalNetworkPermission(context)) {
-                        lnpGranted = true
-                        lnpPrompt = false
-                        discovery.restart()
-                    } else if (wasPaused) {
-                        // Coming back from the background: the browse may have been sitting idle
-                        // (or had its multicast socket torn out from under it) while we were away,
-                        // and its own re-query interval has kept doubling. Re-arm and ask again,
-                        // so returning to the screen is enough — no app restart.
-                        discovery.restart()
-                    }
-                    wasPaused = false
-                }
-                else -> {}
-            }
-        }
-        lifecycle?.addObserver(obs)
-        onDispose { lifecycle?.removeObserver(obs) }
-    }
-    DisposableEffect(Unit) {
-        discovery.onChange = { discovered = it }
-        discovery.start()
-        onDispose {
-            discovery.onChange = null
-            discovery.stop()
-        }
-    }
-
     val identityStore = remember { IdentityStore(context) }
     val knownHostStore = remember { KnownHostStore(context) }
     var savedHosts by remember { mutableStateOf(knownHostStore.all()) }
@@ -211,91 +115,19 @@ fun ConnectScreen(
     // render the pinned cards. Re-read on entry, since Settings may have changed it in between.
     val profileStore = remember { ProfileStore(context) }
     var profiles by remember { mutableStateOf(profileStore.all()) }
-    // Wakes a sleeping saved host and waits for it to reappear on mDNS before dialing (its overlay
-    // rides over both the touch and console home). Fire-and-forget WoL isn't enough — a cold boot can
-    // take a minute-plus to advertise again.
-    val waker = remember { WakeController(scope) }
-    // Learn wake MAC(s) from live adverts for hosts we've saved (parity with the desktop clients),
-    // so we can Wake-on-LAN them once they sleep. Runs only when the discovered set changes; the
-    // prefs write is guarded (no-op when unchanged), and we refresh the saved list only if a MAC
-    // was actually newly learned.
-    LaunchedEffect(discovered) {
-        val learned = withContext(Dispatchers.IO) {
-            var any = false
-            discovered.forEach { dh ->
-                if (dh.mac.isNotEmpty() &&
-                    knownHostStore.get(dh.host, dh.port)?.let { it.mac != dh.mac } == true
-                ) {
-                    knownHostStore.learnMac(dh.host, dh.port, dh.mac)
-                    any = true
-                }
-                // Same for the OS-identity chain, so the card's icon survives the host sleeping.
-                if (dh.os.isNotEmpty() &&
-                    knownHostStore.get(dh.host, dh.port)?.let { it.os != dh.os } == true
-                ) {
-                    knownHostStore.learnOs(dh.host, dh.port, dh.os)
-                    any = true
-                }
-                // And the mgmt port, so a host that moved off 47990 keeps its library once this
-                // device can no longer see the advert (VPN, routed subnet, multicast-dead Wi-Fi).
-                val mgmt = dh.mgmtPort
-                if (mgmt != null &&
-                    knownHostStore.get(dh.host, dh.port)?.let { it.mgmtPort != mgmt } == true
-                ) {
-                    knownHostStore.learnMgmtPort(dh.host, dh.port, mgmt)
-                    any = true
-                }
-            }
-            any
-        }
-        if (learned) savedHosts = knownHostStore.all()
-    }
-    // Saved hosts proven reachable by a QUIC probe this cycle, keyed "address:port" — the
-    // routed-network (Tailscale/VPN) counterpart to mDNS presence, since such hosts never
-    // advertise. OR'd into `isOnline` below so their pips light up. Probe only saved hosts NOT
-    // already seen on mDNS, off the main thread, every ~12 s; gated on LNP (blocked UDP would
-    // just time out). `rememberUpdatedState` keeps the 1 Hz mDNS updates from restarting the loop.
-    var reachable by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val discoveredNow by rememberUpdatedState(discovered)
-    LaunchedEffect(savedHosts, lnpGranted) {
-        if (!lnpGranted) {
-            reachable = emptySet()
-            return@LaunchedEffect
-        }
-        while (true) {
-            val targets = savedHosts.filter { kh -> discoveredNow.none { kh.matches(it) } }
-            reachable = withContext(Dispatchers.IO) {
-                targets
-                    .filter { NativeBridge.nativeProbe(it.address, it.port, 3_000) }
-                    .map { "${it.address}:${it.port}" }
-                    .toSet()
-            }
-            delay(12_000)
-        }
-    }
     // Mint-once on genuine first run; an Unrecoverable store (decrypt failure) surfaces here and
     // refuses to connect — never silently shadow-minting a new identity (which would force re-pair).
     var identity by remember { mutableStateOf<ClientIdentity?>(null) }
     LaunchedEffect(Unit) {
         runCatching { withContext(Dispatchers.IO) { obtainIdentity(identityStore) } }
             .onSuccess { identity = it }
-            .onFailure { status = "Identity unavailable: ${it.message} — re-pair may be required" }
+            .onFailure { status = "身份不可用：${it.message}——可能需要重新配对" }
     }
-    // A trust decision awaiting the user (first-connect TOFU / fp changed / PIN pairing / the
-    // request-access-or-PIN choice).
-    var pendingTrust by remember { mutableStateOf<PendingTrust?>(null) }
-    // A no-PIN "request access" connect in flight (the cancelable "Waiting for approval…" dialog).
-    var awaiting by remember { mutableStateOf<RequestAccessState?>(null) }
-    // A saved host being edited (name / address / port / MAC).
+    // A saved host being edited (name / address / port / WG server key).
     var editTarget by remember { mutableStateOf<KnownHost?>(null) }
 
-    // Discovered hosts not already saved — a saved host (paired or TOFU) belongs in "Saved hosts",
-    // not also in "Discovered", so we hide the overlap (matched by fingerprint when both carry it, so
-    // it survives a DHCP address change; else by address:port). Mirrors the Apple client.
-    val discoveredUnsaved = discovered.filter { dh -> savedHosts.none { it.matches(dh) } }
-
-    // Issue the native connect (shared by the normal connect and the request-access path). A plain
-    // desktop connect (no library launch) — the library launcher calls [connectToHost] with an id.
+    // Issue the native connect. A plain desktop connect (no library launch) — the library launcher
+    // calls [connectToHost] with an id.
     suspend fun connectNative(
         id: ClientIdentity,
         targetHost: String,
@@ -304,9 +136,11 @@ fun ConnectScreen(
         timeoutMs: Int,
         profile: StreamProfile?,
         launch: String?,
+        // WG key override for the trust-detour legs (see connectToHost); null = the record's.
+        wgServerPub: String? = null,
     ): Long = connectToHost(
         context, settings.effectiveFor(profile), id, targetHost, targetPort, pinHex,
-        launch = launch, timeoutMs = timeoutMs,
+        launch = launch, timeoutMs = timeoutMs, wgServerPub = wgServerPub,
     )
 
     // What the stream screen is handed: the settings this connect actually used, plus the HOST's
@@ -333,9 +167,7 @@ fun ConnectScreen(
 
     // The actual dial (identity already ready). On a TOFU connect (pinHex null), pin the fingerprint
     // the host presented (as an unpaired known host) so the next connect goes straight through and it
-    // appears in the saved-hosts list. [onFailure], when set, takes over a failed dial (the wake-wait
-    // fallback) instead of the error status line — discovery is already restarted when it runs, so
-    // the wait can observe the host reappear.
+    // appears in the saved-hosts list.
     fun doConnectDirect(
         targetHost: String,
         targetPort: Int,
@@ -343,10 +175,11 @@ fun ConnectScreen(
         pinHex: String?,
         profile: StreamProfile?,
         launch: String? = null,
-        onFailure: (() -> Unit)? = null,
+        // First connect of a just-added host: no record exists to look the key up in yet.
+        wgServerPub: String? = null,
     ) {
         val id = identity ?: run {
-            status = "Identity not ready yet — try again in a moment"
+            status = "身份尚未就绪——请稍候再试"
             return
         }
         val thisAttempt = ConnectAttempt(name)
@@ -354,12 +187,14 @@ fun ConnectScreen(
         connecting = true
         status = null
         notice = null
-        discovery.stop() // free the Wi-Fi radio before the stream session
         scope.launch {
             val handle =
-                connectNative(id, targetHost, targetPort, pinHex ?: "", CONNECT_TIMEOUT_MS, profile, launch)
-            // Cancelled mid-dial: the UI's already been returned (and discovery restarted) by
-            // cancelConnect — drop the just-opened session silently rather than navigating into it.
+                connectNative(
+                    id, targetHost, targetPort, pinHex ?: "", CONNECT_TIMEOUT_MS, profile, launch,
+                    wgServerPub = wgServerPub,
+                )
+            // Cancelled mid-dial: the UI's already been returned by cancelConnect — drop the
+            // just-opened session silently rather than navigating into it.
             if (thisAttempt.cancelled.get()) {
                 if (handle != 0L) withContext(Dispatchers.IO) { NativeBridge.nativeClose(handle) }
                 return@launch
@@ -372,45 +207,36 @@ fun ConnectScreen(
                     val fp = NativeBridge.nativeHostFingerprint(handle)
                     if (fp.isNotEmpty()) {
                         record = knownHostStore.trust(targetHost, targetPort, name, fp, paired = false)
+                        // The WG key the sheet collected lands on the record now — the next
+                        // reconnect finds it by lookup. Never written as empty.
+                        if (!wgServerPub.isNullOrEmpty() && record.wgServerPub != wgServerPub) {
+                            record = record.copy(wgServerPub = wgServerPub)
+                            knownHostStore.save(record)
+                        }
+                        savedHosts = knownHostStore.all()
                     }
                 }
                 onConnected(session(handle, record, profile))
             } else {
-                discovery.start()
-                val token = NativeBridge.nativeTakeLastError()
-                val unreachable = token == "timeout" || token == "io" || token.isEmpty()
-                if (onFailure != null && unreachable) {
-                    // Unreachable — hand off to the wake-and-wait flow — clearing `attempt` above
-                    // and setting `waker.waking` here land in one recompose, so the overlay slides
-                    // Connecting → Waking without a blank frame.
-                    onFailure()
-                } else {
-                    // A typed host rejection (busy / versions differ / pairing required) means the
-                    // host is awake — waking it would be nonsense; show the stated reason instead.
-                    status = ConnectErrors.connectMessage(token, requestAccess = false)
-                }
+                status = ConnectErrors.connectMessage(
+                    NativeBridge.nativeTakeLastError(),
+                    requestAccess = false,
+                )
             }
         }
     }
 
     // Cancel a plain dial in flight (the overlay's "Connecting…" phase, B / Cancel). The native
     // connect can't be aborted, so flag this attempt (a late handle is closed silently in
-    // doConnectDirect) and return the UI now, resuming the discovery we paused for the dial.
+    // doConnectDirect) and return the UI now.
     fun cancelConnect() {
         attempt?.cancelled?.set(true)
         attempt = null
         connecting = false
-        discovery.start()
     }
 
-    // Wake-aware connect. If auto-wake is on (Settings.autoWakeEnabled) and the target is a saved
-    // host with a learned MAC that ISN'T currently advertising, fire a wake packet and DIAL
-    // IMMEDIATELY — mDNS absence does NOT mean unreachable (a host reached over a routed network —
-    // Tailscale/VPN/another subnet — is mDNS-blind forever, and gating the dial on presence bricked
-    // exactly those reconnects). A genuinely-asleep box is already booting while the dial times out;
-    // only a FAILED dial falls into the wake-and-WAIT-for-mDNS flow (WakeController's "Waking…"
-    // overlay), which redials once the host reappears. Otherwise (auto-wake off, no MAC, or already
-    // seen live) dial straight through.
+    // The dial, resolving the profile layer for it. (WoL went away with the LAN features: a magic
+    // packet only works on a local network, and WireGuard is the only connect path now.)
     fun doConnect(
         targetHost: String,
         targetPort: Int,
@@ -418,119 +244,25 @@ fun ConnectScreen(
         pinHex: String?,
         oneOffProfile: String?,
         launch: String? = null,
+        wgServerPub: String? = null,
     ) {
         if (identity == null) {
-            status = "Identity not ready yet — try again in a moment"
+            status = "身份尚未就绪——请稍候再试"
             return
         }
         val kh = knownHostStore.get(targetHost, targetPort)
-        // Latched here, not per dial attempt: a wake-and-redial must stream with the same profile
-        // the user asked for, and the "applies from the next session" footers stay truthful.
+        // Latched here, not per dial attempt: the "applies from the next session" footers stay
+        // truthful.
         val profile = profileStore.resolveFor(kh, oneOffProfile)
-        val macs = kh?.mac ?: emptyList()
-        // "Up" = a live advert that is THIS host — matched by fingerprint first (so it survives a DHCP
-        // address change on a cold boot), else by address:port. Returns the CURRENT advert so we can
-        // dial its live address rather than the stale saved one.
-        fun liveAdvert(): DiscoveredHost? =
-            if (kh != null) discovered.firstOrNull { kh.matches(it) }
-            else discovered.firstOrNull { it.host == targetHost && it.port == targetPort }
-        if (settings.autoWakeEnabled && macs.isNotEmpty() && liveAdvert() == null) {
-            // Fire-and-forget first packet (harmless if it's awake), then dial-first.
-            scope.launch(Dispatchers.IO) { NativeBridge.nativeWakeOnLan(macs.joinToString(","), targetHost) }
-            doConnectDirect(targetHost, targetPort, name, pinHex, profile, launch, onFailure = {
-                waker.start(
-                    hostName = name,
-                    connectsAfter = true,
-                    macs = macs,
-                    lastIp = targetHost,
-                    isOnline = { liveAdvert() != null },
-                    onOnline = {
-                        val live = liveAdvert()
-                        // Woke back on a new address? Re-key the saved record so it (and future
-                        // connects) point at the live one, then dial there (no fallback on this
-                        // redial — a second failure surfaces as the plain error).
-                        if (live != null && kh != null && (live.host != kh.address || live.port != kh.port)) {
-                            knownHostStore.save(kh.copy(address = live.host, port = live.port))
-                            savedHosts = knownHostStore.all()
-                        }
-                        doConnectDirect(
-                            live?.host ?: targetHost, live?.port ?: targetPort, name, pinHex,
-                            profile, launch,
-                        )
-                    },
-                )
-            })
-        } else {
-            doConnectDirect(targetHost, targetPort, name, pinHex, profile, launch)
-        }
+        doConnectDirect(targetHost, targetPort, name, pinHex, profile, launch, wgServerPub)
     }
 
-    // The no-PIN "request access" path (delegated approval): open a normal identified connect that
-    // the host PARKS until the operator clicks Approve in its console/web UI, showing a cancelable
-    // "Waiting for approval…" dialog meanwhile. The SAME connection is admitted on approval (no
-    // reconnect), so on success we record the host as PAIRED — the operator's approval IS the pairing.
-    // The connect can't be aborted, so Cancel returns the UI immediately and a late result is torn
-    // down silently via the per-attempt flag (mirrors the Linux client's request-access flow).
-    fun requestAccess(target: PendingTrust) {
-        val id = identity
-        if (id == null) {
-            status = "Identity not ready yet — try again in a moment"
-            return
-        }
-        val req = RequestAccessState(target)
-        awaiting = req
-        connecting = true
-        status = null
-        discovery.stop() // free the Wi-Fi radio before the (parked) stream session
-        scope.launch {
-            // Pin the advertised fingerprint for a discovered host (defence against an impostor while
-            // we wait); a manually-typed host has none, so trust-on-first-use.
-            val pinHex = target.advertisedFp ?: ""
-            // A host being trusted for the first time can't have a binding yet, so this is always
-            // the plain defaults — a profile only ever enters via a later, deliberate choice.
-            val handle = connectNative(
-                id, target.host, target.port, pinHex, REQUEST_ACCESS_TIMEOUT_MS,
-                profile = null, launch = target.launch,
-            )
-            // Cancelled while we were parked: tear the (possibly just-approved) session down and
-            // don't touch UI a fresh action may now own.
-            if (req.cancelled.get()) {
-                if (handle != 0L) withContext(Dispatchers.IO) { NativeBridge.nativeClose(handle) }
-                return@launch
-            }
-            awaiting = null
-            connecting = false
-            if (handle != 0L) {
-                // Approved — save the host as PAIRED, pinning the fingerprint it presented, so
-                // future connects are silent (exactly like after a PIN ceremony).
-                val fp = NativeBridge.nativeHostFingerprint(handle)
-                var record = knownHostStore.get(target.host, target.port)
-                if (fp.isNotEmpty()) {
-                    record = knownHostStore.trust(target.host, target.port, target.name, fp, paired = true)
-                    savedHosts = knownHostStore.all()
-                }
-                onConnected(session(handle, record, profile = null))
-            } else {
-                // Cause-specific: an operator denial, an approval timeout, and a request that
-                // never reached the host are different problems with different fixes.
-                status = ConnectErrors.connectMessage(
-                    NativeBridge.nativeTakeLastError(),
-                    requestAccess = true,
-                )
-                discovery.start()
-            }
-        }
-    }
-
-    // Decide pinned-reconnect vs fp-changed vs TOFU vs pairing before connecting. Trust state is
-    // keyed by address:port, so a discovered and a manually-typed connection to the same host share
-    // one record. Trust-on-first-use is permitted ONLY when the host advertised pair=optional; a
-    // pair=required host, or a manual/unknown-policy host, must pair — either by no-PIN request
-    // access (approve in the console) or by the SPAKE2 PIN ceremony.
+    // Decide the dial: a saved WG host reconnects with its pinned fingerprint (or TOFUs again when
+    // it never pinned); a freshly-added one TOFUs with the sheet's server key. WireGuard is the
+    // only path, so anything without a WG server key is refused with a pointer at the fix.
     fun connect(
         targetHost: String,
         targetPort: Int,
-        dh: DiscoveredHost? = null,
         manualName: String? = null,
         // A one-off "Connect with ▸" pick. `null` = follow the host's binding (a plain tap);
         // `""` = force the global defaults, which is a real choice on a bound host and must
@@ -538,70 +270,29 @@ fun ConnectScreen(
         oneOffProfile: String? = null,
         // A library id the host should boot straight into (`launch=` on a link).
         launch: String? = null,
+        // The Add-host sheet's WireGuard server key — the first connect dials before any record
+        // exists to look it up in.
+        manualWgPub: String = "",
     ) {
-        // Every dial/pair path funnels through here — with local network access denied the connect
-        // can only EPERM its way to a 10 s timeout, so ask instead of pretending to try.
-        if (!lnpGranted) {
-            lnpPrompt = true
-            return
-        }
         val known = knownHostStore.get(targetHost, targetPort)
-        val adv = dh?.fingerprint?.lowercase()
-        // Label precedence: a saved host keeps its (possibly user-renamed) name; else the discovered
-        // mDNS name; else the name typed in the Add-host sheet; else the bare address.
-        val name = known?.name ?: dh?.name ?: manualName?.trim()?.takeIf { it.isNotEmpty() } ?: targetHost
-        when {
-            // Known host whose advertised fp still matches the pin → silent pinned reconnect.
-            known != null && (adv == null || adv == known.fpHex) ->
-                doConnect(targetHost, targetPort, known.name, known.fpHex, oneOffProfile, launch)
-            // Known host whose fp changed → force re-pairing (no silent re-trust shortcut).
-            known != null -> pendingTrust = PendingTrust(
-                targetHost, targetPort, known.name, adv, PendingTrust.Kind.FP_CHANGED,
-                oneOffProfile, launch,
-            )
-            // Host explicitly advertised pair=optional → trust-on-first-use is permitted (offer it,
-            // clearly labeled, alongside PIN pairing). Smart-cast: this branch ⇒ dh != null.
-            dh?.pairingRequired == false -> pendingTrust = PendingTrust(
-                targetHost, targetPort, name, dh.fingerprint, PendingTrust.Kind.TRUST_NEW,
-                oneOffProfile, launch,
-            )
-            // pair=required, or a manual/unknown-policy host → offer the two ways in: a no-PIN
-            // "request access" (approve in the console) or the SPAKE2 PIN ceremony.
-            else -> pendingTrust = PendingTrust(
-                targetHost, targetPort, name, adv, PendingTrust.Kind.REQUEST_ACCESS,
-                oneOffProfile, launch,
-            )
-        }
-    }
-
-    // A speed test in flight: which host+profile it is measuring, and how far it has got. The
-    // measurement is over a real connect, so it takes the same `connecting` gate every dial does.
-    var speedTest by remember { mutableStateOf<HostCardEntry?>(null) }
-    var speedTestPhase by remember { mutableStateOf<SpeedTestPhase>(SpeedTestPhase.Connecting) }
-
-    fun startSpeedTest(entry: HostCardEntry) {
-        val id = identity ?: run {
-            status = "Identity not ready yet — try again in a moment"
+        // A saved host keeps its (possibly user-renamed) name; else the sheet's name; else the
+        // bare address.
+        val name = known?.name ?: manualName?.trim()?.takeIf { it.isNotEmpty() } ?: targetHost
+        val wgPub = known?.wgServerPub?.takeIf { it.isNotEmpty() } ?: manualWgPub.trim()
+        if (wgPub.isEmpty()) {
+            status = "该主机缺少 WireGuard 服务器公钥——请删除后重新添加（公钥必填）。"
             return
         }
-        // The magic packet isn't the only thing LNP blocks: without the grant this would EPERM its
-        // way to a timeout and report a dead link on a perfectly good one.
-        if (!lnpGranted) {
-            lnpPrompt = true
-            return
-        }
-        speedTest = entry
-        speedTestPhase = SpeedTestPhase.Connecting
-        notice = null
-        connecting = true
-        discovery.stop() // a browse running through the burst would measure itself
-        scope.launch {
-            runSpeedTest(context, id, entry.host.address, entry.host.port, entry.host.fpHex) { p ->
-                // A dismissed dialog abandons the run; don't drag it back onto the screen.
-                if (speedTest != null) speedTestPhase = p
-            }
-            connecting = false
-            discovery.start()
+        if (known != null) {
+            // Pinned reconnect once TOFU has landed; empty fp = saved before connecting.
+            doConnect(
+                targetHost, targetPort, known.name, known.fpHex.ifEmpty { null },
+                oneOffProfile, launch,
+            )
+        } else {
+            // First connect: TOFU — the tunnel authenticates both ends, and the host's TLS
+            // fingerprint is pinned from the session it presents (doConnectDirect saves it).
+            doConnect(targetHost, targetPort, name, null, oneOffProfile, launch, wgPub)
         }
     }
 
@@ -655,7 +346,7 @@ fun ConnectScreen(
         if (link.route != LinkRoute.CONNECT) {
             // `wake` and `browse` are reserved in the grammar and parse today; a front-end that
             // hasn't implemented them refuses with a notice rather than silently connecting.
-            status = "Punktfunk on Android can't do “${link.route.word}” links yet."
+            status = "安卓版云环云电脑暂不支持“${link.route.word}”链接。"
             return@LaunchedEffect
         }
         // A profile reference that can't be honoured refuses: a "Work" shortcut streaming with the
@@ -665,9 +356,9 @@ fun ConnectScreen(
             val (_, resolution) = profileStore.resolve(profileRef)
             if (resolution != ProfileResolution.FOUND) {
                 status = if (resolution == ProfileResolution.AMBIGUOUS) {
-                    "More than one profile is called “$profileRef” — rename one and try again."
+                    "名为“$profileRef”的配置方案不止一个——请重命名其中之一后重试。"
                 } else {
-                    "That link asks for a profile called “$profileRef”, which isn't on this device."
+                    "该链接要求名为“$profileRef”的配置方案，本机上不存在。"
                 }
                 return@LaunchedEffect
             }
@@ -678,66 +369,32 @@ fun ConnectScreen(
                 // A pin that contradicts the stored one is the link being stale or lying. Hard
                 // refusal: this is the one case where doing what the card does would be wrong.
                 if (link.pinConflict(resolved.host)) {
-                    status = "That link's fingerprint doesn't match the one pinned for " +
-                        "${resolved.host.name} — it's out of date, or it isn't that host."
+                    status = "该链接的指纹与为" +
+                        "${resolved.host.name}保存的指纹不一致——链接已过期，或指向的不是该主机。"
                     return@LaunchedEffect
                 }
-                if (resolved.host.fpHex.isEmpty()) {
-                    // Saved but never pinned (nothing writes such a record today, but the rule is
-                    // absolute): a link may not establish trust, so this is a confirmation.
-                    pendingTrust = PendingTrust(
-                        resolved.host.address, resolved.host.port, resolved.host.name,
-                        link.fp, PendingTrust.Kind.REQUEST_ACCESS, profileRef, link.launch,
-                    )
-                    return@LaunchedEffect
-                }
+                // Saved but never pinned (a WG record added by address): the tunnel authenticates,
+                // and the connect TOFU-pins what the host presents — exactly what tapping its
+                // card does.
                 connect(
                     resolved.host.address, resolved.host.port,
                     oneOffProfile = profileRef, launch = link.launch,
                 )
             }
-            // Unknown, or known only by address: the confirmation sheet, from which the normal
-            // pairing flow proceeds under the user's eyes. Never a silent trust.
-            is HostResolution.Unknown -> pendingTrust = PendingTrust(
-                resolved.address,
-                resolved.port,
-                link.name ?: resolved.address,
-                resolved.fp,
-                PendingTrust.Kind.REQUEST_ACCESS,
-                profileRef,
-                link.launch,
-            )
+            // Unknown: a link may not establish trust, and there is no pairing flow left —
+            // the host must be added by hand (its WG server key is required).
+            is HostResolution.Unknown ->
+                status = "该链接指向的主机本机不认识——WireGuard 为唯一连接方式，" +
+                    "请先在“添加主机”中手动添加（需要服务器公钥）。"
             HostResolution.Ambiguous ->
-                status = "More than one saved host is called “${link.hostRef}” — " +
-                    "rename one, or use its address."
+                status = "名为“${link.hostRef}”的已保存主机不止一台——" +
+                    "请重命名其一，或改用地址。"
             HostResolution.Unresolvable ->
-                status = "That link points at a host this device doesn't know."
+                status = "该链接指向的主机本机不认识。"
         }
     }
 
     var showManualSheet by remember { mutableStateOf(false) }
-
-    // Wake a saved host on demand — the touch card's Wake item and the console options dialog run
-    // the same action. Through the WakeController, so it shows the "Waking…" overlay and waits for
-    // the host to come back rather than firing one silent packet at it.
-    fun wakeHost(kh: KnownHost) {
-        // The magic packet is UDP broadcast — LNP-blocked like everything else.
-        if (!lnpGranted) {
-            lnpPrompt = true
-            return
-        }
-        waker.start(
-            hostName = kh.name,
-            connectsAfter = false,
-            macs = kh.mac,
-            lastIp = kh.address,
-            // "Back up" is mDNS presence ONLY — narrower than the [isOnline] that decides whether to
-            // OFFER Wake, which also counts a QUIC probe answer. Matched through `matches`, so a
-            // cold boot onto a new DHCP address still ends the wait.
-            isOnline = { discovered.any { kh.matches(it) } },
-            onOnline = {},
-        )
-    }
 
     fun forgetHost(kh: KnownHost) {
         knownHostStore.remove(kh)
@@ -751,27 +408,18 @@ fun ConnectScreen(
 
     ConnectGrid(
         savedHosts = savedHosts,
-        discovered = discovered,
-        discoveredUnsaved = discoveredUnsaved,
-        reachable = reachable,
         profiles = profiles,
         pinsFor = profileStore::pinsFor,
         connecting = connecting,
         notice = notice,
         status = status,
-        lnpGranted = lnpGranted,
-        onAskLocalNetwork = { lnpPrompt = true },
         onConnect = { kh, oneOff -> connect(kh.address, kh.port, oneOffProfile = oneOff) },
-        onConnectDiscovered = { dh -> connect(dh.host, dh.port, dh) },
         onForget = { kh -> forgetHost(kh) },
         onEdit = { kh -> editTarget = kh },
-        onWake = { kh -> wakeHost(kh) },
-        onSpeedTest = { kh -> startSpeedTest(HostCardEntry(kh, null)) },
         onCopyLink = { kh, pin -> copyLink(kh, pin) },
         onTogglePin = { kh, p -> togglePin(kh, p) },
         libraryEnabled = settings.libraryEnabled,
         onBrowseLibrary = { kh, pin -> onOpenLibrary(kh, pin?.id) },
-        onRescan = { discovery.restart() },
         onAddHost = { showManualSheet = true },
     )
 
@@ -787,88 +435,26 @@ fun ConnectScreen(
             onHostChange = { host = it },
             port = port,
             onPortChange = { port = it },
+            wgPub = wgPub,
+            onWgPubChange = { wgPub = it },
             connecting = connecting,
             modeLabel = "$w×$h@$hz",
             onDismiss = { showManualSheet = false },
-            onConnect = { h2, p, n -> connect(h2, p, manualName = n) },
+            onConnect = { h2, p, n, w -> connect(h2, p, manualName = n, manualWgPub = w) },
         )
     }
 
-    // Which layer a measurement would land in. Resolved here, not in the prompt: it is a question
-    // for the profile store, and the Apply button and the caption above it must agree on the answer.
-    val speedTestTarget = speedTest?.let { SpeedTestTarget.resolve(it.host, it.pin?.id, profileStore) }
-    // Prefill a not-yet-learned MAC from the host's live advert, mirroring Apple's
-    // `discovery.hosts.first { host.matches($0) }?.macAddresses`.
-    val editSuggestedMacs =
-        editTarget?.let { kh -> discovered.firstOrNull { kh.matches(it) }?.mac } ?: emptyList()
-
-    // Everything that floats above whichever home was drawn, in one place and in one order — see
-    // ConnectPrompts.kt. It decides nothing: each action below lands right back in the engine above.
+    // Everything that floats above the home, in one place and in one order — see ConnectPrompts.kt.
     ConnectPrompts(
-        identity = identity,
-        profiles = profiles,
-        isOnline = { it.isOnline(discovered, reachable) },
-        pendingTrust = pendingTrust,
-        onPendingTrustChange = { pendingTrust = it },
-        onTrustNew = { pt ->
-            pendingTrust = null
-            doConnect(pt.host, pt.port, pt.name, null, pt.profile, pt.launch)
-        },
-        onPaired = { pt, fp ->
-            knownHostStore.trust(pt.host, pt.port, pt.name, fp, paired = true)
-            savedHosts = knownHostStore.all()
-            pendingTrust = null
-            doConnect(pt.host, pt.port, pt.name, fp, pt.profile, pt.launch)
-        },
-        onRequestAccess = { pt -> pendingTrust = null; requestAccess(pt) },
-        awaitingHostName = awaiting?.target?.name,
-        onCancelApproval = {
-            awaiting?.cancelled?.set(true)
-            awaiting = null
-            connecting = false
-            discovery.start() // the request may still be pending on the host; keep scanning
-        },
-        speedTest = speedTest,
-        speedTestTarget = speedTestTarget,
-        speedTestPhase = speedTestPhase,
-        onApplySpeedTest = { toProfile ->
-            val done = speedTestPhase as? SpeedTestPhase.Done
-            if (done != null && speedTestTarget != null) {
-                val where = applySpeedTestResult(
-                    done.recommendedKbps, speedTestTarget, toProfile, profileStore, settings,
-                    onSettingsChange,
-                )
-                profiles = profileStore.all()
-                notice = "%.0f Mbit/s set in %s".format(done.recommendedMbps, where)
-            }
-            speedTest = null
-        },
-        onDismissSpeedTest = { speedTest = null },
         editTarget = editTarget,
-        editSuggestedMacs = editSuggestedMacs,
+        profiles = profiles,
         onSaveHost = { updated ->
             knownHostStore.save(updated)
             savedHosts = knownHostStore.all()
             editTarget = null
         },
         onDismissEdit = { editTarget = null },
-        lnpPrompt = lnpPrompt,
-        onAllowLocalNetwork = {
-            lnpPrompt = false
-            localNetLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        },
-        onOpenSystemSettings = {
-            lnpPrompt = false
-            context.startActivity(
-                Intent(
-                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", context.packageName, null),
-                ),
-            )
-        },
-        onDismissLnpPrompt = { lnpPrompt = false },
         connectingHostName = attempt?.hostName,
-        waker = waker,
         onCancelConnect = { cancelConnect() },
     )
 }
@@ -883,31 +469,9 @@ internal data class HostCardEntry(val host: KnownHost, val pin: StreamProfile?) 
 }
 
 /**
- * Whether NEARBY_WIFI_DEVICES is held (API 33+; not applicable below). We request it opportunistically
- * as a multicast-reception hedge on OEMs that filter multicast without it, but discovery (raw mDNS via
- * the native core + MulticastLock) does not depend on it.
- */
-internal fun hasNearbyPermission(context: Context): Boolean =
-    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) ==
-        PackageManager.PERMISSION_GRANTED
-
-/**
- * Whether ACCESS_LOCAL_NETWORK is held (API 37+; below, the permission doesn't exist and local
- * network access is implicit). Android 17's Local Network Protection blocks ALL local-network
- * traffic for apps targeting SDK 37 without this runtime grant: UDP sends fail with EPERM, so the
- * QUIC dial surfaces as a silent handshake timeout and the mDNS browse receives nothing. Unlike
- * [hasNearbyPermission] this is load-bearing — nothing on the connect screen works without it.
- */
-internal fun hasLocalNetworkPermission(context: Context): Boolean =
-    Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) ==
-        PackageManager.PERMISSION_GRANTED
-
-/**
  * True when a saved host and a discovered advert are the same machine — matched by certificate
- * fingerprint when both carry it (so it survives a DHCP address change), else by address:port.
- * Mirrors the Apple client's `StoredHost.matches`; de-dupes "Discovered" against "Saved hosts".
+ * fingerprint when both carry it, else by address:port. (The console shell still consumes
+ * adverts; the touch UI no longer browses mDNS.)
  */
 internal fun KnownHost.matches(dh: DiscoveredHost): Boolean {
     val advFp = dh.fingerprint?.lowercase()
@@ -915,13 +479,3 @@ internal fun KnownHost.matches(dh: DiscoveredHost): Boolean {
     return address == dh.host && port == dh.port
 }
 
-/**
- * True when a saved host is reachable RIGHT NOW: advertising on mDNS OR answering the QUIC probe
- * (a host reached over a routed network — Tailscale/VPN — never advertises but is reachable). The
- * display-side companion to dial-first: presence no longer means "on this LAN".
- *
- * `internal`, not private: the touch grid draws the same pip in its own file now, and the console's
- * tile builder is handed this as a lambda so it never has to know what "reachable" is made of.
- */
-internal fun KnownHost.isOnline(discovered: List<DiscoveredHost>, reachable: Set<String>): Boolean =
-    discovered.any { matches(it) } || reachable.contains("$address:$port")

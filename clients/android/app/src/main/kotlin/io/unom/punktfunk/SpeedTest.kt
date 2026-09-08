@@ -110,7 +110,7 @@ suspend fun runSpeedTest(
     try {
         onPhase(SpeedTestPhase.Measuring)
         if (!NativeBridge.nativeSpeedTest(handle, TARGET_KBPS, BURST_MS)) {
-            onPhase(SpeedTestPhase.Failed("The host wouldn't start a measurement."))
+            onPhase(SpeedTestPhase.Failed("主机拒绝启动测速。"))
             return
         }
         var waited = 0
@@ -119,7 +119,7 @@ suspend fun runSpeedTest(
             waited += POLL_INTERVAL_MS
             val r = NativeBridge.nativeProbeResult(handle)
             if (r == null || r.size < 3) {
-                onPhase(SpeedTestPhase.Failed("The session ended before the measurement finished."))
+                onPhase(SpeedTestPhase.Failed("测速完成前会话已结束。"))
                 return
             }
             if (r[0] == 0.0) continue
@@ -139,7 +139,7 @@ suspend fun runSpeedTest(
             )
             return
         }
-        onPhase(SpeedTestPhase.Failed("The measurement timed out."))
+        onPhase(SpeedTestPhase.Failed("测速超时。"))
     } finally {
         withContext(Dispatchers.IO) { NativeBridge.nativeClose(handle) }
     }
@@ -165,7 +165,7 @@ fun applySpeedTestResult(
     }
     return if (profile == null) {
         onGlobalChange(settings.copy(bitrateKbps = kbps))
-        "the default bitrate"
+        "默认码率"
     } else {
         // Only the bitrate moves — a speed test has nothing to say about the rest of the profile.
         // Re-read rather than trusting the copy this dialog was opened with, so a rename or another

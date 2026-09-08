@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.dp
 /**
  * The scope switcher: the one new settings concept. Selecting a profile puts the WHOLE settings
  * surface into that profile's scope — there is one settings UI, never a second parallel editor
- * that drifts from it. "Default settings" is the base layer every profile inherits from.
+ * that drifts from it. "默认设置" is the base layer every profile inherits from.
  *
  * A chips row rather than a menu, because on touch the scopes are worth seeing at a glance and
  * there are rarely more than a handful. Managing a profile lives ON its chip: the selected one
@@ -65,7 +65,7 @@ import androidx.compose.ui.unit.dp
  * replaced a lone overflow button parked after the LAST chip — which meant scrolling past every
  * profile to reach an action that applied to one of them, with nothing on screen saying which.
  *
- * With no profiles at all the row is just "Default settings" and a "New profile" chip, which is
+ * With no profiles at all the row is just "默认设置" and a "New profile" chip, which is
  * all the clutter a user who never wants this feature ever sees.
  */
 @Composable
@@ -89,7 +89,7 @@ internal fun ProfileScopeChips(
         FilterChip(
             selected = selectedId == null,
             onClick = { onSelect(null) },
-            label = { Text("Default settings") },
+            label = { Text("默认设置") },
         )
         profiles.forEach { p ->
             val isSelected = selectedId == p.id
@@ -102,7 +102,7 @@ internal fun ProfileScopeChips(
                     // The dot and the chevron ride INSIDE the label, not in the `leadingIcon` /
                     // `trailingIcon` slots: those reserve an 18dp icon and shrink the chip's padding
                     // to suit, so a chip with an accent (or with the chevron) would sit differently
-                    // from "Default settings" beside it. In the label every chip keeps the same
+                    // from "默认设置" beside it. In the label every chip keeps the same
                     // padding and the spacing is ours to set.
                     label = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -115,7 +115,7 @@ internal fun ProfileScopeChips(
                                 Spacer(Modifier.width(2.dp))
                                 Icon(
                                     Icons.Filled.ArrowDropDown,
-                                    contentDescription = "Manage “${p.name}”",
+                                    contentDescription = "管理“${p.name}”",
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -123,18 +123,18 @@ internal fun ProfileScopeChips(
                     },
                 )
                 DropdownMenu(expanded = menuFor == p.id, onDismissRequest = { menuFor = null }) {
-                    DropdownMenuItem(text = { Text("Edit…") }, onClick = { menuFor = null; onEdit(p) })
+                    DropdownMenuItem(text = { Text("编辑…") }, onClick = { menuFor = null; onEdit(p) })
                     DropdownMenuItem(
-                        text = { Text("Duplicate") },
+                        text = { Text("创建副本") },
                         onClick = { menuFor = null; onDuplicate(p) },
                     )
-                    DropdownMenuItem(text = { Text("Delete…") }, onClick = { menuFor = null; onDelete(p) })
+                    DropdownMenuItem(text = { Text("删除…") }, onClick = { menuFor = null; onDelete(p) })
                 }
             }
         }
         AssistChip(
             onClick = onNew,
-            label = { Text("New profile") },
+            label = { Text("新建配置方案") },
             leadingIcon = {
                 Icon(Icons.Filled.Add, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize))
             },
@@ -187,7 +187,7 @@ internal fun ProfileEditorDialog(
                 onClick = { onConfirm(trimmed, accent) },
             ) { Text(confirmLabel) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -211,17 +211,16 @@ internal fun ProfileEditorFields(
         OutlinedTextField(
             value = name,
             onValueChange = onNameChange,
-            label = { Text("Name") },
-            placeholder = { Text("e.g. Game, Work, Travel") },
+            label = { Text("名称") },
+            placeholder = { Text("例如：游戏、工作、出差") },
             singleLine = true,
             isError = duplicate,
         )
         Text(
             when {
-                duplicate -> "A profile called “${name.trim()}” already exists."
-                creating -> "A profile starts out inheriting every default setting. Whatever you " +
-                    "change while it's selected becomes an override."
-                else -> "The colour marks this profile on host cards, where its name doesn't fit."
+                duplicate -> "已存在名为“${name.trim()}”的配置方案。"
+                creating -> "新方案默认继承所有默认设置。选中它之后所做的修改都会成为覆盖项。"
+                else -> "颜色用于在主机卡片上标记此方案（名称放不下时尤其有用）。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = if (duplicate) {
@@ -231,7 +230,7 @@ internal fun ProfileEditorFields(
             },
         )
         Text(
-            "Colour",
+            "颜色",
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(top = 4.dp),
         )
@@ -277,7 +276,7 @@ internal fun ProfileEditorFields(
         ) {
             Swatch(colour = null, selected = accent == null, onClick = { onAccentChange(null) })
             Text(
-                "No colour",
+                "无颜色",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 12.dp),
@@ -315,7 +314,7 @@ internal fun Swatch(
                 },
             )
             .clickable(onClick = onClick)
-            .semantics { contentDescription = if (colour == null) "No colour" else "Colour" },
+            .semantics { contentDescription = if (colour == null) "无颜色" else "颜色" },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -379,38 +378,35 @@ internal fun DeleteProfileDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete “${profile.name}”?") },
+        title = { Text("删除“${profile.name}”？") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val consequences = buildList {
                     if (boundHosts > 0) {
-                        add("$boundHosts ${plural(boundHosts, "host", "hosts")} will fall back to the default settings")
+                        add("$boundHosts 台主机将回退到默认设置")
                     }
                     if (pinnedCards > 0) {
-                        add("$pinnedCards pinned ${plural(pinnedCards, "card", "cards")} will disappear")
+                        add("$pinnedCards 张固定卡片将消失")
                     }
                 }
                 Text(
                     if (consequences.isEmpty()) {
-                        "Nothing uses this profile."
+                        "没有主机使用此方案。"
                     } else {
-                        consequences.joinToString(", and ") + "."
+                        consequences.joinToString("，") + "。"
                     },
                 )
                 Text(
-                    "The settings it overrides aren't lost anywhere else — the defaults stay " +
-                        "exactly as they are.",
+                    "它覆盖的设置不会丢失——默认设置保持原样。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("Delete") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("删除") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
-
-private fun plural(n: Int, one: String, many: String) = if (n == 1) one else many
 
 /**
  * The per-host half of profiles, inside the host's Edit sheet: which profile a plain tap uses
@@ -431,10 +427,10 @@ internal fun HostProfileBinding(
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
             OutlinedTextField(
-                value = bound?.name ?: "Default settings",
+                value = bound?.name ?: "默认设置",
                 onValueChange = {},
                 readOnly = true,
-                label = { Text("Profile") },
+                label = { Text("配置方案") },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                 modifier = Modifier
                     .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
@@ -442,7 +438,7 @@ internal fun HostProfileBinding(
             )
             ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 DropdownMenuItem(
-                    text = { Text("Default settings") },
+                    text = { Text("默认设置") },
                     onClick = { onBind(null); expanded = false },
                 )
                 profiles.forEach { p ->
@@ -454,18 +450,18 @@ internal fun HostProfileBinding(
             }
         }
         Text(
-            "What a tap on this host connects with.",
+            "点按此主机时使用的配置方案。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            "Pinned cards",
+            "固定的卡片",
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(top = 8.dp),
         )
         Text(
-            "A pinned profile gets its own card beside this host — one tap instead of a menu. " +
-                "Pinning changes nothing about which profile is the default.",
+            "固定的方案会在此主机旁生成独立卡片——一键连接，无需进入菜单。" +
+                "固定不会改变默认方案。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -148,7 +148,7 @@ fun App(forceGamepadUi: Boolean = false) {
         if (!sameHost) {
             Toast.makeText(
                 context,
-                "Already streaming — end this session first.",
+                "正在串流中——请先结束当前会话。",
                 Toast.LENGTH_LONG,
             ).show()
         }

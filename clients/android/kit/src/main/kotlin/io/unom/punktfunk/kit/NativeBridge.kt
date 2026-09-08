@@ -175,6 +175,31 @@ object NativeBridge {
     /** Tear down a session handle returned by [nativeConnect]. No-op on `0`. */
     external fun nativeClose(handle: Long)
 
+    // ---- WireGuard tunnel (WG-only hosts: one public UDP port, no mDNS) ----
+    // The pf-wgtunnel client relay runs in-process; a host whose record carries a server public
+    // key is dialed through it at 127.0.0.1:9777 instead of directly.
+
+    /**
+     * This device's WireGuard PUBLIC key (base64), minting + persisting the keypair in app-private
+     * storage on first call — the identity a host admin adds to the gate's peer list. `""` on
+     * failure. Cheap after first mint (one small file read).
+     */
+    external fun nativeWgClientPubkey(filesDir: String): String
+
+    /**
+     * Bring the WG relay up toward [server] (`host:port`, the host's WireGuard gate) using the
+     * gate's public key [serverPub] and this device's keypair from [filesDir]. Returns "ok" or
+     * "err: …" (a failure also sets the "wg" [nativeTakeLastError] token). Replaces any running
+     * relay. After "ok", dial `127.0.0.1:9777` with [nativeConnect]/[nativePair].
+     */
+    external fun nativeWgStart(server: String, serverPub: String, filesDir: String): String
+
+    /**
+     * Tear the relay down (idempotent). [nativeClose] does the same, so this is only for the legs
+     * that never produce a session handle — a failed dial, a finished PIN ceremony.
+     */
+    external fun nativeWgStop()
+
     // ---- LAN discovery: mDNS browse of `_punktfunk._udp` in Rust (mdns-sd), polled by Kotlin ----
     // Replaces NsdManager. The caller holds the Wi-Fi MulticastLock for the browse lifetime; raw
     // multicast *reception* needs it. See io.unom.punktfunk.kit.discovery.HostDiscovery.

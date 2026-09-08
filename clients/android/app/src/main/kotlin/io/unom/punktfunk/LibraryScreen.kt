@@ -116,8 +116,8 @@ import kotlinx.coroutines.withContext
  */
 private enum class Stale(val note: String?) {
     No(null),
-    Waking("Last known library — waking the host…"),
-    Offline("Last known library — the host didn't answer"),
+    Waking("上次缓存的游戏库——正在唤醒主机…"),
+    Offline("上次缓存的游戏库——主机未响应"),
 }
 
 private sealed class LibState {
@@ -239,7 +239,7 @@ fun LibraryScreen(
             if (id != null && loader != null) id to loader else null
         }
         if (prepared == null) {
-            state = LibState.Message("Identity unavailable — re-pair may be required.")
+            state = LibState.Message("身份不可用——可能需要重新配对。")
             return@LaunchedEffect
         }
         val (identity, loader) = prepared
@@ -284,7 +284,7 @@ fun LibraryScreen(
 
         when (val res = last) {
             is LibraryResult.Ok -> if (res.games.isEmpty()) {
-                state = LibState.Message("No games found on this host.")
+                state = LibState.Message("该主机上未找到游戏。")
             } else {
                 state = LibState.Ready(res.games, loader, identity)
                 // Remembered AFTER it is on screen: the disk write is not on the path to a shelf.
@@ -314,7 +314,7 @@ fun LibraryScreen(
                     when (res) {
                         is LibraryResult.Unauthorized -> res.message
                         is LibraryResult.Error -> res.message
-                        else -> "Couldn't load the library."
+                        else -> "无法加载游戏库。"
                     },
                 )
             }
@@ -324,9 +324,9 @@ fun LibraryScreen(
     // A pinned card's shelf says so, in the card's own `host · profile` shape: what a launch here
     // will use is a property of the shelf, not something to remember from the tile two screens back.
     val title = if (pinnedProfileId != null && profile != null) {
-        "${host.name} · ${profile.name} — Library"
+        "${host.name} · ${profile.name}——游戏库"
     } else {
-        "${host.name} — Library"
+        "${host.name}——游戏库"
     }
 
     // Dial the host over the same pinned mTLS trust, booting straight into this title (the host
@@ -364,7 +364,7 @@ fun LibraryScreen(
             } else {
                 Toast.makeText(
                     context,
-                    "Launch failed — check the host and try again.",
+                    "启动失败——请检查主机后重试。",
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -432,7 +432,7 @@ private fun TouchLibrary(
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp),
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                 }
                 Text(
                     title,
@@ -444,7 +444,7 @@ private fun TouchLibrary(
                 // A shelf that failed to load is otherwise a dead end you have to back out of and
                 // re-enter; every other client's library page has had this from the start.
                 IconButton(onClick = onReload, enabled = state !is LibState.Loading) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Reload")
+                    Icon(Icons.Filled.Refresh, contentDescription = "重新加载")
                 }
             }
             // Says the titles below are remembered rather than observed — shown only while that is
@@ -470,7 +470,7 @@ private fun TouchLibrary(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         CircularProgressIndicator()
-                        Text("Loading library…", style = MaterialTheme.typography.bodyLarge)
+                        Text("正在加载游戏库…", style = MaterialTheme.typography.bodyLarge)
                     }
                 }
                 is LibState.Message -> Box(
@@ -506,7 +506,7 @@ private fun TouchLibrary(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     CircularProgressIndicator(color = Color.White)
-                    Text("Launching…", color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                    Text("正在启动…", color = Color.White, style = MaterialTheme.typography.bodyLarge)
                 }
             }
         }
@@ -569,13 +569,13 @@ internal fun TouchGrid(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (launchers.isNotEmpty()) {
-            if (both) item(span = { GridItemSpan(maxLineSpan) }) { TouchGroupHeading("Launchers") }
+            if (both) item(span = { GridItemSpan(maxLineSpan) }) { TouchGroupHeading("启动器") }
             items(launchers, key = { "launcher-${it.id}" }) {
                 TouchPoster(it, loader, onLaunch, onCopyLink, running[it.id] != null)
             }
         }
         if (titles.isNotEmpty()) {
-            if (both) item(span = { GridItemSpan(maxLineSpan) }) { TouchGroupHeading("Games") }
+            if (both) item(span = { GridItemSpan(maxLineSpan) }) { TouchGroupHeading("游戏") }
             items(titles, key = { "game-${it.id}" }) {
                 TouchPoster(it, loader, onLaunch, onCopyLink, running[it.id] != null)
             }
@@ -635,8 +635,8 @@ private fun TouchPoster(
     Box {
         Column(
             Modifier.combinedClickable(
-                onClickLabel = "Launch ${game.title}",
-                onLongClickLabel = "More options for ${game.title}",
+                onClickLabel = "启动 ${game.title}",
+                onLongClickLabel = "${game.title} 的更多选项",
                 onClick = { onLaunch(game) },
                 onLongClick = { menu = true },
             ),
@@ -670,9 +670,9 @@ private fun TouchPoster(
                         modifier = Modifier
                             .semantics {
                                 contentDescription = if (game.isLauncher) {
-                                    "Opens ${game.storeLabel}"
+                                    "打开 ${game.storeLabel}"
                                 } else {
-                                    "From ${game.storeLabel}"
+                                    "来自 ${game.storeLabel}"
                                 }
                             }
                             .clip(ConsoleShape.Pill)
@@ -698,7 +698,7 @@ private fun TouchPoster(
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(
-                text = { Text("Copy link") },
+                text = { Text("复制链接") },
                 onClick = {
                     menu = false
                     onCopyLink(game)
@@ -762,7 +762,7 @@ private fun RunningBadge(compact: Boolean = false) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .semantics { contentDescription = "Running on the host \u2014 resume" }
+            .semantics { contentDescription = "正在主机上运行——继续" }
             .clip(ConsoleShape.Pill)
             .background(RESUME_GREEN)
             .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 3.dp),
@@ -779,7 +779,7 @@ private fun RunningBadge(compact: Boolean = false) {
         // the word.
         if (!compact) {
             Text(
-                "Resume",
+                "继续",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = RESUME_INK,

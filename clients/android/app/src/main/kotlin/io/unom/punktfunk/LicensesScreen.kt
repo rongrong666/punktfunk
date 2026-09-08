@@ -49,9 +49,9 @@ fun LicensesScreen(onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
-            Text("Open-source licenses", style = MaterialTheme.typography.headlineSmall)
+            Text("开源许可", style = MaterialTheme.typography.headlineSmall)
         }
         LicensesBody(
             scroll = rememberScrollState(),
@@ -111,7 +111,7 @@ fun ConsoleLicensesScreen(onBack: () -> Unit, navActive: Boolean = true) {
                             bottom = ConsoleLegendClearance,
                         ),
                     ) {
-                        ConsoleHeader("Open-source licenses", horizontalInset = false)
+                        ConsoleHeader("开源许可", horizontalInset = false)
                     }
                 }
             }
@@ -124,10 +124,10 @@ fun ConsoleLicensesScreen(onBack: () -> Unit, navActive: Boolean = true) {
         ) {
             GamepadHintBar(
                 listOfNotNull(
-                    GamepadHint('↕', PadGlyph.Arrow, "Scroll"),
+                    GamepadHint('↕', PadGlyph.Arrow, "滚动"),
                     // A TV remote has no shoulders — its route is the D-pad, one step at a time.
-                    GamepadHint('⇄', PadGlyph.Arrow, "Page").takeIf { padIsGamepad },
-                    PadGlyph.hint('B', "Close", onClick = onBack),
+                    GamepadHint('⇄', PadGlyph.Arrow, "翻页").takeIf { padIsGamepad },
+                    PadGlyph.hint('B', "关闭", onClick = onBack),
                 ),
                 hazeState = hazeState,
             )
@@ -150,7 +150,7 @@ private fun LicensesBody(
     val notices = remember {
         runCatching {
             context.assets.open("THIRD-PARTY-NOTICES.txt").bufferedReader().use { it.readText() }
-        }.getOrDefault("Third-party notices unavailable.")
+        }.getOrDefault("第三方声明不可用。")
     }
     // The bundled brand typeface (Geist Sans) ships under the SIL Open Font License 1.1. The OFL
     // requires the license travel with the font, so surface it here (mirrors the Apple client).
@@ -176,14 +176,14 @@ private fun LicensesBody(
         heading()
         if (version != null) {
             Text(
-                "Punktfunk $version",
+                "云环云电脑 $version",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Text(
-            "Punktfunk is licensed under MIT OR Apache-2.0, at your option. It uses the open-source " +
-                "components below, each under its own license.",
+            "云环云电脑以 MIT OR Apache-2.0 许可发布，可任选其一。它使用了下列开源组件，" +
+                "各自遵循其自身许可。",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
@@ -191,9 +191,9 @@ private fun LicensesBody(
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         )
         if (fontLicense != null) {
-            Text("Bundled font", style = MaterialTheme.typography.titleMedium)
+            Text("内置字体", style = MaterialTheme.typography.titleMedium)
             Text(
-                "The Geist typeface is licensed under the SIL Open Font License 1.1.",
+                "Geist 字体以 SIL Open Font License 1.1 许可发布。",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(

@@ -134,7 +134,7 @@ class DeepLinkResolutionTest {
         val link = DeepLinks.forHost(h, launch = "steam:570", profile = "aaaaaaaaaaaa")
         val url = link.toUrl()
         assertEquals(
-            "punktfunk://connect/${h.id}?fp=$fp&host=192.168.1.50:7777" +
+            "yunhuan://connect/${h.id}?fp=$fp&host=192.168.1.50:7777" +
                 "&launch=steam:570&profile=aaaaaaaaaaaa",
             url,
         )
@@ -142,7 +142,7 @@ class DeepLinkResolutionTest {
 
         // Names with spaces and non-ASCII survive the round trip.
         val labelled = DeepLink(hostRef = "Wohnzimmer PC", name = "Büro · Mac")
-        assertTrue(labelled.toUrl().startsWith("punktfunk://connect/Wohnzimmer%20PC?"))
+        assertTrue(labelled.toUrl().startsWith("yunhuan://connect/Wohnzimmer%20PC?"))
         assertEquals(labelled, (DeepLinks.parse(labelled.toUrl()) as DeepLinkResult.Parsed).link)
 
         // An emitted IPv6 host parameter comes back bracketed, so it parses again.

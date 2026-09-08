@@ -215,7 +215,7 @@ internal fun ControllersScreen(
             .padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        Text("Controllers", style = MaterialTheme.typography.headlineMedium)
+        Text("控制器", style = MaterialTheme.typography.headlineMedium)
 
         // Capture-side detection, re-checked on USB hot-plug. The SC2 is never an InputDevice
         // (lizard mode is kb/mouse; the capture claims even those away) so it's enumerated from
@@ -262,10 +262,9 @@ internal fun ControllersScreen(
             dsUsb?.let { DsRow(it) }
             if (pads.isEmpty() && !sc2Present) {
                 Text(
-                    "No controller detected. Punktfunk can only forward devices Android " +
-                        "classifies as a gamepad or joystick — a pad connected through an adapter " +
-                        "or hub may show up under \"Other input devices\" below with the adapter's " +
-                        "identity, or not at all.",
+                    "未检测到控制器。云环云电脑只能转发安卓识别为游戏手柄或摇杆的设备——" +
+                        "通过转接器或 Hub 连接的手柄可能会以转接器的身份显示在下方的" +
+                        "“其他输入设备”中，或完全不显示。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -291,15 +290,15 @@ internal fun ControllersScreen(
             }
         }
 
-        Group("Input test") {
+        Group("输入测试") {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Test inputs", style = MaterialTheme.typography.bodyLarge)
+                    Text("测试输入", style = MaterialTheme.typography.bodyLarge)
                     Text(
                         when {
-                            holdSatisfied -> "Release B to finish"
-                            testing -> "Controller input stays on this screen — hold B to finish"
-                            else -> "Show button presses and stick motion live"
+                            holdSatisfied -> "松开 B 键完成"
+                            testing -> "控制器输入保留在此界面——按住 B 键完成"
+                            else -> "实时显示按键与摇杆动作"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -316,17 +315,17 @@ internal fun ControllersScreen(
             }
             lastInput?.let {
                 Text(
-                    "Last input — $it",
+                    "最近输入——$it",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        Group("Other input devices") {
+        Group("其他输入设备") {
             if (others.isEmpty()) {
                 Text(
-                    "None",
+                    "无",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -400,29 +399,26 @@ private fun Sc2BluetoothRow(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                if (attached) "Steam Controller 2" else "Steam Controller 2 over Bluetooth",
+                if (attached) "Steam Controller 2" else "Steam Controller 2（蓝牙）",
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
                 when {
                     !settingOn ->
-                        "Passthrough is disabled in Settings — enable \"Steam Controller 2 " +
-                            "passthrough\" to capture it."
+                        "直通已在设置中停用——请启用“Steam Controller 2 直通”以捕获它。"
                     attached ->
-                        "Paired over Bluetooth. Punktfunk needs Bluetooth access to capture it — " +
-                            "until then it stays in its built-in keyboard/mouse mode and no game " +
-                            "sees a controller."
+                        "已通过蓝牙配对。云环云电脑需要蓝牙权限才能捕获它——在此之前它保持" +
+                            "内置的键盘/鼠标模式，任何游戏都看不到手柄。"
                     else ->
-                        "A Steam Controller 2 paired over Bluetooth can't be detected without " +
-                            "Bluetooth access. Wired and Puck-dongle controllers need no " +
-                            "permission and are already listed above."
+                        "未授予蓝牙权限时，无法检测到通过蓝牙配对的 Steam Controller 2。" +
+                            "有线和 Puck 接收器手柄无需权限，已在上方列出。"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (settingOn) {
                 OutlinedButton(onClick = { launcher.launch(permission) }) {
-                    Text("Grant Bluetooth access")
+                    Text("授予蓝牙权限")
                 }
             }
         }
@@ -454,7 +450,7 @@ private fun Sc2Row(usbDev: android.hardware.usb.UsbDevice?, activity: MainActivi
                 )
                 if (active) {
                     Text(
-                        "navigating this UI",
+                        "正在操作此界面",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -462,38 +458,37 @@ private fun Sc2Row(usbDev: android.hardware.usb.UsbDevice?, activity: MainActivi
             }
             Text(
                 when {
-                    usbDev == null -> "Paired via Bluetooth"
-                    usbDev.productId == io.unom.punktfunk.kit.Sc2Device.PID_WIRED -> "Wired (USB)"
-                    else -> "Puck dongle (USB)"
+                    usbDev == null -> "已通过蓝牙配对"
+                    usbDev.productId == io.unom.punktfunk.kit.Sc2Device.PID_WIRED -> "有线（USB）"
+                    else -> "Puck 接收器（USB）"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             when {
                 !settingOn -> Text(
-                    "Passthrough is disabled in Settings — enable \"Steam Controller 2 " +
-                        "passthrough\" to capture it.",
+                    "直通已在设置中停用——请启用“Steam Controller 2 直通”以捕获它。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 active -> Text(
-                    "Captured — streams as-is: the host presents a real Steam Controller 2 " +
-                        "that its Steam drives directly (trackpads, gyro, haptics).",
+                    "已捕获——原样串流：主机将呈现一个真实的 Steam Controller 2，" +
+                        "由其 Steam 直接驱动（触控板、陀螺仪、触觉反馈）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 usbDev != null && !permitted -> {
                     Text(
-                        "Needs USB access to be captured.",
+                        "需要 USB 权限才能捕获。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedButton(onClick = { activity?.startSc2MenuNav(forceAsk = true) }) {
-                        Text("Grant USB access")
+                        Text("授予 USB 权限")
                     }
                 }
                 else -> Text(
-                    "Detected — capture engages automatically.",
+                    "已检测到——捕获将自动启用。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -551,22 +546,21 @@ private fun DsRow(usbDev: android.hardware.usb.UsbDevice) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("$label passthrough", style = MaterialTheme.typography.bodyLarge)
+            Text("$label 直通", style = MaterialTheme.typography.bodyLarge)
             Text(
-                "Wired (USB)",
+                "有线（USB）",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             when {
                 !settingOn -> Text(
-                    "Passthrough is disabled in Settings — enable \"DualSense / DualShock " +
-                        "passthrough (USB)\" to capture it.",
+                    "直通已在设置中停用——请启用“DualSense / DualShock 直通（USB）”以捕获它。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 !permitted -> {
                     Text(
-                        "Needs USB access — grant it now and streams capture the pad silently.",
+                        "需要 USB 权限——现在授予后，串流将静默捕获手柄。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -581,17 +575,15 @@ private fun DsRow(usbDev: android.hardware.usb.UsbDevice) {
                             ),
                         )
                     }) {
-                        Text("Grant USB access")
+                        Text("授予 USB 权限")
                     }
                 }
                 else -> {
                     Text(
                         if (model == DsDevice.Model.DUALSHOCK4) {
-                            "Ready — captured at stream start: rumble, lightbar and gyro are " +
-                                "driven directly."
+                            "就绪——串流开始时捕获：震动、灯条与陀螺仪将被直接驱动。"
                         } else {
-                            "Ready — captured at stream start: rumble, adaptive triggers, lightbar " +
-                                "and gyro are driven directly."
+                            "就绪——串流开始时捕获：震动、自适应扳机、灯条与陀螺仪将被直接驱动。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -629,11 +621,11 @@ private fun DsRow(usbDev: android.hardware.usb.UsbDevice) {
                                     }
                                     conn?.close()
                                     val msg = when {
-                                        r > 0 -> "Haptics test passed — $r frames to the pad."
-                                        r == -1 -> "Could not open the pad's audio interface. " +
-                                            "Some kernels refuse it; the pad still works normally."
-                                        r == -2 -> "The audio stream stopped part-way."
-                                        else -> "The stream opened but no audio reached the pad."
+                                        r > 0 -> "触觉测试通过——已向手柄发送 $r 帧。"
+                                        r == -1 -> "无法打开手柄的音频接口。" +
+                                            "部分内核会拒绝；手柄仍可正常使用。"
+                                        r == -2 -> "音频流中途停止。"
+                                        else -> "流已打开但没有音频到达手柄。"
                                     }
                                     android.os.Handler(android.os.Looper.getMainLooper()).post {
                                         result = msg
@@ -642,7 +634,7 @@ private fun DsRow(usbDev: android.hardware.usb.UsbDevice) {
                                 }, "pf-pad-selftest-ui").start()
                             },
                         ) {
-                            Text(if (testing) "Testing…" else "Test haptics")
+                            Text(if (testing) "正在测试…" else "测试触觉反馈")
                         }
                     }
                 }
@@ -667,7 +659,7 @@ private fun PadRow(info: PadInfo, gamepadSetting: Int) {
                     // assigned separately (lowest-free per device) once streaming starts.
                     val number = info.controllerNumber
                     Text(
-                        if (number > 0) "forwarded · player $number" else "forwarded to host",
+                        if (number > 0) "已转发 · 玩家 $number" else "已转发到主机",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -681,19 +673,19 @@ private fun PadRow(info: PadInfo, gamepadSetting: Int) {
             val resolved = info.resolvedPref
             Text(
                 if (gamepadSetting == Gamepad.PREF_AUTO) {
-                    "Streams as: ${prefLabel(resolved)} (automatic)"
+                    "串流为：${prefLabel(resolved)}（自动）"
                 } else {
-                    "Streams as: ${prefLabel(gamepadSetting)} (set in Settings; " +
-                        "automatic would pick ${prefLabel(resolved)})"
+                    "串流为：${prefLabel(gamepadSetting)}（在设置中指定；" +
+                        "自动会选择 ${prefLabel(resolved)}）"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (info.canRumble) {
-                OutlinedButton(onClick = { info.dev?.let(::testRumble) }) { Text("Test rumble") }
+                OutlinedButton(onClick = { info.dev?.let(::testRumble) }) { Text("测试震动") }
             } else {
                 Text(
-                    "No rumble motors reported — host rumble will be silent",
+                    "未报告震动马达——主机震动将无声",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -854,7 +846,7 @@ private fun prefLabel(pref: Int): String = when (pref) {
     Gamepad.PREF_SWITCHPRO -> "Switch Pro"
     Gamepad.PREF_STEAMCONTROLLER2 -> "Steam Controller 2"
     Gamepad.PREF_STEAMCONTROLLER2_PUCK -> "Steam Controller 2 Puck"
-    else -> "Automatic"
+    else -> "自动"
 }
 
 /** Buttons shown in the test grid (label → Android keycode). */

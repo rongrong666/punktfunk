@@ -18,6 +18,7 @@ import io.unom.punktfunk.Settings
 import io.unom.punktfunk.SettingsStore
 import io.unom.punktfunk.StreamProfile
 import io.unom.punktfunk.connectToHost
+import io.unom.punktfunk.wgDialTarget
 import io.unom.punktfunk.deviceName
 import io.unom.punktfunk.effectiveFor
 import io.unom.punktfunk.matches
@@ -191,47 +192,10 @@ object SkiaConsole {
                 .onFailure { Log.w(TAG, "identity unavailable: ${it.message}") }
                 .getOrNull()
         }
-        val d = HostDiscovery(app)
-        d.onChange = { list ->
-            discovered = list
-            // Learn wake MACs / mgmt ports from live adverts, as the desktop service does.
-            ioPool.execute {
-                var changed = false
-                for (dh in list) {
-                    val kh = knownHostStore.all().firstOrNull { it.matches(dh) } ?: continue
-                    if (dh.mac.isNotEmpty() && dh.mac.toSet() != kh.mac.toSet()) {
-                        knownHostStore.learnMac(kh.address, kh.port, dh.mac); changed = true
-                    }
-                    dh.mgmtPort?.let { if (it != kh.mgmtPort) { knownHostStore.learnMgmtPort(kh.address, kh.port, it); changed = true } }
-                    if (dh.os.isNotEmpty() && dh.os != kh.os) { knownHostStore.learnOs(kh.address, kh.port, dh.os); changed = true }
-                }
-                main.post { pushHosts(); if (changed) pushKnownHosts() }
-            }
-            pushHosts()
-        }
-        discovery = d
-        d.start()
-        // The reachability sweep: saved hosts not on mDNS, every ~12 s (the desktop's cadence).
-        main.post(object : Runnable {
-            override fun run() {
-                if (handle == 0L) return
-                // Only while the console is ON SCREEN (attached): parked behind the touch UI
-                // or a stream there is nobody to show the presence pips to — and mid-stream
-                // the radio belongs to the session, which is exactly why discovery stops for
-                // it. The timer keeps ticking so probes resume within a cadence of re-attach.
-                if (onConnected == null) {
-                    main.postDelayed(this, 12_000)
-                    return
-                }
-                val targets = knownHostStore.all().filter { kh -> discovered.none { kh.matches(it) } }
-                ioPool.execute {
-                    val up = targets.filter { NativeBridge.nativeProbe(it.address, it.port, 3_000) }
-                        .map { "${it.address}:${it.port}" }.toSet()
-                    main.post { if (up != reachable) { reachable = up; pushHosts() } }
-                }
-                main.postDelayed(this, 12_000)
-            }
-        })
+        // WireGuard-only build: no mDNS browse and no direct-QUIC reachability sweep — a WG
+        // host's QUIC port only exists inside the tunnel, so neither could ever light a pip.
+        // The shell's host list is fed from the trust store alone (`discovered` stays empty;
+        // the native discovery entry points still exist but are never started here).
         // Commands from the console, drained on a short cadence.
         main.post(object : Runnable {
             override fun run() {
@@ -669,7 +633,8 @@ object SkiaConsole {
         val addr = c.optString("addr"); val port = c.optInt("port")
         val pin = c.optString("pin"); val name = c.optString("device_name")
         val id = identity
-        if (id == null) {
+        val app = appContext
+        if (id == null || app == null) {
             NativeBridge.nativeConsoleSetPair(handle, ConsoleJson.pairFailed("Identity not ready yet — try again in a moment"))
             return
         }
@@ -677,7 +642,19 @@ object SkiaConsole {
             ?: discovered.firstOrNull { it.host == addr && it.port == port }?.name ?: addr
         NativeBridge.nativeConsoleSetPair(handle, ConsoleJson.pairBusy())
         ioPool.execute {
-            val fp = runCatching { NativeBridge.nativePair(addr, port, id.certPem, id.privateKeyPem, pin, name) }.getOrDefault("")
+            // WG-only host: pair through the tunnel, exactly like the Compose pair dialog.
+            val dial = wgDialTarget(app, addr, port, null)
+            if (dial == null) {
+                main.post {
+                    NativeBridge.nativeConsoleSetPair(
+                        handle,
+                        ConsoleJson.pairFailed(ConnectErrors.pairMessage(NativeBridge.nativeTakeLastError())),
+                    )
+                }
+                return@execute
+            }
+            val fp = runCatching { NativeBridge.nativePair(dial.host, dial.port, id.certPem, id.privateKeyPem, pin, name) }.getOrDefault("")
+            if (dial.tunnelUp) NativeBridge.nativeWgStop()
             main.post {
                 if (fp.isNotEmpty()) {
                     knownHostStore.trust(addr, port, hostName, fp, paired = true)

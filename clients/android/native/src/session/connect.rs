@@ -5,8 +5,8 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::EnvUnowned;
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::config::{CompositorPref, GamepadPref, Mode};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,8 +22,8 @@ static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 /// Stable token for a failed pair/connect cause, matched by Kotlin (`ConnectErrors.kt`):
 /// a typed host rejection yields its `RejectReason::as_str()` token ("not-armed", "denied",
 /// "approval-timeout", …); transport-level causes map to "crypto" / "timeout" / "io" / "error".
-fn note_error(e: &punktfunk_core::error::PunktfunkError) {
-    use punktfunk_core::error::PunktfunkError as E;
+fn note_error(e: &yunhuan_core::error::PunktfunkError) {
+    use yunhuan_core::error::PunktfunkError as E;
     let token = match e {
         E::Rejected(r) => r.as_str(),
         E::Crypto => "crypto",
@@ -31,6 +31,12 @@ fn note_error(e: &punktfunk_core::error::PunktfunkError) {
         E::Io(_) => "io",
         _ => "error",
     };
+    *LAST_ERROR.lock().unwrap() = token.to_string();
+}
+
+/// Record a machine token directly, outside a failed connect/pair — the WG bridge's `"wg"`
+/// (the tunnel never came up, so no connect/pair attempt ran to set a token of its own).
+pub(crate) fn note_token(token: &str) {
     *LAST_ERROR.lock().unwrap() = token.to_string();
 }
 
@@ -55,7 +61,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeGenerateIde
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
 ) -> JString<'local> {
-    let out = match punktfunk_core::quic::endpoint::generate_identity() {
+    let out = match yunhuan_core::quic::endpoint::generate_identity() {
         Ok((cert, key)) => format!("{cert}\n-----PUNKTFUNK-KEY-----\n{key}"),
         Err(e) => {
             log::error!("nativeGenerateIdentity failed: {e}");
@@ -77,7 +83,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSetLowLaten
     _this: JObject,
     enabled: jboolean,
 ) {
-    punktfunk_core::transport::set_dscp_default(enabled);
+    yunhuan_core::transport::set_dscp_default(enabled);
 }
 
 /// `debug.punktfunk.force_parts` = 1: arm slice-progressive parts delivery even when the
@@ -105,7 +111,7 @@ fn force_parts_sysprop() -> bool {
 /// The rates this session may ask for when the one the user chose will not open, best first.
 ///
 /// **Down the requested rate's own FAMILY, then the 48 kHz floor.** The two families
-/// ([`punktfunk_core::audio::pcm::rate_is_supported`]) are 44.1 / 88.2 / 176.4 kHz and 48 / 96 kHz,
+/// ([`yunhuan_core::audio::pcm::rate_is_supported`]) are 44.1 / 88.2 / 176.4 kHz and 48 / 96 kHz,
 /// and within a family the lower rates are the same material at half the samples — a 176.4 kHz
 /// interface that will not open is overwhelmingly likely to be an 88.2 or 44.1 kHz one, and asking
 /// there next is asking for the rate the endpoint most plausibly runs at.
@@ -120,7 +126,7 @@ fn force_parts_sysprop() -> bool {
 /// The requested rate is the first rung, so an openable rate is asked for unchanged and a default
 /// session's ladder is one rung long.
 fn rate_fallback_ladder(rate_hz: u32) -> &'static [u32] {
-    const HZ48: u32 = punktfunk_core::audio::SAMPLE_RATE_HZ;
+    const HZ48: u32 = yunhuan_core::audio::SAMPLE_RATE_HZ;
     match rate_hz {
         176_400 => &[176_400, 88_200, 44_100, HZ48],
         88_200 => &[88_200, 44_100, HZ48],
@@ -173,14 +179,14 @@ fn rate_fallback_ladder(rate_hz: u32) -> &'static [u32] {
 /// comparing all four clients; the desktop client and every pre-v24 `punktfunk_connect_ex*` send
 /// `(0, 0)`, and so does this now.
 ///
-/// ⚠⚠ The reach of that slip grew on 2026-08-17: `PUNKTFUNK_AUDIO_HIRES` went default-ON, so where
+/// ⚠⚠ The reach of that slip grew on 2026-08-17: `YUNHUAN_AUDIO_HIRES` went default-ON, so where
 /// this used to need a host whose operator had opted in, it now lands on every host that has not
 /// deliberately opted out.
 ///
 /// `(0, 0)` is also what keeps the `Hello` byte-identical to a legacy one, because the wire encodes
 /// an explicit 48 000/16 the same as absent — the difference lives entirely in the capability bit.
 fn resolve_requested_audio_format(rate_hz: u32, bits: u8, channels: u8) -> (u32, u8) {
-    const HZ48: u32 = punktfunk_core::audio::SAMPLE_RATE_HZ;
+    const HZ48: u32 = yunhuan_core::audio::SAMPLE_RATE_HZ;
     /// "This session did not ask for the lossless plane" — see the ⚠⚠ section above for why this
     /// is a pair of zeroes and not the legacy 48 000/16.
     const UNSPECIFIED: (u32, u8) = (0, 0);
@@ -188,8 +194,8 @@ fn resolve_requested_audio_format(rate_hz: u32, bits: u8, channels: u8) -> (u32,
     // nothing, rather than being an error: the request is a preference, and an unrecognized one
     // must not block a connect. The rate set comes from core rather than being re-expressed here,
     // so the host's gate and every client's request validation cannot drift apart.
-    if !punktfunk_core::audio::pcm::depth_is_supported(bits)
-        || !punktfunk_core::audio::pcm::rate_is_supported(rate_hz)
+    if !yunhuan_core::audio::pcm::depth_is_supported(bits)
+        || !yunhuan_core::audio::pcm::rate_is_supported(rate_hz)
     {
         return UNSPECIFIED;
     }
@@ -358,7 +364,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'lo
     // host clamps it and echoes the resolved count in `connector.audio_channels`, which drives the
     // decoder + AAudio layout (read in `crate::audio::AudioPlayback::start`).
     let audio_channels =
-        punktfunk_core::audio::normalize_channels(audio_channels.clamp(0, u8::MAX as jint) as u8);
+        yunhuan_core::audio::normalize_channels(audio_channels.clamp(0, u8::MAX as jint) as u8);
     // The audio format, downgraded to something this device has PROVED it can open before the
     // `Hello` carries it — see `resolve_requested_audio_format` for why it cannot wait until
     // playback. `clamp` first: a negative jint from a corrupted setting must not wrap into a
@@ -386,11 +392,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'lo
         // whole device on multi-slice AUs, the 0.17.0 field regression) and only then may the
         // host default to >1 slice per frame (its sub-frame readback / the P2 slice pipeline).
         (if hdr_enabled {
-            punktfunk_core::quic::VIDEO_CAP_10BIT | punktfunk_core::quic::VIDEO_CAP_HDR
+            yunhuan_core::quic::VIDEO_CAP_10BIT | yunhuan_core::quic::VIDEO_CAP_HDR
         } else {
             0
         }) | (if multi_slice_ok {
-            punktfunk_core::quic::VIDEO_CAP_MULTI_SLICE
+            yunhuan_core::quic::VIDEO_CAP_MULTI_SLICE
         } else {
             0
         }),
@@ -411,11 +417,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'lo
         // in `connector.codec`, which drives the mime below.
         {
             let bits = (video_codecs.clamp(0, u8::MAX as jint) as u8)
-                & (punktfunk_core::quic::CODEC_H264
-                    | punktfunk_core::quic::CODEC_HEVC
-                    | punktfunk_core::quic::CODEC_AV1);
+                & (yunhuan_core::quic::CODEC_H264
+                    | yunhuan_core::quic::CODEC_HEVC
+                    | yunhuan_core::quic::CODEC_AV1);
             if bits == 0 {
-                punktfunk_core::quic::CODEC_H264 | punktfunk_core::quic::CODEC_HEVC
+                yunhuan_core::quic::CODEC_H264 | yunhuan_core::quic::CODEC_HEVC
             } else {
                 bits
             }
@@ -433,9 +439,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'lo
         // arrival bits: without it the host never sets HOST_CAP_PAD_AUDIO and never emits 0xD1,
         // so declaring a pad's render caps later would have nothing to gate. Gated on the
         // settings so a user with pad audio off does not make the host provision endpoints.
-        punktfunk_core::quic::CLIENT_CAP_PHASE_LOCK
+        yunhuan_core::quic::CLIENT_CAP_PHASE_LOCK
             | if pad_audio_ok {
-                punktfunk_core::quic::CLIENT_CAP_PAD_AUDIO
+                yunhuan_core::quic::CLIENT_CAP_PAD_AUDIO
             } else {
                 0
             },
@@ -498,6 +504,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeClose(
             // SAFETY: per the contract, `handle` is a live `Box<SessionHandle>` pointer.
             unsafe { drop(Box::from_raw(handle as *mut SessionHandle)) };
         }
+        // A session over the WG tunnel ends here too — release the loopback pair so the next
+        // dial (WG or direct) starts clean. Idempotent; a no-op for direct sessions.
+        crate::wg::stop_tunnel();
     })
 }
 
@@ -568,7 +577,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSessionEnde
 }
 
 /// `NativeBridge.nativeEndReason(handle): Int` — WHY the session ended, as a
-/// `punktfunk_core::client::PunktfunkEndReason` byte (Kotlin mirrors it in `SessionEndReason`).
+/// `yunhuan_core::client::PunktfunkEndReason` byte (Kotlin mirrors it in `SessionEndReason`).
 ///
 /// Companion to `nativeSessionEnded`, which only says THAT it ended. Kotlin's watchdog needs both:
 /// the flag to leave a dead stream, and this to decide what — if anything — to tell the user. A
@@ -648,8 +657,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::audio::pcm::{BITS_16, BITS_24};
-    use punktfunk_core::audio::SAMPLE_RATE_HZ;
+    use yunhuan_core::audio::pcm::{BITS_16, BITS_24};
+    use yunhuan_core::audio::SAMPLE_RATE_HZ;
 
     /// The rule this leg exists to enforce: the `Hello` never asks for an audio format this device
     /// has not proved it can open, because after the handshake there is no way back — AAudio grants
@@ -781,7 +790,7 @@ mod tests {
             );
             for &rung in ladder {
                 assert!(
-                    punktfunk_core::audio::pcm::rate_is_supported(rung),
+                    yunhuan_core::audio::pcm::rate_is_supported(rung),
                     "{rung} Hz is on {rate} Hz's ladder but is not a rate the plane carries"
                 );
             }

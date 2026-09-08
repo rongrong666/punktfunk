@@ -308,9 +308,9 @@ fun StreamScreen(session: ActiveSession, onSessionEnded: (SessionEndReason) -> U
                         Toast.makeText(
                             context,
                             if (mins <= 1) {
-                                "Access expires in about a minute."
+                                "访问权限约一分钟后到期。"
                             } else {
-                                "Access expires in about $mins minutes."
+                                "访问权限约 $mins 分钟后到期。"
                             },
                             Toast.LENGTH_LONG,
                         ).show()
@@ -331,19 +331,19 @@ fun StreamScreen(session: ActiveSession, onSessionEnded: (SessionEndReason) -> U
                     accessRemaining in 1..75 ->
                         Toast.makeText(
                             context,
-                            "Your access to this host has expired.",
+                            "您对该主机的访问权限已过期。",
                             Toast.LENGTH_LONG,
                         ).show()
                     reason == SessionEndReason.LOST ->
                         Toast.makeText(
                             context,
-                            "Connection lost — the host may be asleep. Wake it to reconnect.",
+                            "连接已断开——主机可能已休眠。请唤醒后重新连接。",
                             Toast.LENGTH_LONG,
                         ).show()
                     reason == SessionEndReason.HOST_ERROR ->
                         Toast.makeText(
                             context,
-                            "The host ended the session with an error.",
+                            "主机因错误结束了会话。",
                             Toast.LENGTH_LONG,
                         ).show()
                     // Deliberate endings — the player quit the game, the host was stopped, or we
@@ -491,7 +491,7 @@ fun StreamScreen(session: ActiveSession, onSessionEnded: (SessionEndReason) -> U
             if (micRunning) {
                 val next = !micMuted
                 setMicMuted(next)
-                micHint = if (next) "Microphone muted" else "Microphone live"
+                micHint = if (next) "麦克风已静音" else "麦克风已开启"
             }
         }
         // Select + X steps the stats overlay one tier — the same live cycle the three-finger tap
@@ -999,7 +999,7 @@ fun StreamScreen(session: ActiveSession, onSessionEnded: (SessionEndReason) -> U
             accessGrants and SessionAccess.ALL == SessionAccess.ALL && accessRemaining == 0 -> null
             accessRemaining > 0 ->
                 "${SessionAccess.label(accessGrants)} · " +
-                    "${SessionAccess.remainingLabel(accessRemaining)} left"
+                    "剩余 ${SessionAccess.remainingLabel(accessRemaining)}"
             else -> SessionAccess.label(accessGrants)
         }
         if (accessChip != null) {
@@ -1032,23 +1032,23 @@ fun StreamScreen(session: ActiveSession, onSessionEnded: (SessionEndReason) -> U
             StreamStartBanner(
                 text = buildList {
                     if (padPresent) {
-                        add("Hold Select + Start + L1 + R1 to leave")
+                        add("按住 Select + Start + L1 + R1 退出")
                         // Only while a capture is actually running: the chord itself no-ops
                         // without one, and offering a mute for a mic nobody has is the lie the
                         // whole control exists to avoid.
-                        if (micRunning) add("Select + Y mic")
-                        add("Select + X stats")
+                        if (micRunning) add("Select + Y 麦克风")
+                        add("Select + X 统计")
                     } else {
                         // No pad: Back is the deliberate exit (gesture, key, or a TV remote's
                         // button — all land on the same BackHandler).
-                        add("Back leaves the stream")
+                        add("按返回键退出串流")
                         // The tap lives in the pointer touch models only — passthrough gives every
                         // finger to the host verbatim — and needs a screen to put three fingers on,
                         // plus the POINTER grant (without it the gesture layer is not installed).
                         if (hasTouch && touchMode != TouchMode.TOUCH &&
                             accessGrants and SessionAccess.POINTER != 0
                         ) {
-                            add("three-finger tap for stats")
+                            add("三指轻点显示统计")
                         }
                     }
                 }.joinToString(" · "),
@@ -1204,7 +1204,7 @@ private fun AccessChip(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun MotionUnreachableHint(modifier: Modifier = Modifier) {
     Text(
-        "Motion won't reach this session — set Controller type to DualSense",
+        "体感无法到达此会话——请将控制器类型设为 DualSense",
         modifier = modifier
             .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1222,7 +1222,7 @@ private fun MotionUnreachableHint(modifier: Modifier = Modifier) {
 @Composable
 private fun ExitChordHint(modifier: Modifier = Modifier) {
     Text(
-        "Hold to quit…",
+        "按住退出…",
         modifier = modifier
             .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1238,7 +1238,7 @@ private fun ExitChordHint(modifier: Modifier = Modifier) {
 @Composable
 private fun RemotePointerHint(modifier: Modifier = Modifier) {
     Text(
-        "Remote pointer — SELECT click · play/pause right-click · hold SELECT to exit",
+        "遥控器指针——SELECT 单击 · 播放/暂停键右键 · 长按 SELECT 退出",
         modifier = modifier
             .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),

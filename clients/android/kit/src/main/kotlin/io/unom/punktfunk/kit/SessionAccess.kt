@@ -37,24 +37,24 @@ object SessionAccess {
      * about, "Custom" for any other combination, never a raw bit list.
      */
     fun label(grants: Int): String = when (grants and ALL) {
-        ALL -> "Full control"
-        GAMEPAD -> "Controller only"
-        0 -> "View only"
-        else -> "Custom"
+        ALL -> "完全控制"
+        GAMEPAD -> "仅控制器"
+        0 -> "仅观看"
+        else -> "自定义"
     }
 
     /**
-     * Compact time-left wording for the Access chip ("1 h 58 m", "12 m", "45 s") — hours and
+     * Compact time-left wording for the Access chip ("1 小时 58 分", "12 分", "45 秒") — hours and
      * minutes once the span has them, bare seconds only under a minute (the final countdown).
      */
     fun remainingLabel(secs: Int): String {
         val h = secs / 3600
         val m = (secs % 3600) / 60
         return when {
-            h > 0 && m > 0 -> "$h h $m m"
-            h > 0 -> "$h h"
-            m > 0 -> "$m m"
-            else -> "${secs.coerceAtLeast(0)} s"
+            h > 0 && m > 0 -> "$h 小时 $m 分"
+            h > 0 -> "$h 小时"
+            m > 0 -> "$m 分钟"
+            else -> "${secs.coerceAtLeast(0)} 秒"
         }
     }
 }
