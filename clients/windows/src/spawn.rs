@@ -138,7 +138,7 @@ pub(crate) fn silent_exit_banner(code: i32) -> Option<String> {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "客户端日志".into());
         format!(
-            "会话未能启动（punktfunk-session 退出，代码 {code}）。请查看 {log}。"
+            "会话未能启动（yunhuan-session 退出，代码 {code}）。请查看 {log}。"
         )
     })
 }
@@ -147,12 +147,12 @@ pub(crate) fn silent_exit_banner(code: i32) -> Option<String> {
 /// `target\…` runs both land on the sibling), else `PATH`.
 pub(crate) fn session_binary() -> std::path::PathBuf {
     if let Ok(exe) = std::env::current_exe() {
-        let sibling = exe.with_file_name("punktfunk-session.exe");
+        let sibling = exe.with_file_name("yunhuan-session.exe");
         if sibling.exists() {
             return sibling;
         }
     }
-    "punktfunk-session".into()
+    "yunhuan-session".into()
 }
 
 /// Spawn the session binary for a connect with `fp_hex` pinned and feed its lifecycle to
@@ -207,7 +207,7 @@ pub(crate) fn spawn_session_at(
             // A pending placeholder is not a pin: pass no --fp for it.
             fp_hex: (!fp_hex.is_empty() && !crate::trust::is_pending_fp(fp_hex))
                 .then(|| fp_hex.to_string()),
-            mac: Vec::new(), // wake ran before this spawn (initiate_waking) — not the plan's job
+            mac: Vec::new(), // no WoL in this build (WG-only); the plan never wakes
             id: None,
             mgmt_port: None, // the library fetch runs in the shell (`Target`), never off a spawn plan
             wg: None, // resolved from the stored record inside `for_target`
@@ -297,7 +297,7 @@ pub(crate) fn spawn_with(
         .creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("无法启动 punktfunk-session：{e}"))?;
+        .map_err(|e| format!("无法启动 yunhuan-session：{e}"))?;
     tracing::info!(host = %host_label, "session binary spawned");
 
     if let Some(stderr) = child.stderr.take() {

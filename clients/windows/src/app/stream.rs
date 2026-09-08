@@ -109,7 +109,8 @@ pub(crate) fn session_page(ctx: &Arc<super::AppCtx>, hud: &HudSample) -> Element
     body.push(
         text_block(
             "Ctrl+Alt+Shift+Q 释放输入 \u{00B7} Ctrl+Alt+Shift+D 断开连接 \u{00B7} \
-             Ctrl+Alt+Shift+S 统计信息 \u{00B7} F11 全屏",
+             Ctrl+Alt+Shift+S 统计信息 \u{00B7} F11 全屏 \u{00B7} Ctrl+Alt+End 发送 Ctrl+Alt+Del \
+             \u{00B7} 窗口顶部下拉按钮可切编码/统计浮层",
         )
         .font_size(11.0)
         .wrap()

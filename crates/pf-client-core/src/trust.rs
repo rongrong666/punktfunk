@@ -11,8 +11,8 @@
 
 use crate::profiles::{ProfilesFile, Resolution, StreamProfile};
 use anyhow::{anyhow, Context, Result};
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::quic::endpoint;
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::quic::endpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,27 @@ pub(crate) fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(pat
 }
 
 pub fn config_dir() -> Result<PathBuf> {
+    // The pre-rename tree moves first, so every reader lands on migrated state (idempotent).
+    migrate_legacy_dir();
+    config_dir_raw()
+}
+
+/// [`config_dir`] WITHOUT the migration hook (the migration's own target read).
+fn config_dir_raw() -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var("APPDATA").context("APPDATA unset")?;
+        Ok(PathBuf::from(appdata).join("yunhuan"))
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").context("HOME unset")?;
+        Ok(PathBuf::from(home).join(".config/yunhuan"))
+    }
+}
+
+/// The pre-rename (punktfunk) client config dir — [`migrate_legacy_dir`]'s source.
+fn legacy_config_dir() -> Result<PathBuf> {
     #[cfg(windows)]
     {
         let appdata = std::env::var("APPDATA").context("APPDATA unset")?;
@@ -82,6 +103,57 @@ pub fn config_dir() -> Result<PathBuf> {
         let home = std::env::var("HOME").context("HOME unset")?;
         Ok(PathBuf::from(home).join(".config/punktfunk"))
     }
+}
+
+/// One-time move of the pre-rename client config tree (identity, known hosts, settings,
+/// `client-wg.key`) into [`config_dir`]. Once per process, only when the new dir is absent and
+/// the old one exists; rename first, recursive copy when that is denied; both failing is a WARN
+/// and the new (empty) dir is used. Called from [`config_dir`], so every read lands migrated.
+pub(crate) fn migrate_legacy_dir() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (Ok(old), Ok(new)) = (legacy_config_dir(), config_dir_raw()) else {
+            return;
+        };
+        if new.exists() || !old.exists() {
+            return;
+        }
+        match std::fs::rename(&old, &new) {
+            Ok(()) => tracing::info!(
+                from = %old.display(),
+                to = %new.display(),
+                "migrated the pre-rename client config dir"
+            ),
+            Err(e) => match copy_dir_all(&old, &new) {
+                Ok(()) => tracing::info!(
+                    from = %old.display(),
+                    to = %new.display(),
+                    "migrated the pre-rename client config dir (copy; rename failed: {e})"
+                ),
+                Err(e2) => tracing::warn!(
+                    from = %old.display(),
+                    to = %new.display(),
+                    error = %e2,
+                    "could not migrate the pre-rename client config dir — starting fresh"
+                ),
+            },
+        }
+    });
+}
+
+/// Recursive plain copy for [`migrate_legacy_dir`]'s denied-rename fallback.
+fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
 }
 
 /// This client's persistent identity, generated on first use — presented on every connect
@@ -680,7 +752,7 @@ pub fn persist_host(name: &str, addr: &str, port: u16, fp_hex: &str, paired: boo
 /// Now owned by punktfunk-core (`client::device_name`) so the connect path and the C ABI share
 /// the same default; re-exported here for the existing pairing-path callers.
 pub fn device_name() -> String {
-    punktfunk_core::client::device_name()
+    yunhuan_core::client::device_name()
 }
 
 /// Drop an fp-less placeholder entry for `addr:port`. A host added by address before any
@@ -993,7 +1065,7 @@ pub fn pair_with_host(
     identity: &(String, String),
     pin: &str,
     device_name: &str,
-) -> std::result::Result<[u8; 32], punktfunk_core::PunktfunkError> {
+) -> std::result::Result<[u8; 32], yunhuan_core::PunktfunkError> {
     NativeClient::pair(
         addr,
         port,
@@ -1007,10 +1079,10 @@ pub fn pair_with_host(
 /// User-facing sentence for a failed connect / request-access, keyed on the actual cause —
 /// shared by every desktop/console surface so "the host declined this device" never renders
 /// as "connection timed out". Reason-specific text for a typed host rejection
-/// ([`punktfunk_core::reject::RejectReason`]); the caller keeps its own wording for
+/// ([`yunhuan_core::reject::RejectReason`]); the caller keeps its own wording for
 /// non-rejection errors.
-pub fn connect_reject_message(reason: punktfunk_core::reject::RejectReason) -> String {
-    use punktfunk_core::reject::RejectReason as R;
+pub fn connect_reject_message(reason: yunhuan_core::reject::RejectReason) -> String {
+    use yunhuan_core::reject::RejectReason as R;
     match reason {
         R::Denied => "主机拒绝了本设备的请求。".into(),
         R::ApprovalTimeout => {
@@ -1059,8 +1131,8 @@ pub fn connect_reject_message(reason: punktfunk_core::reject::RejectReason) -> S
 /// User-facing sentence for a failed PIN pairing ceremony ([`pair_with_host`]) — distinguishes
 /// a wrong PIN (the SPAKE2 proof failed) from an unreachable host and from the host's typed
 /// rejections, so a dead network path or a disarmed host is never reported as a bad PIN.
-pub fn pair_error_message(err: &punktfunk_core::PunktfunkError) -> String {
-    use punktfunk_core::PunktfunkError as E;
+pub fn pair_error_message(err: &yunhuan_core::PunktfunkError) -> String {
+    use yunhuan_core::PunktfunkError as E;
     match err {
         E::Crypto => "PIN 码错误——请核对主机「配对」页面上显示的 PIN 码后重试。".into(),
         E::Rejected(reason) => connect_reject_message(*reason),
@@ -1281,7 +1353,7 @@ pub struct Settings {
     /// `resolved mode × render_scale` and the presenter downscales the larger decoded frame to the
     /// window (`> 1` supersamples for sharpness, at more bandwidth AND decode; `< 1` renders under
     /// native for a lighter host/link). `1.0` = Native (the prior behaviour). Applied at connect
-    /// (and each match-window resize) via [`punktfunk_core::render_scale`], clamped even + to the
+    /// (and each match-window resize) via [`yunhuan_core::render_scale`], clamped even + to the
     /// codec's max dimension. Missing in a pre-existing store → the `Default` (1.0) via the
     /// container `#[serde(default)]`.
     pub render_scale: f64,
@@ -1352,7 +1424,7 @@ pub struct Settings {
     /// echo-cancelled PipeWire source; on Windows, asking WASAPI for the Communications stream
     /// category so the endpoint's own canceller engages. Default ON — without it, a laptop
     /// speaker playing the host's audio is heard by this device's mic and sent straight back.
-    /// Only meaningful while `mic_enabled`. `PUNKTFUNK_NO_AEC=1` overrides it off (see
+    /// Only meaningful while `mic_enabled`. `YUNHUAN_NO_AEC=1` overrides it off (see
     /// `audio::aec_enabled`). `default` so pre-existing stores load with it on.
     #[serde(default = "default_true")]
     pub echo_cancel: bool,
@@ -1367,7 +1439,7 @@ pub struct Settings {
     /// Off by default and deliberately: lossless takes 2.3–4.6 Mbps off the top of the link,
     /// OUTSIDE the ABR loop that manages the video budget, against the ~256 kbps Opus it replaces —
     /// so a user has to pick it. Since 2026-08-17 this setting is the ONLY opt-in: the host's half
-    /// (`PUNKTFUNK_AUDIO_HIRES`) defaults ON and is an opt-OUT (`=0`), so this choice is enough on
+    /// (`YUNHUAN_AUDIO_HIRES`) defaults ON and is an opt-OUT (`=0`), so this choice is enough on
     /// any host that has not deliberately turned the plane off. A REQUEST, never a fact: the host
     /// runs a five-condition gate and may answer
     /// Opus anyway, and this client downgrades it further if the output device will not open the
@@ -1403,11 +1475,11 @@ pub struct Settings {
     /// hardware family, at `warn`, so an upgrade does not end a session over a dropdown
     /// the user picked long ago. Nothing rewrites the STORE — the value is migrated on
     /// every read, so downgrading to an older client still works.
-    /// The `PUNKTFUNK_DECODER` env var overrides this (see `video::Decoder::new`).
+    /// The `YUNHUAN_DECODER` env var overrides this (see `video::Decoder::new`).
     pub decoder: String,
     /// Decode/present GPU (multi-GPU boxes): the adapter's marketing name, as the WinUI
     /// shell's GPU picker stores it; empty = automatic. The session maps it onto the
-    /// presenter's device pick (`PUNKTFUNK_VK_ADAPTER`). `default` so pre-existing
+    /// presenter's device pick (`YUNHUAN_VK_ADAPTER`). `default` so pre-existing
     /// stores (and the Linux shells, which have no picker yet) load.
     #[serde(default)]
     pub adapter: String,
@@ -1523,12 +1595,12 @@ pub struct Settings {
     /// Playback endpoint for stream audio — on Linux the PipeWire `node.name` the
     /// playback stream targets (`target.object`); on Windows the WASAPI `IMMDevice`
     /// endpoint id; empty = the OS default (the Apple client's Speaker picker). The
-    /// session maps it onto `PUNKTFUNK_AUDIO_SINK`. A picked endpoint that's gone
+    /// session maps it onto `YUNHUAN_AUDIO_SINK`. A picked endpoint that's gone
     /// falls back to the default on both OSes.
     #[serde(default)]
     pub speaker_device: String,
     /// Capture endpoint for the mic uplink (same semantics as `speaker_device`;
-    /// `PUNKTFUNK_AUDIO_SOURCE`).
+    /// `YUNHUAN_AUDIO_SOURCE`).
     #[serde(default)]
     pub mic_device: String,
     /// Render the host's per-pad DualSense voice-coil haptics stream (the 0xD1 plane, kind 0)
@@ -1559,6 +1631,12 @@ pub struct Settings {
     /// the user will be looking at. `0` = never stored → the 1280×720 default.
     pub last_window_w: u32,
     pub last_window_h: u32,
+    /// 屏幕墙 (screen wall) per-tile frame rate: the Windows shell's wall grid requests each
+    /// host's real resolution at THIS refresh. One of 5 / 10 / 15 — the hosts-page picker
+    /// offers exactly those, and readers validate (anything else → the default). Other
+    /// shells ignore it. Default 15; the pre-field behaviour was a hardcoded 30 Hz, which
+    /// several software-decoded tiles turned into a CPU hog.
+    pub wall_fps: u32,
     /// Settings keys this build doesn't model (a newer client's field), carried through a
     /// load→save round-trip untouched — [`crate::profiles::SettingsOverlay`]'s `extra`
     /// pattern extended to the globals. Without it, every whole-file writer of this store
@@ -1667,13 +1745,13 @@ impl Settings {
     /// The `codec` setting as a `quic::CODEC_*` preference bit (`0` = auto).
     pub fn preferred_codec(&self) -> u8 {
         match self.codec.as_str() {
-            "h264" | "avc" => punktfunk_core::quic::CODEC_H264,
-            "hevc" | "h265" => punktfunk_core::quic::CODEC_HEVC,
-            "av1" => punktfunk_core::quic::CODEC_AV1,
+            "h264" | "avc" => yunhuan_core::quic::CODEC_H264,
+            "hevc" | "h265" => yunhuan_core::quic::CODEC_HEVC,
+            "av1" => yunhuan_core::quic::CODEC_AV1,
             // The wired-LAN wavelet codec: preference-only by design (resolve_codec never
             // auto-picks it), and harmless on a build/device that doesn't advertise the
             // bit — the ladder falls back to HEVC.
-            "pyrowave" => punktfunk_core::quic::CODEC_PYROWAVE,
+            "pyrowave" => yunhuan_core::quic::CODEC_PYROWAVE,
             _ => 0,
         }
     }
@@ -1726,6 +1804,7 @@ impl Default for Settings {
             match_window: false,
             last_window_w: 0,
             last_window_h: 0,
+            wall_fps: 15,
             extra: BTreeMap::new(),
         }
     }
@@ -1995,10 +2074,10 @@ mod tests {
         assert_eq!(s.audio_channels, 6);
         assert!(s.mic_enabled);
         assert_eq!(s.decoder, "hardware");
-        assert_eq!(s.preferred_codec(), punktfunk_core::quic::CODEC_AV1);
+        assert_eq!(s.preferred_codec(), yunhuan_core::quic::CODEC_AV1);
         let mut pw = s.clone();
         pw.codec = "pyrowave".into();
-        assert_eq!(pw.preferred_codec(), punktfunk_core::quic::CODEC_PYROWAVE);
+        assert_eq!(pw.preferred_codec(), yunhuan_core::quic::CODEC_PYROWAVE);
         assert_eq!(s.adapter, "NVIDIA GeForce RTX 4080");
         assert!(s.hdr_enabled);
         // The old shell's `show_hud` lands on `show_stats` (the user's preference survives).
@@ -2173,6 +2252,7 @@ mod tests {
                 pinned_profiles: vec!["bbbbbbbbbbbb".into()],
                 id: Some("11111111-2222-4333-8444-555555555555".into()),
                 wg: None,
+                last_mode: None,
             }],
         };
         // What `persist_host` builds: a trust decision, nothing else.
@@ -2282,6 +2362,7 @@ mod tests {
                 pinned_profiles: vec!["bbbbbbbbbbbb".into()],
                 id: Some("11111111-2222-4333-8444-555555555555".into()),
                 wg: None,
+                last_mode: None,
             }],
         };
         // The re-pair: same box, same address, a certificate the client has never seen.

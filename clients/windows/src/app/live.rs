@@ -16,7 +16,7 @@
 use pf_client_core::session::{LatchGrid, SessionEvent, SessionHandle, SessionParams};
 use pf_client_core::trust;
 use pf_client_core::video::{DecodedImage, csc_rows};
-use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
+use yunhuan_core::config::{CompositorPref, GamepadPref, Mode};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,7 +50,7 @@ pub(crate) struct LiveTile {
     /// The live session's connector, stashed from the `Connected` event — group control
     /// sends input through it, and the enlarged view re-targets its bitrate through it
     /// (`SetBitrate`, no reconnect). `None` until connected.
-    pub(crate) connector: Mutex<Option<Arc<punktfunk_core::client::NativeClient>>>,
+    pub(crate) connector: Mutex<Option<Arc<yunhuan_core::client::NativeClient>>>,
     /// The converter's downsample cap, live-switchable: [`PREVIEW_WIDTH`] on the grid,
     /// [`ENLARGED_CAP`] while the tile is enlarged in the group-control overlay.
     pub(crate) cap: AtomicU32,
@@ -149,7 +149,10 @@ fn planes_to_bgra_scaled(
             for i in 0..3 {
                 let c = m[2 - i]; // B, then G, then R
                 let x = c[0] * fy + c[1] * fu + c[2] * fv + c[3];
-                out.push((x.clamp(0.0, 1.0) * 255.0).round() as u8);
+                // `+ 0.5` then a SATURATING `as u8` equals clamp(0,1)+round() on this
+                // domain — without the per-pixel libcall (`roundf` dominates the pass on
+                // the x86-64 baseline, where f32::round is not an instruction).
+                out.push((x * 255.0 + 0.5) as u8);
             }
             out.push(255);
         }
@@ -166,6 +169,15 @@ fn planes_to_bgra_scaled(
 /// enlarged group-control view runs its tile at [`ENLARGED_CAP`] instead.
 pub(crate) const PREVIEW_WIDTH: u32 = 640;
 
+/// The wall's per-tile frame rate, validated against the hosts-page picker's 5/10/15 — the
+/// settings file is hand-editable, so anything else falls back to the 15 fps default.
+pub(crate) fn validated_wall_fps(s: &crate::trust::Settings) -> u32 {
+    match s.wall_fps {
+        5 | 10 | 15 => s.wall_fps,
+        _ => 15,
+    }
+}
+
 /// Start one host's preview session (+ its WG relay when the host is WG-mode; `relay` is the
 /// pre-allocated consecutive loopback pair). `notify` fires (off the UI thread) whenever the
 /// tile's status/dead changes — the shell bumps its re-render counter from it. Returns the
@@ -175,6 +187,7 @@ pub(crate) fn start_tile(
     relay: Option<(u16, u16)>,
     bitrate_kbps: u32,
     cap: u32,
+    fps: u32,
     identity: (String, String),
     notify: Arc<dyn Fn() + Send + Sync>,
 ) -> std::result::Result<Arc<LiveTile>, String> {
@@ -213,7 +226,7 @@ pub(crate) fn start_tile(
                     }
                 })
                 .map_err(|e| format!("中继线程：{e}"))?;
-            punktfunk_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
+            yunhuan_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
             ("127.0.0.1".to_string(), lq)
         }
         (Some(_), None) => return Err("WG 端口对耗尽".to_string()),
@@ -221,20 +234,21 @@ pub(crate) fn start_tile(
     };
 
     // The tile must show the host's REAL desktop, not re-flow it: request the mode the last
-    // session actually ran at (learned into the record by the session's Welcome), capped to
-    // 30 Hz for a preview. First-ever contact falls back to 1080p — a plain desktop mode
-    // every host takes. (Requesting a small mode here used to RESIZE the host's virtual
-    // display to 640×360, which is why the wall never showed the full desktop.)
+    // session actually ran at (learned into the record by the session's Welcome), at the
+    // operator's wall frame rate (`fps`, the picker's 5/10/15). First-ever contact falls
+    // back to 1080p — a plain desktop mode every host takes. (Requesting a small mode here
+    // used to RESIZE the host's virtual display to 640×360, which is why the wall never
+    // showed the full desktop.)
     let tile_mode = match host.last_mode {
         Some((w, h, _)) if w >= 640 && h >= 360 => Mode {
             width: w,
             height: h,
-            refresh_hz: 30,
+            refresh_hz: fps,
         },
         _ => Mode {
             width: 1920,
             height: 1080,
-            refresh_hz: 30,
+            refresh_hz: fps,
         },
     };
     let tile = Arc::new(LiveTile {
@@ -262,7 +276,7 @@ pub(crate) fn start_tile(
         audio_format: "opus".into(),
         // Prefer AV1 (rav1d is multi-threaded; single-threaded openh264 could not hold
         // 1440p30 — the backlog lag). Hosts without AV1 fall back to H.264 as before.
-        preferred_codec: punktfunk_core::quic::CODEC_AV1,
+        preferred_codec: yunhuan_core::quic::CODEC_AV1,
         exclude_codecs: 0,
         // 8-bit SDR only — a preview tile is small, and 10-bit/HDR would buy nothing.
         video_caps: 0,
@@ -407,7 +421,12 @@ pub(crate) fn start_tile(
                     }
                     if let DecodedImage::Cpu(planar) = newest.image {
                         let cap = tile.cap.load(Ordering::Relaxed);
-                        *tile.latest.lock().unwrap() = Some(i420_to_bgra(&planar, cap));
+                        // Convert BEFORE locking `latest`: in `*lock() = Some(convert(...))`
+                        // the guard lives to the end of the statement, so the whole CSC pass
+                        // ran with the mutex HELD — back-to-back frames kept it locked ~100%
+                        // of the time and the UI's `draw_tile` starved on it (the freeze).
+                        let converted = i420_to_bgra(&planar, cap);
+                        *tile.latest.lock().unwrap() = Some(converted);
                     }
                 }
             })
@@ -434,7 +453,7 @@ pub(crate) fn stop_tile(tile: &LiveTile) {
 /// Queue one input event toward this tile's host (group control). `false` when the tile is
 /// not connected yet (or the queue is gone) — the caller treats that as a no-op, not an
 /// error worth surfacing per event.
-pub(crate) fn send_input(tile: &LiveTile, ev: &punktfunk_core::input::InputEvent) -> bool {
+pub(crate) fn send_input(tile: &LiveTile, ev: &yunhuan_core::input::InputEvent) -> bool {
     tile.connector
         .lock()
         .unwrap()
@@ -479,6 +498,21 @@ mod tests {
             assert!(px[0].abs_diff(px[1]) <= 1, "B {} G {}", px[0], px[1]);
             assert!(px[1].abs_diff(px[2]) <= 1, "G {} R {}", px[1], px[2]);
             assert_eq!(px[3], 255);
+        }
+    }
+
+    /// The wall-fps picker offers exactly 5/10/15; a hand-edited store holding anything
+    /// else must fall back to the 15 fps default rather than request a nonsense mode.
+    #[test]
+    fn wall_fps_validates_to_the_picker_tiers() {
+        let mut s = crate::trust::Settings::default();
+        for fps in [5u32, 10, 15] {
+            s.wall_fps = fps;
+            assert_eq!(super::validated_wall_fps(&s), fps);
+        }
+        for fps in [0u32, 1, 30, 60, u32::MAX] {
+            s.wall_fps = fps;
+            assert_eq!(super::validated_wall_fps(&s), 15, "fps {fps}");
         }
     }
 

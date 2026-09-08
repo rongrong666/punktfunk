@@ -1,23 +1,21 @@
 //! The hosts page: saved hosts as tap-to-connect tiles in a responsive grid, with a
-//! per-host "…" menu (connect / speed test / edit / forget) and a manual connect entry
-//! (with a WireGuard-mode option) — the same card layout as the Linux and Apple clients.
-//! This build has no mDNS discovery, no PIN pairing and no game library.
+//! per-host "…" menu (connect / edit / forget) and a manual connect entry.
+//! WireGuard is the ONLY connect path in this build: no mDNS discovery, no LAN direct
+//! connect, no PIN pairing, no game library, no Wake-on-LAN.
 
-use super::connect::{initiate, initiate_waking};
+use super::connect::initiate;
 use super::group_input;
 use super::live;
 use super::speed::SpeedState;
 use super::style::*;
 use super::{AppCtx, Screen, Shared, Svc, Target};
 use crate::trust::{mint_pending_fp, KnownHost, KnownHosts, WgPeer};
-use std::collections::HashMap;
 use std::sync::Arc;
 use windows_reactor::*;
 
 /// Overflow-menu item labels — `on_item_clicked` reports the clicked item by its text.
 const MENU_CONNECT: &str = "连接";
 const MENU_SPEED: &str = "测试网络速度\u{2026}";
-const MENU_WAKE: &str = "唤醒主机";
 /// One entry for every per-host property (name, address, MAC, clipboard sharing) — the
 /// Apple client's add/edit sheet. A menu item per field read as clutter and buried the ones
 /// that matter.
@@ -64,9 +62,6 @@ const TILE_GAP: f64 = 12.0;
 #[derive(Clone)]
 pub(crate) struct HostsProps {
     pub(crate) svc: Svc,
-    /// Saved hosts proven reachable by the periodic QUIC probe (keyed by `fp_hex`), driving
-    /// the Online pip.
-    pub(crate) probed: HashMap<String, bool>,
     pub(crate) status: String,
     pub(crate) forget: Option<(String, String)>,
     pub(crate) rename: Option<(String, String)>,
@@ -105,7 +100,6 @@ impl PartialEq for HostsProps {
     fn eq(&self, other: &Self) -> bool {
         // Setters are identity-stable; only the value fields drive re-render.
         self.svc == other.svc
-            && self.probed == other.probed
             && self.status == other.status
             && self.forget == other.forget
             && self.rename == other.rename
@@ -313,7 +307,8 @@ fn host_tile(
     if let Some(m) = menu {
         // The "⋯" rides a small translucent-dark chip: over live video a theme-coloured
         // button glyph (dark in light theme) vanishes, so its foreground is forced white
-        // and the chip guarantees contrast against any picture.
+        // and the chip guarantees contrast against any picture. The chip's radius/padding
+        // track the button at half size (16px).
         children.push(
             border(m.foreground(Color {
                 a: 255,
@@ -327,8 +322,8 @@ fn host_tile(
                 g: 10,
                 b: 14,
             })
-            .corner_radius(10.0)
-            .padding(edges(2.0, 0.0, 2.0, 0.0))
+            .corner_radius(5.0)
+            .padding(edges(1.0, 0.0, 1.0, 0.0))
             .horizontal_alignment(HorizontalAlignment::Right)
             .vertical_alignment(VerticalAlignment::Top)
             .margin(edges(0.0, 8.0, 8.0, 0.0))
@@ -414,6 +409,9 @@ fn open_control_window(
         // control window, which is what lets the client mirror its position onto the other
         // ticked hosts in 群控 (capture mode pins the pointer and nothing can be mirrored).
         p.overrides.mouse_mode = Some("desktop".to_string());
+        // No stats HUD in the control window — it's an operations console, not a
+        // diagnostics view (operator ask 2026-09-07).
+        p.overrides.stats_verbosity = Some(pf_client_core::trust::StatsVerbosity::Off);
         let (w, h) = host
             .last_mode
             .map(|(w, h, _)| (Some(w), Some(h)))
@@ -433,7 +431,7 @@ fn open_control_window(
     let child = crate::spawn::SessionChild::default();
     *ctx.shared.session.lock().unwrap() = child.clone();
     // The mirror hooks identify the control window by the session's title prefix
-    // ("Punktfunk · …") — no exact-title bookkeeping needed.
+    // ("云环云电脑 · …") — no exact-title bookkeeping needed.
     ctx.shared.group.lock().unwrap().control_window = Some(key.clone());
     let (c, swr) = (ctx.clone(), set_wall_rev.clone());
     let key2 = key.clone();
@@ -800,10 +798,9 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     // would connect to the empty mount-time value. Mirror every keystroke into this stable ref (the
     // pair-screen PIN pattern). `manual` still drives the text box's displayed value.
     let manual_live = cx.use_ref(String::new());
-    // The WireGuard add-mode drafts, same live-ref mirror pattern as `manual_live`: the
-    // toggle's truth, the typed server public key, and THIS machine's generated keypair
-    // (private stays in the saved record; the public half is shown for the host admin).
-    let wg_live = cx.use_ref(false);
+    // The WireGuard add drafts, same live-ref mirror pattern as `manual_live`: the typed
+    // server public key, and THIS machine's generated keypair (private stays in the saved
+    // record; the public half is shown for the host admin). WG is the only connect path.
     let wg_pubkey_live = cx.use_ref(String::new());
     let wg_keypair_live = cx.use_ref(Option::<(String, String)>::None);
     // "Add host" modal open state lives in ROOT (see `HostsProps`).
@@ -903,7 +900,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     body.push(
         grid((
             vstack((
-                text_block("Punktfunk").font_size(30.0).bold(),
+                text_block("云环云电脑").font_size(30.0).bold(),
                 text_block("从网络中的主机串流。")
                     .wrap()
                     .foreground(ThemeRef::SecondaryText),
@@ -944,6 +941,60 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         }
                     })
                     .into(),
+                );
+                // 屏幕墙帧率:5/10/15 三档,即每个预览瓦片请求的刷新率。写回全局设置;
+                // 屏幕墙运行中改动立即重启整墙生效(start_wall 会先停掉旧批次),否则下次
+                // 启动屏幕墙时生效。当前档在菜单里带 ✓ 前缀,重复点选不重启。
+                let cur_fps = super::live::validated_wall_fps(&ctx.settings.lock().unwrap());
+                actions.push(
+                    button(format!("{cur_fps} fps"))
+                        .tooltip("屏幕墙每路预览的帧率(5/10/15)——运行中改动会重启屏幕墙生效")
+                        .automation_name("屏幕墙帧率")
+                        .menu_flyout(
+                            [5u32, 10, 15]
+                                .into_iter()
+                                .map(|f| {
+                                    menu_item(if f == cur_fps {
+                                        format!("✓ {f} fps")
+                                    } else {
+                                        format!("{f} fps")
+                                    })
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                        .on_item_clicked({
+                            let (c, st, swr) =
+                                (ctx.clone(), set_status.clone(), props.set_wall_rev.clone());
+                            let (shr, rev) = (props.set_hosts_rev.clone(), props.hosts_rev);
+                            move |item: String| {
+                                let Some(fps) = item
+                                    .trim_start_matches("✓ ")
+                                    .strip_suffix(" fps")
+                                    .and_then(|n| n.parse::<u32>().ok())
+                                else {
+                                    return;
+                                };
+                                if fps == cur_fps {
+                                    return;
+                                }
+                                {
+                                    // Load-modify-save off the file (the speed test's
+                                    // discipline): another writer may have moved it under
+                                    // this snapshot.
+                                    let mut s = c.settings.lock().unwrap();
+                                    *s = crate::trust::Settings::load();
+                                    s.wall_fps = fps;
+                                    s.save();
+                                }
+                                // A live wall takes the new rate NOW — start_wall stops the
+                                // old batch before spinning the new one.
+                                if c.shared.wall.lock().unwrap().is_some() {
+                                    super::wall::start_wall(&c, &st, &swr);
+                                }
+                                shr.call(rev + 1);
+                            }
+                        })
+                        .into(),
                 );
                 // 群控 controls: 全选 ticks every saved host, 群控 switches the enlarged
                 // view's input between "only this machine" and "every ticked machine". Both
@@ -1113,15 +1164,9 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 launch: None,
                 wg: k.wg.is_some(),
             };
-            // Online = proven reachable by the last probe sweep. A WireGuard host's QUIC
-            // port only listens on the tunnel's loopback end, so a direct probe can never
-            // reach it — those tiles carry no presence pip at all.
-            let online = if k.wg.is_some() {
-                None
-            } else {
-                Some(props.probed.get(&k.fp_hex).copied().unwrap_or(false))
-            };
-            let can_wake = online == Some(false) && !k.mac.is_empty();
+            // A WireGuard host's QUIC port only listens on the tunnel's loopback end, so no
+            // direct probe could ever reach it — and WG is the only connect path in this
+            // build, so tiles carry no presence pip (and no probe sweep runs — see mod.rs).
             let menu = {
                 let (svc, target) = (props.svc.clone(), target.clone());
                 let (sf, sr) = (set_forget.clone(), set_rename.clone());
@@ -1133,6 +1178,14 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 button("")
                     .icon(Symbol::More)
                     .subtle()
+                    // Half the stock icon-button size: 14→7 glyph, 32→16 box, zero padding
+                    // (the default ~11px side padding would clip the glyph in a 16px box).
+                    .font_size(7.0)
+                    .width(16.0)
+                    .height(16.0)
+                    .min_width(16.0)
+                    .min_height(16.0)
+                    .padding(edges(0.0, 0.0, 0.0, 0.0))
                     .tooltip("更多选项")
                     .automation_name("更多选项")
                     .menu_flyout({
@@ -1148,10 +1201,6 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         // WireGuard host only exposes inside the tunnel — skip it there.
                         if k.wg.is_none() {
                             items.push(menu_item(MENU_SPEED));
-                        }
-                        // An explicit wake only when the host is offline and we have a MAC.
-                        if can_wake {
-                            items.push(menu_item(MENU_WAKE));
                         }
 
                         items.push(menu_separator());
@@ -1216,7 +1265,6 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         MENU_CONNECT => {
                             initiate(&svc.ctx, target.clone(), &svc.set_screen, &svc.set_status)
                         }
-                        MENU_WAKE => crate::wol::wake(&target.mac, target.addr.parse().ok()),
                         MENU_SPEED => {
                             *svc.ctx.shared.target.lock().unwrap() = target.clone();
                             // New run: invalidate any still-in-flight probe, reset the screen.
@@ -1307,15 +1355,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 } else {
                     (
                         Some(Box::new(move || {
-                            // Saved host with a known MAC that isn't advertising: fire a wake
-                            // packet and DIAL IMMEDIATELY — mDNS absence ≠ unreachable (a
-                            // routed/Tailscale host never advertises here); only a failed dial
-                            // falls into the "Waking…" wait. An online host dials straight away.
-                            if can_wake {
-                                initiate_waking(&ctx2, target.clone(), &ss, &st);
-                            } else {
-                                initiate(&ctx2, target.clone(), &ss, &st);
-                            }
+                            initiate(&ctx2, target.clone(), &ss, &st)
                         })),
                         None,
                     )
@@ -1370,8 +1410,15 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     button("")
                         .icon(Symbol::More)
                         .subtle()
-                        .tooltip("More options")
-                        .automation_name("More options")
+                        // Half size, same as the saved-host tile's "⋯" above.
+                        .font_size(7.0)
+                        .width(16.0)
+                        .height(16.0)
+                        .min_width(16.0)
+                        .min_height(16.0)
+                        .padding(edges(0.0, 0.0, 0.0, 0.0))
+                        .tooltip("更多选项")
+                        .automation_name("更多选项")
                         .menu_flyout({
                             let mut items = Vec::new();
                             items.push(menu_item(MENU_COPY_LINK));
@@ -1419,11 +1466,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     video_h,
                     Some(pinned_menu),
                     Some(Box::new(move || {
-                        if can_wake {
-                            initiate_waking(&ctx3, pinned_target.clone(), &ss3, &st3);
-                        } else {
-                            initiate(&ctx3, pinned_target.clone(), &ss3, &st3);
-                        }
+                        initiate(&ctx3, pinned_target.clone(), &ss3, &st3)
                     })),
                     // Profile shortcut tiles stay out of the group-control selection, the
                     // overlay button and direct control alike.
@@ -1488,8 +1531,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             manual_live.clone(),
             set_show_add.clone(),
         );
-        let (wg_live, wg_pubkey_live, wg_keypair_live) = (
-            wg_live.clone(),
+        let (wg_pubkey_live, wg_keypair_live) = (
             wg_pubkey_live.clone(),
             wg_keypair_live.clone(),
         );
@@ -1503,62 +1545,62 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 Some((a, p)) => (a.to_string(), p.parse().unwrap_or(9777)),
                 None => (text.to_string(), 9777),
             };
-            let wg = if *wg_live.borrow() {
-                // Validate the server key NOW (a bad key must not close the modal on a
-                // dead record), and use this machine's stable keypair (loaded from /
-                // minted into the config dir — one WG identity per device).
-                let server_pub = wg_pubkey_live.borrow().trim().to_string();
-                if let Err(e) = pf_wgtunnel::keys::parse_public_key(&server_pub) {
-                    st.call(format!("WireGuard 服务器公钥无效：{e}"));
-                    return;
-                }
-                let Some((client_priv, _)) =
-                    wg_keypair_live.borrow().clone().or_else(|| wg_machine_keypair())
-                else {
-                    st.call("无法生成本机 WireGuard 密钥（配置目录不可写）".to_string());
-                    return;
-                };
-                let peer = WgPeer {
-                    server_pub,
-                    client_priv,
-                };
-                // Persist the WG keys on this host's record (updating it in place when the
-                // address is already saved), so the next connect needs no dialog at all.
-                let mut known = KnownHosts::load();
-                // Repair stores written before pending ids existed: any host still on an
-                // empty fp gets a unique one FIRST, or the addr-match below and every
-                // fp-keyed menu (edit/forget/…) collapses all such hosts into one row.
-                if crate::trust::repair_pending_fps(&mut known) {
-                    let _ = known.save();
-                }
-                if let Some(h) = known
-                    .hosts
-                    .iter_mut()
-                    .find(|h| h.addr == addr && h.port == port)
-                {
-                    h.wg = Some(peer);
-                } else {
-                    // A saved-before-connect host still needs a unique row key: mint a
-                    // pending fp (learn_fp_by_addr swaps in the real one on first connect).
-                    let pending =
-                        mint_pending_fp(&format!("{addr}:{port}:{}", peer.client_priv));
-                    known.hosts.push(KnownHost {
-                        name: addr.clone(),
-                        addr: addr.clone(),
-                        port,
-                        fp_hex: pending,
-                        wg: Some(peer),
-                        ..Default::default()
-                    });
-                }
-                if let Err(e) = known.save() {
-                    st.call(format!("无法保存主机记录：{e}"));
-                    return;
-                }
-                true
-            } else {
-                false
+            // WireGuard is the ONLY connect path: the server key is required. Validate it NOW
+            // (a bad key must not close the modal on a dead record), and use this machine's
+            // stable keypair (loaded from / minted into the config dir — one WG identity per
+            // device).
+            let server_pub = wg_pubkey_live.borrow().trim().to_string();
+            if server_pub.is_empty() {
+                st.call("请填写服务器公钥（主机端 host.key.pub 的内容）".to_string());
+                return;
+            }
+            if let Err(e) = pf_wgtunnel::keys::parse_public_key(&server_pub) {
+                st.call(format!("WireGuard 服务器公钥无效：{e}"));
+                return;
+            }
+            let Some((client_priv, _)) =
+                wg_keypair_live.borrow().clone().or_else(|| wg_machine_keypair())
+            else {
+                st.call("无法生成本机 WireGuard 密钥（配置目录不可写）".to_string());
+                return;
             };
+            let peer = WgPeer {
+                server_pub,
+                client_priv,
+            };
+            // Persist the WG keys on this host's record (updating it in place when the
+            // address is already saved), so the next connect needs no dialog at all.
+            let mut known = KnownHosts::load();
+            // Repair stores written before pending ids existed: any host still on an
+            // empty fp gets a unique one FIRST, or the addr-match below and every
+            // fp-keyed menu (edit/forget/…) collapses all such hosts into one row.
+            if crate::trust::repair_pending_fps(&mut known) {
+                let _ = known.save();
+            }
+            if let Some(h) = known
+                .hosts
+                .iter_mut()
+                .find(|h| h.addr == addr && h.port == port)
+            {
+                h.wg = Some(peer);
+            } else {
+                // A saved-before-connect host still needs a unique row key: mint a
+                // pending fp (learn_fp_by_addr swaps in the real one on first connect).
+                let pending =
+                    mint_pending_fp(&format!("{addr}:{port}:{}", peer.client_priv));
+                known.hosts.push(KnownHost {
+                    name: addr.clone(),
+                    addr: addr.clone(),
+                    port,
+                    fp_hex: pending,
+                    wg: Some(peer),
+                    ..Default::default()
+                });
+            }
+            if let Err(e) = known.save() {
+                st.call(format!("无法保存主机记录：{e}"));
+                return;
+            }
             sa.call(false);
             initiate(
                 &ctx2,
@@ -1572,7 +1614,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     mgmt_port: None,
                     profile: None,
                     launch: None,
-                    wg,
+                    wg: true,
                 },
                 &ss,
                 &st,
@@ -1594,15 +1636,15 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
         scroll_view(vstack((
             text_block("添加主机").font_size(20.0).bold(),
             text_block(
-                "输入主机的 IP 地址或名称。仅在使用非默认端口时才附加 :port\
-                 （默认端口为 9777）。",
+                "输入主机的公网地址或域名。仅在使用非默认端口时才附加 :port\
+                 （默认端口为 9777）。WireGuard 是唯一连接方式：服务器公钥必填。",
             )
             .font_size(13.0)
             .wrap()
             .foreground(ThemeRef::SecondaryText),
             text_box(manual)
                 .header("地址")
-                .placeholder_text("192.168.1.20  or  my-pc.local")
+                .placeholder_text("203.0.113.10  or  host.example.com")
                 .on_text_changed({
                     let live = manual_live.clone();
                     move |s: String| {
@@ -1611,16 +1653,8 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     }
                 })
                 .margin(edges(0.0, 6.0, 0.0, 0.0)),
-            ToggleSwitch::new(false)
-                .header("WireGuard 模式（公网串流，只需一个 UDP 端口）")
-                .on_content("开")
-                .off_content("关")
-                .on_toggled({
-                    let live = wg_live.clone();
-                    move |v: bool| live.set(v)
-                }),
             text_box("")
-                .header("服务器公钥（仅 WireGuard 模式）")
+                .header("服务器公钥（必填）")
                 .placeholder_text("主机端 pf-wgtunnel genkey 生成的 .pub 内容")
                 .on_text_changed({
                     let live = wg_pubkey_live.clone();

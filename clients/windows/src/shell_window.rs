@@ -29,7 +29,7 @@ fn shell_hwnd() -> Option<HWND> {
                 return Some(h);
             }
         }
-        let h = FindWindowW(None, windows::core::w!("Punktfunk"));
+        let h = FindWindowW(None, windows::core::w!("云环云电脑"));
         if h.0.is_null() {
             return None;
         }

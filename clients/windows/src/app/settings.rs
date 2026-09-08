@@ -21,7 +21,7 @@ use pf_client_core::profiles::{ProfilesFile, StreamProfile};
 // shared table exists to prevent — which is why this row has no `const` beside AUDIO_CHANNELS.
 use pf_client_core::session::AUDIO_FORMATS;
 use pf_client_core::trust::StatsVerbosity;
-use punktfunk_core::config::GamepadPref;
+use yunhuan_core::config::GamepadPref;
 use std::sync::Arc;
 use windows_reactor::*;
 
@@ -35,7 +35,7 @@ const RESOLUTIONS: &[(u32, u32)] = &[
 ];
 /// `0` = the display's native refresh, resolved at connect.
 const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
-/// Render-scale multipliers (persisted as f64; mirrors [`punktfunk_core::render_scale::PRESETS`]).
+/// Render-scale multipliers (persisted as f64; mirrors [`yunhuan_core::render_scale::PRESETS`]).
 /// `1.0` = Native. Applied at connect and each match-window resize.
 const RENDER_SCALES: &[f64] = &[0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
@@ -858,9 +858,6 @@ pub(crate) fn settings_page(
     let comp_combo = setting_combo(ctx, scope, (rev, set_rev), comp_names, comp_i, |s, i| {
         s.compositor = COMPOSITORS[i].0.to_string();
     });
-    let auto_wake_toggle = setting_toggle(ctx, scope, (rev, set_rev), s.auto_wake, |s, on| {
-        s.auto_wake = on
-    });
     let fullscreen_toggle = setting_toggle(
         ctx,
         scope,
@@ -1130,7 +1127,7 @@ pub(crate) fn settings_page(
     // screen previously showed no version at all). CARGO_PKG_VERSION is the workspace version, baked
     // in at compile time.
     let about_identity = vstack((
-        text_block("Punktfunk").font_size(20.0).semibold(),
+        text_block("云环云电脑").font_size(20.0).semibold(),
         text_block(concat!("版本 ", env!("CARGO_PKG_VERSION")))
             .font_size(12.0)
             .foreground(ThemeRef::SecondaryText),
@@ -1618,20 +1615,7 @@ pub(crate) fn settings_page(
                     over.fullscreen_on_stream,
                     fullscreen_toggle,
                     "会话开始时进入全屏；F11 或 Alt+Enter 可随时切回。",
-                )]
-                .into_iter()
-                // Auto-wake is about this host and this network, not about "Game vs Work" —
-                // it stays global in v1 (design §3, tier H/G).
-                .chain((!profile_mode).then(|| {
-                    described_labeled(
-                        "连接时自动唤醒",
-                        auto_wake_toggle,
-                        "连接到离线的已保存主机时，自动发送网络唤醒并\
-                         等待其启动。如果 VPN 后的主机误显示为离线，\
-                         可关闭此项。",
-                    )
-                }))
-                .collect(),
+                )],
                 None,
             );
             out.extend(group(
@@ -1940,7 +1924,7 @@ pub(crate) fn settings_page(
         Some(err) => border(
             InfoBar::new("你的更改不会被保存")
                 .message(format!(
-                    "Punktfunk 无法写入其设置文件夹，此页面上的任何更改在重启后\
+                    "云环云电脑 无法写入其设置文件夹，此页面上的任何更改在重启后\
                      都会丢失。{err}"
                 ))
                 .error()

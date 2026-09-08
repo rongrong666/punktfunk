@@ -39,10 +39,22 @@ mod spawn;
 mod trust;
 
 #[cfg(windows)]
-mod wol;
-
-#[cfg(windows)]
 fn main() {
+    // punktfunk→yunhuan env bridge first (see yunhuan_core::env).
+    yunhuan_core::env::apply_legacy_env_prefix();
+    // Startup-latency reference point for the "busy cursor" reports, and the record of what
+    // was measured chasing them (2026-08-27, this machine): the AppStarting spinner after a
+    // launch is NOT startup slowness — the shell window is visible+foreground ~0.35 s after
+    // process start and WaitForInputIdle returns at ~0.1 s, yet the spinner persists ~5.5 s
+    // (or until a REAL mouse move). This is the known WinUI 3 platform bug (microsoft/
+    // WinUI-Gallery#1012 — every WinUI 3 app, including Microsoft's own gallery). Nothing the
+    // process can do ends it early; all tested: PeekMessage on main, own-process SetCursor,
+    // zero-delta and real SendInput moves, WM_SETCURSOR to the hovered window,
+    // SetForegroundWindow, a re-exec parent that exits instantly (the feedback follows the GUI
+    // grandchild), and SetSystemCursor on OCR_APPSTARTING. Only real hardware input or the
+    // shell's ~5 s timeout clears it. The `startup:` log lines below (plus the log's own
+    // timestamps) remain so any future "slow startup" report can be quantified from the log.
+    let started = std::time::Instant::now();
     // With #![windows_subsystem = "windows"] the process starts with no console, so the GUI/MSIX
     // launch is window-free. AttachConsole only binds to an ALREADY-EXISTING parent console (it
     // never creates one), so when launched from a terminal — `--headless`/`--discover` — stdout and
@@ -55,7 +67,7 @@ fn main() {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     set_app_user_model_id();
-    punktfunk_core::tls::install_default_provider();
+    yunhuan_core::tls::install_default_provider();
 
     // Everything logs to stderr AND `%LOCALAPPDATA%\punktfunk\logs\client.log` (see [`logfile`]):
     // a GUI/MSIX launch has no console, so without the file the client side of any field report
@@ -137,6 +149,10 @@ fn main() {
         tracing::error!(error = %e, "Windows App SDK bootstrap failed");
         std::process::exit(1);
     }
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "startup: Windows App SDK bootstrap done (XAML init next)"
+    );
     // The shared SDL gamepad service (pf-client-core). The shell only enumerates pads (Settings
     // list) and persists the pin; the spawned punktfunk-session runs the SAME service and does the
     // actual forwarding — so, unlike the old shell fork, we never `attach()` here. Idle it stays
@@ -172,7 +188,7 @@ fn set_app_user_model_id() {
     // SAFETY: `SetCurrentProcessExplicitAppUserModelID` takes a static wide literal.
     unsafe {
         // Must stay in sync with pf-presenter's win32.rs, or the windows stop grouping.
-        let _ = SetCurrentProcessExplicitAppUserModelID(windows::core::w!("unom.punktfunk.client"));
+        let _ = SetCurrentProcessExplicitAppUserModelID(windows::core::w!("unom.yunhuan.client"));
     }
 }
 

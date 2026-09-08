@@ -18,7 +18,7 @@
 //! their own screen, which is exactly what "do the same thing on all of them" means.
 
 use super::{Shared, live};
-use punktfunk_core::input::{InputEvent, InputKind};
+use yunhuan_core::input::{InputEvent, InputKind};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -41,7 +41,7 @@ pub(crate) struct GroupState {
     /// card face's enter/exit handlers). With 群控 on this makes the grid itself a control
     /// surface: keys/wheel broadcast while the pointer rides any selected tile.
     pub(crate) pointer_tile: Option<String>,
-    /// The open 主控 control window's host id + its exact window title ("Punktfunk · name").
+    /// The open 主控 control window's host id + its exact window title ("云环云电脑 · name").
     /// With 群控 on, input aimed at that window is mirrored onto every OTHER ticked host —
     /// the 连连控 "放大主视图同步" behaviour: the control host gets input natively from its
     /// own session, the mirrors reach the rest.
@@ -301,7 +301,7 @@ pub(crate) fn mirror_targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
 #[cfg(windows)]
 #[derive(PartialEq)]
 enum Foreground {
-    /// The shell (title "Punktfunk") — grid tiles control via their own reactor handlers.
+    /// The shell (title "云环云电脑") — grid tiles control via their own reactor handlers.
     Shell,
     /// The 主控 control session window (its recorded title).
     Control,
@@ -327,12 +327,12 @@ fn foreground_title() -> String {
 #[cfg(windows)]
 fn foreground() -> Foreground {
     let title = foreground_title();
-    if title == "Punktfunk" {
+    if title == "云环云电脑" {
         return Foreground::Shell;
     }
-    // Session windows are titled "Punktfunk · …" (the shell is exactly "Punktfunk", matched
+    // Session windows are titled "云环云电脑 · …" (the shell is exactly "云环云电脑", matched
     // above). The session appends the live mode to its title, so this is a PREFIX match.
-    if title.starts_with("Punktfunk · ") {
+    if title.starts_with("云环云电脑 · ") {
         return Foreground::Control;
     }
     Foreground::Other
@@ -357,7 +357,7 @@ fn control_client_rect() -> Option<(i32, i32, u32, u32)> {
         unsafe {
             let mut buf = [0u16; 256];
             let n = GetWindowTextW(hwnd, &mut buf);
-            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).starts_with("Punktfunk · ")
+            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).starts_with("云环云电脑 · ")
             {
                 FOUND.with(|f| f.set(hwnd.0 as usize));
                 return BOOL(0); // found — stop enumerating

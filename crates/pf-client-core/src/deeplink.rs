@@ -150,7 +150,12 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
         return Err(ParseError::TooLong);
     }
     let (scheme, rest) = url.split_once("://").ok_or(ParseError::NotOurScheme)?;
-    if !scheme.eq_ignore_ascii_case("punktfunk") && !scheme.eq_ignore_ascii_case("pf") {
+    // `punktfunk` and the `pf` alias: the pre-rename spellings, accepted forever so links shared
+    // by an older build keep resolving.
+    if !scheme.eq_ignore_ascii_case("yunhuan")
+        && !scheme.eq_ignore_ascii_case("punktfunk")
+        && !scheme.eq_ignore_ascii_case("pf")
+    {
         return Err(ParseError::NotOurScheme);
     }
     // A fragment is never part of this grammar; drop it rather than folding it into the last
@@ -241,12 +246,13 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
 }
 
 impl DeepLink {
-    /// The canonical URL for this link — always `punktfunk://`, never the `pf://` alias.
+    /// The canonical URL for this link — always `yunhuan://`, never the `pf://` alias.
     /// Self-emitted links carry the stable id AND `host`+`fp`, so a shortcut written today
-    /// still resolves after a reinstall wipes the store (§2, §5).
+    /// still resolves after a reinstall wipes the store (§2, §5). (The parser still accepts
+    /// the pre-rename `punktfunk://` scheme, so links shared by an older build keep working.)
     pub fn to_url(&self) -> String {
         let mut s = format!(
-            "punktfunk://{}/{}",
+            "yunhuan://{}/{}",
             self.route.as_str(),
             encode(&self.host_ref)
         );
@@ -697,7 +703,7 @@ mod tests {
         let url = link.to_url();
         assert_eq!(
             url,
-            "punktfunk://connect/11111111-2222-4333-8444-555555555555\
+            "yunhuan://connect/11111111-2222-4333-8444-555555555555\
              ?fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\
              &host=192.168.1.50:7777&launch=steam:570&profile=aaaaaaaaaaaa"
         );
@@ -719,7 +725,7 @@ mod tests {
         };
         assert!(link
             .to_url()
-            .starts_with("punktfunk://connect/Wohnzimmer%20PC?"));
+            .starts_with("yunhuan://connect/Wohnzimmer%20PC?"));
         assert_eq!(parse(&link.to_url()).unwrap(), link);
     }
 

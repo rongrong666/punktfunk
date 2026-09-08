@@ -57,12 +57,9 @@ mod wall;
 use crate::trust::{KnownHosts, Settings};
 use hosts::HostsProps;
 use pf_client_core::gamepad::GamepadService;
-use punktfunk_core::client::NativeClient;
 use speed::{SpeedProps, SpeedState};
-use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use windows_reactor::*;
 
 #[derive(Clone, PartialEq)]
@@ -72,9 +69,6 @@ pub(crate) enum Screen {
     /// The no-PIN "request access" wait: an identified connect is in flight, parked by the host
     /// until the operator approves this device in its console. Cancelable.
     RequestAccess,
-    /// Wake-on-LAN "wait until up": a magic packet was sent to an offline saved host and we're
-    /// probing for it to come back (re-sending periodically) before dialing. Cancelable.
-    Waking,
     Stream,
     Settings,
     /// Open-source / third-party license notices (reached from Settings).
@@ -218,7 +212,7 @@ pub fn run(identity: (String, String), gamepad: GamepadService) -> windows_react
     // enlarged overlay being open — cheap no-ops otherwise).
     group_input::install(&ctx.shared);
     App::new()
-        .title("Punktfunk")
+        .title("云环云电脑")
         .inner_size(1000.0, 720.0)
         // A floor under every layout: below this the header/cards would clip rather than
         // reflow (the pages adapt down to it — see the hosts page's responsive grid).
@@ -245,13 +239,15 @@ fn apply_window_icon_when_ready() {
     };
     let _ = std::thread::Builder::new()
         .name("pf-window-icon".into())
-        // SAFETY: every call in this thread is a Win32 window/icon API taking either a static wide
-        // literal, a handle it just obtained and checked, or the module handle of this process; none
-        // of them dereference caller memory, and the loop gives up after 100 tries.
+        // SAFETY: every call in this thread is a Win32 window/icon/input API taking either a
+        // static wide literal, a handle it just obtained and checked, the module handle of this
+        // process, or a stack INPUT struct that outlives the synchronous call; none of them
+        // dereference caller memory, and the loop gives up after 100 tries.
         .spawn(|| unsafe {
             for _ in 0..100 {
-                let hwnd = FindWindowW(None, windows::core::w!("Punktfunk"));
+                let hwnd = FindWindowW(None, windows::core::w!("云环云电脑"));
                 if !hwnd.0.is_null() {
+                    tracing::info!("startup: shell window exists");
                     let module = GetModuleHandleW(None);
                     if module.0.is_null() {
                         return;
@@ -352,9 +348,9 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                 .ok();
         }
     });
-    // Saved-host reachability, keyed by `fp_hex`, refreshed by the probe sweep below. Root state
-    // (thread-driven → must be root to re-render — see the module docs), passed to the hosts page.
-    let (probed, set_probed) = cx.use_async_state(HashMap::<String, bool>::new());
+    // WireGuard-only build: no mDNS discovery and no LAN reachability sweep (a WG host's QUIC
+    // port only lives inside the tunnel, so a direct probe could never reach it). The tiles
+    // carry no presence pip.
 
     // Route an arriving link. Parsing, host and profile resolution and every refusal rule live
     // in the shared brain (`plan_from_link`); this is only the WinUI end — turn the outcome into
@@ -409,39 +405,26 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                         launch: None, // routed explicitly below (initiate_launch*)
                         wg: p.host.wg.is_some(),
                     };
-                    // With a MAC it takes the dial first wake path, so a sleeping host wakes
-                    // instead of erroring — exactly what clicking its tile would do. The
-                    // link's `launch=` id must reach the session (`--launch`) — this arm used
-                    // to drop it, so a game link opened a plain desktop session.
-                    match (p.launch.clone(), p.wake && !target.mac.is_empty()) {
-                        (Some(id), true) => {
-                            connect::initiate_launch_waking(
-                                &ctx,
-                                target,
-                                id,
-                                &set_screen,
-                                &set_status,
-                            );
-                        }
-                        (Some(id), false) => {
+                    // The link's `launch=` id must reach the session (`--launch`) — this arm used
+                    // to drop it, so a game link opened a plain desktop session. (No WoL in this
+                    // build: WireGuard is the only connect path, and a magic packet is LAN-only.)
+                    match p.launch.clone() {
+                        Some(id) => {
                             connect::initiate_launch(&ctx, target, id, &set_screen, &set_status);
                         }
-                        (None, true) => {
-                            connect::initiate_waking(&ctx, target, &set_screen, &set_status)
-                        }
-                        (None, false) => connect::initiate(&ctx, target, &set_screen, &set_status),
+                        None => connect::initiate(&ctx, target, &set_screen, &set_status),
                     }
                 }
                 // Known but never pinned, or not known at all: this build has no PIN ceremony,
-                // so an untrusted link target is a dead end — point the user at WG mode.
+                // so an untrusted link target is a dead end — point the user at re-adding it.
                 Ok(PlanOutcome::ConfirmUnknown(u)) => {
                     let name = u.name.clone().unwrap_or_else(|| u.addr.clone());
                     refuse(format!(
-                        "{name} 尚未与本设备配对 —— 此版本已移除 PIN 配对流程，请用 WireGuard 模式手动添加。"
+                        "{name} 无法连接 —— 此版本仅支持 WireGuard 连接，请在客户端中手动添加（需要服务器公钥）。"
                     ));
                 }
                 Ok(PlanOutcome::Unsupported(route)) => refuse(format!(
-                    "Punktfunk 暂时无法打开 \u{201c}{}\u{201d} 链接。",
+                    "云环云电脑 暂时无法打开 \u{201c}{}\u{201d} 链接。",
                     route.as_str()
                 )),
                 Err(e) => refuse(e.message()),
@@ -478,54 +461,6 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                             published_rev = rev;
                             set_session_rev.call(rev);
                         }
-                    }
-                })
-                .ok();
-        }
-    });
-
-    // Periodic reachability sweep (spawned once): a saved host reached only over a routed network
-    // (Tailscale/VPN) never advertises on mDNS, so presence can't come from the discovery stream
-    // alone. This probes every saved host (bounded, trust-agnostic QUIC handshake — one thread each
-    // so a slow/unreachable host doesn't delay the rest) and mirrors the results into root state so
-    // the tiles get them as a prop; the pip then reads `advertising OR probed-reachable` — the
-    // display-side companion to the dial-first connect fix. The compare in `call` makes idle free.
-    cx.use_effect((), {
-        let set_probed = set_probed.clone();
-        let shared = ctx.shared.clone();
-        move || {
-            std::thread::Builder::new()
-                .name("pf-probe".into())
-                .spawn(move || {
-                    loop {
-                        // A spawned session/browse child is running: the shell is hidden
-                        // (nobody sees the pips) and one of these hosts is mid-stream —
-                        // probing it is pure noise. Sleep through and sweep after it ends.
-                        if shared.session.lock().unwrap().is_running() {
-                            std::thread::sleep(Duration::from_secs(12));
-                            continue;
-                        }
-                        let handles: Vec<_> = KnownHosts::load()
-                            .hosts
-                            .into_iter()
-                            .filter(|h| !h.addr.is_empty())
-                            .map(|h| {
-                                std::thread::spawn(move || {
-                                    (
-                                        h.fp_hex,
-                                        NativeClient::probe(
-                                            &h.addr,
-                                            h.port,
-                                            Duration::from_millis(2500),
-                                        ),
-                                    )
-                                })
-                            })
-                            .collect();
-                        let map: HashMap<String, bool> =
-                            handles.into_iter().filter_map(|h| h.join().ok()).collect();
-                        set_probed.call(map);
-                        std::thread::sleep(Duration::from_secs(12));
                     }
                 })
                 .ok();
@@ -647,7 +582,6 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
             hosts::hosts_page,
             HostsProps {
                 svc,
-                probed,
                 status,
                 forget,
                 rename,
@@ -665,11 +599,10 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                 set_wall_rev: set_wall_rev.clone(),
             },
         ),
-        // connecting_page / request_access_page / waking_page / settings_page / licenses_page /
+        // connecting_page / request_access_page / settings_page / licenses_page /
         // help_page use no hooks (they never touch `cx`), so calling them inline is sound.
         Screen::Connecting => connect::connecting_page(ctx, &status),
         Screen::RequestAccess => connect::request_access_page(ctx, &set_screen),
-        Screen::Waking => connect::waking_page(ctx, &set_screen),
         Screen::Settings => settings::settings_page(
             ctx,
             &set_screen,

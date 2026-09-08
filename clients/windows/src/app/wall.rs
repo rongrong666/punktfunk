@@ -80,8 +80,15 @@ pub(crate) fn start_wall(
         return;
     }
 
-    // Per-tile bitrate: the user's setting, clamped — N tiles share the link.
-    let bitrate = (ctx.settings.lock().unwrap().bitrate_kbps).clamp(800, 3_000);
+    // Per-tile bitrate: the user's setting, clamped — N tiles share the link. Frame rate:
+    // the operator's 5/10/15 wall pick (the hosts-page selector), validated.
+    let (bitrate, fps) = {
+        let s = ctx.settings.lock().unwrap();
+        (
+            s.bitrate_kbps.clamp(800, 3_000),
+            live::validated_wall_fps(&s),
+        )
+    };
 
     // One relay pair per WG host, allocated for the whole batch BEFORE any tile starts, so
     // two tiles can never probe-pick the same free pair (the race `alloc_relay_pair`
@@ -107,7 +114,7 @@ pub(crate) fn start_wall(
             let (shared, set) = (ctx.shared.clone(), set_wall_rev.clone());
             Arc::new(move || bump(&shared.wall_rev, &set))
         };
-        match live::start_tile(host, relay, bitrate, live::PREVIEW_WIDTH, ctx.identity.clone(), notify) {
+        match live::start_tile(host, relay, bitrate, live::PREVIEW_WIDTH, fps, ctx.identity.clone(), notify) {
             Ok(tile) => tiles.push(tile),
             Err(e) => failures.push(format!("{}：{e}", host.name)),
         }
@@ -179,12 +186,19 @@ pub(crate) fn restart_tile(ctx: &Arc<AppCtx>, host_id: &str, set_wall_rev: &Asyn
                 let (shared, set) = (ctx.shared.clone(), set_wall_rev.clone());
                 Arc::new(move || bump(&shared.wall_rev, &set))
             };
-            let bitrate = (ctx.settings.lock().unwrap().bitrate_kbps).clamp(800, 3_000);
+            let (bitrate, fps) = {
+                let s = ctx.settings.lock().unwrap();
+                (
+                    s.bitrate_kbps.clamp(800, 3_000),
+                    live::validated_wall_fps(&s),
+                )
+            };
             match live::start_tile(
                 &host,
                 relay,
                 bitrate,
                 live::PREVIEW_WIDTH,
+                fps,
                 ctx.identity.clone(),
                 notify,
             ) {

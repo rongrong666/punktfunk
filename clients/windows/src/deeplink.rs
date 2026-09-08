@@ -21,7 +21,7 @@ use windows::Win32::winuser::{FindWindowW, SendMessageW, COPYDATASTRUCT, WM_COPY
 
 /// The single-instance mutex. Named per the design; deliberately not `Global\` — one shell per
 /// user session is the rule, and a second desktop user gets their own.
-const MUTEX_NAME: windows::core::PCWSTR = windows::core::w!("unom.punktfunk.client");
+const MUTEX_NAME: windows::core::PCWSTR = windows::core::w!("unom.yunhuan.client");
 
 /// Tags our `WM_COPYDATA` so a stray message from anything else is ignored rather than parsed.
 const COPYDATA_URL: usize = 0x7066_0001; // 'pf' + 1
@@ -47,7 +47,7 @@ pub(crate) fn positional_url(args: &[String]) -> Option<String> {
         .skip(1)
         .find(|a| {
             let lower = a.to_ascii_lowercase();
-            lower.starts_with("punktfunk://") || lower.starts_with("pf://")
+            lower.starts_with("yunhuan://") || lower.starts_with("punktfunk://") || lower.starts_with("pf://")
         })
         .cloned()
 }
@@ -102,7 +102,7 @@ pub(crate) fn forward_to_primary(url: &str) -> bool {
         // local that outlives the call because `SendMessage` is synchronous — the receiver has
         // finished with the buffer before it returns, which is precisely why this is not `Post`.
         unsafe {
-            let hwnd = FindWindowW(None, windows::core::w!("Punktfunk"));
+            let hwnd = FindWindowW(None, windows::core::w!("云环云电脑"));
             if !hwnd.0.is_null() {
                 let data = COPYDATASTRUCT {
                     dwData: COPYDATA_URL,
@@ -137,7 +137,7 @@ pub(crate) fn install_receiver() {
                 // SAFETY: `FindWindowW` takes static literals, and `SetWindowSubclass` is given
                 // our own `wnd_proc` plus a plain id; the window handle is one the OS just returned.
                 unsafe {
-                    let hwnd = FindWindowW(None, windows::core::w!("Punktfunk"));
+                    let hwnd = FindWindowW(None, windows::core::w!("云环云电脑"));
                     if !hwnd.0.is_null() {
                         // Subclassing (rather than replacing the window proc) is what lets the
                         // WinUI window keep behaving as itself; the same mechanism the stream
@@ -241,7 +241,7 @@ pub(crate) fn write_shortcut(label: &str, url: &str) -> Result<std::path::PathBu
     let path = desktop.join(format!("{}.lnk", file_name(label)));
     // Alias when packaged, absolute path when not — see the doc comment above.
     let target = if has_package_identity() {
-        "punktfunk-client.exe".to_string()
+        "yunhuan-client.exe".to_string()
     } else {
         std::env::current_exe()
             .map_err(|e| format!("current exe: {e}"))?
@@ -292,7 +292,7 @@ fn file_name(label: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_end_matches('.').to_string();
     if trimmed.is_empty() {
-        "Punktfunk".to_string()
+        "云环云电脑".to_string()
     } else {
         trimmed
     }
@@ -307,8 +307,8 @@ mod tests {
     fn positional_url_finds_links_only() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            positional_url(&args(&["punktfunk-client.exe", "punktfunk://connect/Desk"])),
-            Some("punktfunk://connect/Desk".into())
+            positional_url(&args(&["yunhuan-client.exe", "yunhuan://connect/Desk"])),
+            Some("yunhuan://connect/Desk".into())
         );
         // The alias form still parses (it is never emitted, only accepted).
         assert_eq!(
@@ -317,7 +317,7 @@ mod tests {
         );
         assert_eq!(positional_url(&args(&["exe", "--console"])), None);
         // argv[0] is never a link, even if someone renames the binary.
-        assert_eq!(positional_url(&args(&["punktfunk://connect/Desk"])), None);
+        assert_eq!(positional_url(&args(&["yunhuan://connect/Desk"])), None);
     }
 
     /// Shortcut names survive user text: reserved characters, control characters, a trailing
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(file_name("Desk: Work/Play"), "Desk- Work-Play");
         assert_eq!(file_name("Desk\u{1}"), "Desk-");
         assert_eq!(file_name("Trailing."), "Trailing");
-        assert_eq!(file_name("   "), "Punktfunk");
+        assert_eq!(file_name("   "), "云环云电脑");
         assert!(file_name(&"x".repeat(300)).len() <= 64);
     }
 }
