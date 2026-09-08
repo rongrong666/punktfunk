@@ -1,10 +1,10 @@
 ; punktfunk host installer (Inno Setup 6).
 ;
 ; Produces a signed setup.exe that lays the host into Program Files, optionally installs the bundled
-; pf-vdisplay virtual-display driver, and DELEGATES service registration to `punktfunk-host service
+; pf-vdisplay virtual-display driver, and DELEGATES service registration to `yunhuan-host service
 ; install`. The real, idempotent install logic (SCM registration, firewall rules, default host.env,
 ; the SYSTEM->interactive-session CreateProcessAsUserW supervisor for secure-desktop capture) lives in
-; crates/punktfunk-host/src/service.rs - this script does NOT duplicate it. That SYSTEM service model
+; crates/yunhuan-host/src/service.rs - this script does NOT duplicate it. That SYSTEM service model
 ; is exactly why MSIX is unusable here and we ship a classic elevated installer instead.
 ;
 ; Built by pack-host-installer.ps1, e.g.:
@@ -35,7 +35,7 @@
 #ifndef BrandingDir
   #define BrandingDir "branding"
 #endif
-; The plugin/script runner launcher (the action the opt-in PunktfunkScripting task runs) - staged
+; The plugin/script runner launcher (the action the opt-in YunhuanScripting task runs) - staged
 ; next to the .iss by pack-host-installer.ps1 (absolute path passed in).
 #ifndef ScriptingRunCmd
   #define ScriptingRunCmd "..\..\scripts\windows\scripting-run.cmd"
@@ -81,12 +81,12 @@
 
 [Setup]
 AppId={{7C9E6A52-1F4B-4E8D-A3C7-2B5D8F1E0A93}
-AppName=Punktfunk Host
+AppName=Yunhuan Host
 AppVersion={#MyAppVersion}
-AppPublisher=unom
+AppPublisher=云环云电脑
 AppPublisherURL=https://git.unom.io/unom/punktfunk
-DefaultDirName={autopf}\punktfunk
-DefaultGroupName=Punktfunk
+DefaultDirName={autopf}yunhuan
+DefaultGroupName=云环云电脑
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
 PrivilegesRequired=admin
@@ -99,7 +99,7 @@ MinVersion=10.0.22621
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 OutputDir={#OutputDir}
-OutputBaseFilename=punktfunk-host-setup-{#MyAppVersion}
+OutputBaseFilename=yunhuan-host-setup-{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 ; Modern branded wizard: Windows-11-style controls that follow the system light/dark theme
@@ -116,13 +116,13 @@ WizardStyle=modern
 SetupIconFile={#BrandingDir}\punktfunk.ico
 WizardImageFile={#BrandingDir}\wizard-image-*.bmp
 WizardSmallImageFile={#BrandingDir}\wizard-small-*.bmp
-UninstallDisplayName=Punktfunk Host {#MyAppVersion}
+UninstallDisplayName=Yunhuan Host {#MyAppVersion}
 ; The branded multi-size .ico (installed below). The host exe now embeds the same icon + a
-; "Punktfunk Host" FileDescription (build.rs winresource) for Task Manager/Explorer; the file
+; "Yunhuan Host" FileDescription (build.rs winresource) for Task Manager/Explorer; the file
 ; copy stays as the uninstall-entry icon.
 UninstallDisplayIcon={app}\punktfunk.ico
 ; {app} goes on the machine PATH (see [Registry] + PathNeedsAdd/RemoveAppFromPath below) so the
-; documented one-liners — `punktfunk-host plugins add playnite` — work by name from an elevated
+; documented one-liners — `yunhuan-host plugins add playnite` — work by name from an elevated
 ; prompt. Broadcasts WM_SETTINGCHANGE so already-open shells pick it up after a restart.
 ChangesEnvironment=yes
 
@@ -133,7 +133,7 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 ; Shown when MinVersion rejects the OS — name the actual requirement instead of Inno's generic
 ; "requires Windows version 10.0.22621" (users on Windows 10 LTSC hit this; see the pf-vdisplay
 ; IddCx 1.10 note at MinVersion above).
-WinVersionTooLowError=Punktfunk Host 需要 Windows 11 22H2（内部版本 22621）或更高版本。%n%n它的虚拟显示器驱动依赖 IddCx 1.10 框架，更早的 Windows 均不提供——包括所有版本的 Windows 10（含 LTSC）和 Windows 11 21H2。
+WinVersionTooLowError=Yunhuan Host 需要 Windows 11 22H2（内部版本 22621）或更高版本。%n%n它的虚拟显示器驱动依赖 IddCx 1.10 框架，更早的 Windows 均不提供——包括所有版本的 Windows 10（含 LTSC）和 Windows 11 21H2。
 
 [Tasks]
 #ifdef WithDriver
@@ -145,7 +145,7 @@ Name: "installgamepad"; Description: "安装虚拟手柄驱动（DualSense / Dua
 #ifdef WithVkLayer
 Name: "installhdrlayer"; Description: "安装 HDR Vulkan 层（让 Doom 等 Vulkan 游戏在虚拟显示器上使用 HDR）"
 #endif
-; Host-config choice, applied via `service install --gamestream=on|off` (writes PUNKTFUNK_HOST_CMD
+; Host-config choice, applied via `service install --gamestream=on|off` (writes YUNHUAN_HOST_CMD
 ; in host.env; a hand-customized value is left alone). Checked = the Moonlight-compatible unified
 ; host; unchecked (DEFAULT) = the secure native-only host (Punktfunk clients only).
 ;
@@ -166,17 +166,20 @@ Name: "gamestream"; Description: "启用 GameStream（Moonlight）兼容——�
 ; punktfunk is meant for). Check ONLY for a network you trust that Windows classifies as Public (e.g.
 ; some headless / no-gateway LAN setups) - it opens the streaming + console ports on Public too.
 Name: "allowpublicfw"; Description: "允许在公用网络上接受连接（仅用于你信任、但被 Windows 标记为公用网络的环境）"; Flags: unchecked
-Name: "startservice"; Description: "立即启动 Punktfunk Host 服务（每次开机也会自动启动）"
-; The per-user status tray (punktfunk-tray.exe): shows running/stopped/failed at a glance and
+Name: "startservice"; Description: "立即启动 Yunhuan Host 服务（每次开机也会自动启动）"
+; The per-user status tray (yunhuan-tray.exe): shows running/stopped/failed at a glance and
 ; offers open-console / start / stop / restart without a terminal. HKLM Run = every user who signs
 ; in to this host box gets one (each session keeps exactly one via a Local\ mutex).
-Name: "trayicon"; Description: "登录时在通知区域显示 Punktfunk 状态图标"
+Name: "trayicon"; Description: "登录时在通知区域显示云环云电脑状态图标"
 
 [Files]
-Source: "{#BinDir}\punktfunk-host.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\yunhuan-host.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The WireGuard tunnel tool (genkey for the WG-only deployment's host keypair; the gate itself
+; runs in-process in yunhuan-host.exe via the pf_wgtunnel lib).
+Source: "{#BinDir}\pf-wgtunnel.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The status tray companion (windows-subsystem, embeds its own icons). Installed unconditionally
 ; (small); only STARTED/registered when the trayicon task is selected.
-Source: "{#BinDir}\punktfunk-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\yunhuan-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#HostEnv}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Readme}"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
 ; The branded icon, referenced by UninstallDisplayIcon (Apps & features shows it for the entry).
@@ -205,14 +208,14 @@ Source: "{#BunExe}"; DestDir: "{app}\bun"; DestName: "bun.exe"; Flags: ignorever
 #endif
 #ifdef WithWeb
 ; The web management console: the self-contained Nitro SSR bundle (.output = server + public; deps
-; bundled in, no node_modules) -> {app}\web\.output. No launcher script anymore: the PunktfunkHost
-; service supervises bun directly (`service.rs` "web console child"); `punktfunk-host.exe web setup`
+; bundled in, no node_modules) -> {app}\web\.output. No launcher script anymore: the YunhuanHost
+; service supervises bun directly (`service.rs` "web console child"); `yunhuan-host.exe web setup`
 ; provisions the password/firewall at install time.
 Source: "{#WebDir}\*"; DestDir: "{app}\web\.output"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 #ifdef WithScripting
 ; The plugin/script runner: one self-contained bundle (effect + the SDK inlined) -> {app}\scripting\
-; runner-cli.js, and the launcher the (opt-in) PunktfunkScripting task runs -> {app}\scripting\
+; runner-cli.js, and the launcher the (opt-in) YunhuanScripting task runs -> {app}\scripting\
 ; scripting-run.cmd. Runs on the shared bun above.
 Source: "{#ScriptingBundle}"; DestDir: "{app}\scripting"; DestName: "runner-cli.js"; Flags: ignoreversion
 Source: "{#ScriptingRunCmd}"; DestDir: "{app}\scripting"; DestName: "scripting-run.cmd"; Flags: ignoreversion
@@ -242,20 +245,20 @@ Type: files; Name: "{app}\web\web-run.cmd"
 [Registry]
 ; Auto-start the status tray at sign-in (all users of this host box; uninsdeletevalue removes it
 ; with the app). No --mgmt-port needed for a moved --mgmt-bind: the tray follows the port the host
-; publishes in %ProgramData%\punktfunk\mgmt-endpoint (pf_paths::published_mgmt_port); the flag pins it.
+; publishes in %ProgramData%yunhuan\mgmt-endpoint (pf_paths::published_mgmt_port); the flag pins it.
 Root: HKLM64; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-  ValueName: "PunktfunkTray"; ValueData: """{app}\punktfunk-tray.exe"""; Flags: uninsdeletevalue; Tasks: trayicon
+  ValueName: "YunhuanTray"; ValueData: """{app}\yunhuan-tray.exe"""; Flags: uninsdeletevalue; Tasks: trayicon
 ; Toast identity for the tray's notifications ("client connected"). The tray process tags itself
 ; with this AppUserModelID (win.rs TRAY_AUMID — keep in sync), and this registration is what makes
 ; Windows 11 attribute its toasts as "Punktfunk" with the brand icon instead of a generic entry —
 ; the same Classes\AppUserModelId mechanism the Windows App SDK uses for unpackaged apps. No Start
 ; menu shortcut needed. Installed unconditionally (like the tray exe itself): the keys are inert
 ; without the tray running.
-Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.punktfunk.tray"; ValueType: string; \
-  ValueName: "DisplayName"; ValueData: "Punktfunk"; Flags: uninsdeletekey
-Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.punktfunk.tray"; ValueType: string; \
+Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.yunhuan.tray"; ValueType: string; \
+  ValueName: "DisplayName"; ValueData: "云环云电脑"; Flags: uninsdeletekey
+Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.yunhuan.tray"; ValueType: string; \
   ValueName: "IconUri"; ValueData: "{app}\punktfunk.ico"
-; Put {app} on the MACHINE PATH so `punktfunk-host plugins add …` / `punktfunk-host service …` are
+; Put {app} on the MACHINE PATH so `yunhuan-host plugins add …` / `yunhuan-host service …` are
 ; runnable by name. Appended to the existing value ({olddata}) and guarded by PathNeedsAdd so a
 ; repair/upgrade never appends a duplicate. Deliberately NOT `uninsdeletevalue` — that would delete
 ; the whole Path value; the uninstaller surgically removes just our entry (RemoveAppFromPath).
@@ -273,31 +276,31 @@ Root: HKLM64; Subkey: "SOFTWARE\Khronos\Vulkan\ImplicitLayers"; ValueType: dword
 
 [Run]
 #ifdef WithDriver
-Filename: "{app}\punktfunk-host.exe"; Parameters: "driver install --dir ""{tmp}\pfvdisplay"""; WorkingDir: "{app}"; \
+Filename: "{app}\yunhuan-host.exe"; Parameters: "driver install --dir ""{tmp}\pfvdisplay"""; WorkingDir: "{app}"; \
   StatusMsg: "正在安装 pf-vdisplay 虚拟显示器驱动..."; \
   Flags: runhidden waituntilterminated; Tasks: installdriver
 #endif
 #ifdef WithGamepad
-Filename: "{app}\punktfunk-host.exe"; Parameters: "driver install --gamepad --dir ""{tmp}\gamepad"""; WorkingDir: "{app}"; \
+Filename: "{app}\yunhuan-host.exe"; Parameters: "driver install --gamepad --dir ""{tmp}\gamepad"""; WorkingDir: "{app}"; \
   StatusMsg: "正在安装虚拟手柄驱动..."; \
   Flags: runhidden waituntilterminated; Tasks: installgamepad
 #endif
 ; Register (or re-point, on upgrade - idempotent) the SYSTEM service from its FINAL {app} location:
 ; service install records current_exe() as the SCM binPath, so it must run from {app}, not {tmp}.
-; --gamestream=on|off carries the wizard's GameStream task choice into host.env's PUNKTFUNK_HOST_CMD.
-Filename: "{app}\punktfunk-host.exe"; Parameters: "service install {code:GamestreamParam}{code:PublicFwParam}"; WorkingDir: "{app}"; \
-  StatusMsg: "正在注册 Punktfunk 主机服务..."; Flags: runhidden waituntilterminated
-Filename: "{app}\punktfunk-host.exe"; Parameters: "service start"; WorkingDir: "{app}"; \
-  StatusMsg: "正在启动 Punktfunk 主机服务..."; Flags: runhidden waituntilterminated; Tasks: startservice
+; --gamestream=on|off carries the wizard's GameStream task choice into host.env's YUNHUAN_HOST_CMD.
+Filename: "{app}\yunhuan-host.exe"; Parameters: "service install {code:GamestreamParam}{code:PublicFwParam}"; WorkingDir: "{app}"; \
+  StatusMsg: "正在注册云环云电脑主机服务..."; Flags: runhidden waituntilterminated
+Filename: "{app}\yunhuan-host.exe"; Parameters: "service start"; WorkingDir: "{app}"; \
+  StatusMsg: "正在启动云环云电脑主机服务..."; Flags: runhidden waituntilterminated; Tasks: startservice
 #ifdef WithWeb
 ; Provision the console: write the ACL'd login password, open TCP 47992, and delete the legacy
-; PunktfunkWeb scheduled task (the console runs as a supervised child of the host service now — the
+; YunhuanWeb scheduled task (the console runs as a supervised child of the host service now — the
 ; service just started above will bring it up once the host has written the mgmt token + identity
 ; cert; nothing here starts or registers anything). {code:WebSetupParams} appends -PasswordFile only
 ; on a fresh install. Order note: StopBunRuntimes DISABLED any legacy task before the copy, so it
 ; cannot respawn between the service start above and this delete.
-Filename: "{app}\punktfunk-host.exe"; Parameters: "web setup {code:WebSetupParams}{code:PublicFwParam}"; WorkingDir: "{app}"; \
-  StatusMsg: "正在配置 Punktfunk Web 控制台..."; Flags: runhidden waituntilterminated
+Filename: "{app}\yunhuan-host.exe"; Parameters: "web setup {code:WebSetupParams}{code:PublicFwParam}"; WorkingDir: "{app}"; \
+  StatusMsg: "正在配置云环云电脑 Web 控制台..."; Flags: runhidden waituntilterminated
 #endif
 #ifdef WithScripting
 ; Register the plugin/script runner's scheduled task (boot, restart-on-failure) but leave it
@@ -310,7 +313,7 @@ Filename: "{app}\punktfunk-host.exe"; Parameters: "web setup {code:WebSetupParam
 ; Best-effort (-ErrorAction SilentlyContinue): a task hiccup never fails the whole install. No braces
 ; in the command, so no Inno {{ }} escaping needed.
 Filename: "powershell.exe"; Parameters: "{code:ScriptingRegisterParams}"; \
-  StatusMsg: "正在注册 Punktfunk 脚本运行器..."; Flags: runhidden waituntilterminated
+  StatusMsg: "正在注册云环云电脑脚本运行器..."; Flags: runhidden waituntilterminated
 #endif
 #if defined(WithWeb) || defined(WithScripting)
 ; Put back what StopBunRuntimes disabled to unlock bun.exe. Deliberately the LAST [Run] entry that
@@ -324,7 +327,7 @@ Filename: "powershell.exe"; Parameters: "{code:RestoreTasksParams}"; \
 #endif
 ; Launch the status tray as the SIGNED-IN user (not the elevated install user) right away, so the
 ; icon appears without waiting for the next sign-in.
-Filename: "{app}\punktfunk-tray.exe"; Flags: runasoriginaluser nowait skipifsilent; Tasks: trayicon
+Filename: "{app}\yunhuan-tray.exe"; Flags: runasoriginaluser nowait skipifsilent; Tasks: trayicon
 
 [UninstallRun]
 ; Quit the tray FIRST - it is this exe being deleted, so it must not be running. --quit closes the
@@ -332,17 +335,17 @@ Filename: "{app}\punktfunk-tray.exe"; Flags: runasoriginaluser nowait skipifsile
 ; low->high); the taskkill then reaps instances in OTHER signed-in sessions. [UninstallRun] runs
 ; before file deletion, so a raced survivor only means a delete-on-reboot leftover, nothing worse.
 ; (runasoriginaluser is not valid in [UninstallRun] - both entries run elevated, which is fine.)
-Filename: "{app}\punktfunk-tray.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkTrayQuit"
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM punktfunk-tray.exe"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkTrayKill"
-Filename: "{app}\punktfunk-host.exe"; Parameters: "service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkHostServiceUninstall"
+Filename: "{app}\yunhuan-tray.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkTrayQuit"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM yunhuan-tray.exe"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkTrayKill"
+Filename: "{app}\yunhuan-host.exe"; Parameters: "service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "YunhuanHostServiceUninstall"
 ; Remove the punktfunk drivers we installed (pf-vdisplay devnode + driver package, then the gamepad
 ; driver packages). AFTER service uninstall so the host no longer holds the devices. Unconditional
 ; (not #ifdef'd on this build's bundled payload - an upgrade may have dropped a payload the original
 ; install laid down); `driver uninstall` is best-effort and no-ops when nothing is installed.
 ; A VB-CABLE from an OLDER punktfunk install (bundled until the audio-substrate change) is
 ; deliberately NOT removed: it is a third-party shared component the user may use elsewhere.
-Filename: "{app}\punktfunk-host.exe"; Parameters: "driver uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkVdisplayDriverUninstall"
-Filename: "{app}\punktfunk-host.exe"; Parameters: "driver uninstall --gamepad"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkGamepadDriverUninstall"
+Filename: "{app}\yunhuan-host.exe"; Parameters: "driver uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkVdisplayDriverUninstall"
+Filename: "{app}\yunhuan-host.exe"; Parameters: "driver uninstall --gamepad"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkGamepadDriverUninstall"
 ; ...and the audio devices the RUNNING HOST mints ("Punktfunk Speakers", "Punktfunk Microphone",
 ; the per-pad "Wireless Controller" endpoints). These have no installer payload behind them - the
 ; host creates them at runtime and re-resolves them across restarts by design - so nothing else in
@@ -351,22 +354,22 @@ Filename: "{app}\punktfunk-host.exe"; Parameters: "driver uninstall --gamepad"; 
 ; (which our instances ride on, and which Remote Play still needs) are left alone. Runs after the
 ; two driver legs, and well after `service uninstall`: a live host re-mints them on its next
 ; wiring pass.
-Filename: "{app}\punktfunk-host.exe"; Parameters: "driver uninstall --audio"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkAudioDeviceUninstall"
+Filename: "{app}\yunhuan-host.exe"; Parameters: "driver uninstall --audio"; Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkAudioDeviceUninstall"
 #ifdef WithWeb
-; Remove the console's firewall rule + any LEGACY PunktfunkWeb task and stray listener (the
+; Remove the console's firewall rule + any LEGACY YunhuanWeb task and stray listener (the
 ; service-supervised console itself died with `service uninstall` above, via its kill-on-close job;
-; this sweep only covers pre-supervision leftovers). Leaves %ProgramData%\punktfunk config, like the
+; this sweep only covers pre-supervision leftovers). Leaves %ProgramData%yunhuan config, like the
 ; host uninstall does.
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Stop-ScheduledTask -TaskName PunktfunkWeb -ErrorAction SilentlyContinue; Get-NetTCPConnection -LocalPort 47992,3000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Unregister-ScheduledTask -TaskName PunktfunkWeb -Confirm:$false -ErrorAction SilentlyContinue; Get-NetFirewallRule -DisplayName 'Punktfunk web console (*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule"""; \
-  Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkWebCleanup"
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Stop-ScheduledTask -TaskName YunhuanWeb -ErrorAction SilentlyContinue; Get-NetTCPConnection -LocalPort 47992,3000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Unregister-ScheduledTask -TaskName YunhuanWeb -Confirm:$false -ErrorAction SilentlyContinue; Get-NetFirewallRule -DisplayName 'Punktfunk web console (*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule"""; \
+  Flags: runhidden waituntilterminated; RunOnceId: "YunhuanWebCleanup"
 #endif
 #ifdef WithScripting
-; Stop + remove the PunktfunkScripting task (leaves %ProgramData%\punktfunk config + the operator's
+; Stop + remove the YunhuanScripting task (leaves %ProgramData%yunhuan config + the operator's
 ; scripts/plugins, like the rest of the uninstall does). Unconditional cleanup of the task name.
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Stop-ScheduledTask -TaskName PunktfunkScripting -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName PunktfunkScripting -Confirm:$false -ErrorAction SilentlyContinue"""; \
-  Flags: runhidden waituntilterminated; RunOnceId: "PunktfunkScriptingCleanup"
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Stop-ScheduledTask -TaskName YunhuanScripting -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName YunhuanScripting -Confirm:$false -ErrorAction SilentlyContinue"""; \
+  Flags: runhidden waituntilterminated; RunOnceId: "YunhuanScriptingCleanup"
 #endif
 
 [Code]
@@ -393,7 +396,7 @@ end;
   start type, plus a bare Program Files\<Name> directory - so a disabled service, or a leftover folder
   from an uninstall, read as a live conflict. Combined with the silent-install default of IDNO that
   aborted setup, and a field report followed within hours of 0.20.0: `winget install
-  unom.PunktfunkHost` failed with exit code 1 (0x8A150006) on a box whose Sunshine was not running.
+  unom.YunhuanHost` failed with exit code 1 (0x8A150006) on a box whose Sunshine was not running.
   Nothing about a dormant install can clash, and the tray reached the same conclusion in this same
   release (3e782852 dropped its always-on warning over a merely-INSTALLED Sunshine as a false
   alarm) - the two surfaces now agree.
@@ -467,12 +470,12 @@ begin
 end;
 
 { The GameStream task choice, forwarded to `service install` (which writes host.env's
-  PUNKTFUNK_HOST_CMD - only if it is unset or still one of the two canonical values, so a
+  YUNHUAN_HOST_CMD - only if it is unset or still one of the two canonical values, so a
   hand-customized command line survives upgrades).
 
   FRESH INSTALL ONLY. On an upgrade the flag is omitted entirely, which `service install` reads as
   "keep host.env as-is" (windows/service.rs: "None = flag absent, keep host.env as-is"). Passing an
-  explicit on/off would rewrite PUNKTFUNK_HOST_CMD whenever it still holds either canonical value -
+  explicit on/off would rewrite YUNHUAN_HOST_CMD whenever it still holds either canonical value -
   so a user who chose GameStream ON, then upgraded with the task unchecked (which is what EVERY
   silent run does, since there is no wizard to carry the old choice forward), would have it turned
   OFF with nothing on screen. Only a hand-edited command line survived that. }
@@ -552,7 +555,7 @@ begin
     'Web 控制台', '设置 Punktfunk Web 控制台登录密码',
     '管理控制台通过 https://本机地址:47992 提供服务，需要登录。请保留下方生成的' +
     '安全密码（最后一页会再次显示），或输入你自己的密码——之后可在 ' +
-    '%ProgramData%\punktfunk\web-password 中修改。');
+    '%ProgramData%yunhuan\web-password 中修改。');
   WebPwPage.Add('控制台密码：', False);   { visible, so the admin can read the generated default }
   DefaultPw := '';
   GenerateRandomWebPassword(DefaultPw);
@@ -585,7 +588,7 @@ end;
 
 function WebSetupParams(Param: String): String;
 begin
-  { Pass the password to `punktfunk-host.exe web setup` via a temp file, not the cmdline (which
+  { Pass the password to `yunhuan-host.exe web setup` via a temp file, not the cmdline (which
     lands in the install log). Only on a fresh install - on upgrade web setup keeps the existing
     file. }
   Result := '--app-dir "' + ExpandConstant('{app}') + '"';
@@ -594,18 +597,18 @@ begin
 end;
 #endif
 
-{ On upgrade a running tray locks punktfunk-tray.exe - kill every session's instance so the copy
+{ On upgrade a running tray locks yunhuan-tray.exe - kill every session's instance so the copy
   can overwrite it (the [Run] entry / next sign-in relaunches the new build). Best-effort; a fresh
   install is a no-op. }
 procedure StopTrays;
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM punktfunk-tray.exe', '',
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM yunhuan-tray.exe', '',
     SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
-{ On upgrade the running service locks punktfunk-host.exe (and the supervisor would respawn it from
+{ On upgrade the running service locks yunhuan-host.exe (and the supervisor would respawn it from
   the OLD binary), so stop it and WAIT for STOPPED before files are copied. Best-effort; a fresh
   install is a no-op (the service doesn't exist yet). }
 procedure StopHostServiceAndWait;
@@ -615,20 +618,20 @@ begin
   Exec('powershell.exe',
     '-NoProfile -ExecutionPolicy Bypass -Command "' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
-    '$s=Get-Service -Name ''PunktfunkHost''; ' +
-    'if($s -and $s.Status -ne ''Stopped''){Stop-Service -Name ''PunktfunkHost'' -Force; ' +
+    '$s=Get-Service -Name ''YunhuanHost''; ' +
+    'if($s -and $s.Status -ne ''Stopped''){Stop-Service -Name ''YunhuanHost'' -Force; ' +
     'try{$s.WaitForStatus(''Stopped'',[TimeSpan]::FromSeconds(30))}catch{}}"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 #if defined(WithWeb) || defined(WithScripting)
 { Each bun task's enabled state as it was BEFORE StopBunRuntimes disabled it, so the [Run] restore
-  entry can put it back. PunktfunkScripting is OPT-IN, which makes this load-bearing rather than
+  entry can put it back. YunhuanScripting is OPT-IN, which makes this load-bearing rather than
   tidy: re-enabling it unconditionally would switch the plugin runner on for everyone, and leaving
   it disabled would switch it off for everyone who had it on. }
 var
   WebTaskWasEnabled, ScriptingTaskWasEnabled: Boolean;
-  { Did PunktfunkScripting exist AT ALL before this install (enabled or not)? That is what
+  { Did YunhuanScripting exist AT ALL before this install (enabled or not)? That is what
     distinguishes a FRESH scripting install — where the runner is now registered enabled by default
     (design D9: the library moves into plugins, and a flagship surface cannot depend on an opt-in
     subsystem, or a fresh box would come up with an empty library) — from an UPGRADE, where the
@@ -680,7 +683,7 @@ end;
   The CONSOLE's bun is a child of the host service now (its kill-on-close job), so for it
   StopHostServiceAndWait (which precedes this) is the real stop. This routine remains for everything
   the service does NOT own: the scripting runner (a LocalService Task Scheduler task that listens on
-  NO port, so a port sweep cannot see it), the LEGACY PunktfunkWeb task on the one upgrade that
+  NO port, so a port sweep cannot see it), the LEGACY YunhuanWeb task on the one upgrade that
   crosses the supervision migration, and strays from even older installs. That is why it stops tasks
   by name and processes by image path, not just by socket.
   DISABLE before stopping: both tasks carry aggressive restart-on-failure (and the legacy web task a
@@ -693,16 +696,16 @@ procedure StopBunRuntimes;
 var
   ResultCode: Integer;
 begin
-  WebTaskWasEnabled := TaskEnabled('PunktfunkWeb');
-  ScriptingTaskWasEnabled := TaskEnabled('PunktfunkScripting');
+  WebTaskWasEnabled := TaskEnabled('YunhuanWeb');
+  ScriptingTaskWasEnabled := TaskEnabled('YunhuanScripting');
   { Probed BEFORE the Disable below, which would otherwise make every upgrade look like a fresh
     install to the registration entry. }
-  ScriptingTaskExisted := TaskExists('PunktfunkScripting');
+  ScriptingTaskExisted := TaskExists('YunhuanScripting');
   Exec('powershell.exe',
     '-NoProfile -ExecutionPolicy Bypass -Command "' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
     '$app=''' + PsLiteral(ExpandConstant('{app}')) + '''.ToLower(); ' +
-    'foreach($t in ''PunktfunkWeb'',''PunktfunkScripting''){ Disable-ScheduledTask -TaskName $t; Stop-ScheduledTask -TaskName $t }; ' +
+    'foreach($t in ''YunhuanWeb'',''YunhuanScripting''){ Disable-ScheduledTask -TaskName $t; Stop-ScheduledTask -TaskName $t }; ' +
     { Scoped to OUR bun by image path - a blanket kill would take out an unrelated bun (a dev box
       runs its own). The port half stays runtime-agnostic: a pre-bun install ran node on :3000. }
     'for($i=0; $i -lt 40; $i++){ ' +
@@ -716,14 +719,14 @@ begin
 end;
 
 { The [Run] restore, built here so it names only the tasks that were actually enabled before the
-  copy. Runs LAST, after the scripting entry has re-registered-then-disabled PunktfunkScripting -
+  copy. Runs LAST, after the scripting entry has re-registered-then-disabled YunhuanScripting -
   that entry is right for a fresh install and wrong for an upgrade, and this is what puts an
   operator's enabled runner back.
-  The PunktfunkWeb half is the CANCEL-path safety net only: on a completed install `web setup` has
+  The YunhuanWeb half is the CANCEL-path safety net only: on a completed install `web setup` has
   DELETED the legacy task (the console runs under the host service now), so Enable-ScheduledTask
   hits nothing and no-ops under SilentlyContinue. If the user cancels mid-install, though,
   DeinitializeSetup runs this same restore and puts the old (task-owned) world back intact. }
-{ Register PunktfunkScripting, and decide whether it comes up ENABLED.
+{ Register YunhuanScripting, and decide whether it comes up ENABLED.
   `Register-ScheduledTask` registers enabled, so the state is decided by what follows:
     * FRESH install (the task did not exist) -> leave it enabled and start it now, so the runner is
       live without waiting for a reboot. Since the library's scanners become plugins (design D9),
@@ -732,7 +735,7 @@ end;
     * UPGRADE (the task existed) -> disable here and let RestoreTasksParams put the operator's own
       state back. That order is deliberate: this entry cannot know what they chose, and defaulting
       to "on" here would silently switch the runner on for everyone who had turned it off.
-  It remains opt-OUT: `punktfunk-host plugins disable`, or the task's own Disable, still wins and
+  It remains opt-OUT: `yunhuan-host plugins disable`, or the task's own Disable, still wins and
   survives every later upgrade through exactly this path. }
 function ScriptingRegisterParams(Param: String): String;
 begin
@@ -744,23 +747,23 @@ begin
     '$p=New-ScheduledTaskPrincipal -UserId ''LocalService'' -LogonType ServiceAccount; ' +
     '$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) ' +
       '-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; ' +
-    'Register-ScheduledTask -TaskName PunktfunkScripting -Action $a -Trigger $t -Principal $p ' +
+    'Register-ScheduledTask -TaskName YunhuanScripting -Action $a -Trigger $t -Principal $p ' +
       '-Settings $s -Force | Out-Null; ';
   if ScriptingTaskExisted then
-    Result := Result + 'Disable-ScheduledTask -TaskName PunktfunkScripting | Out-Null"'
+    Result := Result + 'Disable-ScheduledTask -TaskName YunhuanScripting | Out-Null"'
   else
-    Result := Result + 'Start-ScheduledTask -TaskName PunktfunkScripting | Out-Null"';
+    Result := Result + 'Start-ScheduledTask -TaskName YunhuanScripting | Out-Null"';
 end;
 
 function RestoreTasksParams(Param: String): String;
 begin
   Result := '-NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference=''SilentlyContinue''; ';
   if WebTaskWasEnabled then
-    Result := Result + 'Enable-ScheduledTask -TaskName PunktfunkWeb | Out-Null; ';
+    Result := Result + 'Enable-ScheduledTask -TaskName YunhuanWeb | Out-Null; ';
   if ScriptingTaskWasEnabled then
     Result := Result +
-      'Enable-ScheduledTask -TaskName PunktfunkScripting | Out-Null; ' +
-      'Start-ScheduledTask -TaskName PunktfunkScripting | Out-Null; ';
+      'Enable-ScheduledTask -TaskName YunhuanScripting | Out-Null; ' +
+      'Start-ScheduledTask -TaskName YunhuanScripting | Out-Null; ';
   Result := Result + '"';
 end;
 
@@ -829,7 +832,7 @@ begin
   if CurStep = ssInstall then
   begin
     StopHostServiceAndWait;
-    StopTrays;   { upgrade-safe: unlock punktfunk-tray.exe before the copy }
+    StopTrays;   { upgrade-safe: unlock yunhuan-tray.exe before the copy }
 #if defined(WithWeb) || defined(WithScripting)
     StopBunRuntimes;   { upgrade-safe: unlock the bundled bun.exe + free :47992 before the copy }
 #endif
