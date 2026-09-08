@@ -1406,10 +1406,11 @@ pub struct Settings {
     /// stores load as trackpad.
     #[serde(default = "default_touch_mode")]
     pub touch_mode: String,
-    /// How a physical mouse drives the host: a [`MouseMode`] name — `"capture"` (default,
-    /// pointer lock + relative) or `"desktop"` (uncaptured absolute pointer). Read at
-    /// connect via [`Settings::mouse_mode`]. `default` so pre-existing stores load as
-    /// capture — today's behavior.
+    /// How a physical mouse drives the host: a [`MouseMode`] name — `"desktop"` (default,
+    /// uncaptured absolute pointer) or `"capture"` (pointer lock + relative). Read at
+    /// connect via [`Settings::mouse_mode`]. `default` so pre-existing stores missing the
+    /// key load as desktop (deployment decision 2026-09-08 — desktop-first users were
+    /// being flipped into capture by games with no way back mid-reconnect).
     #[serde(default = "default_mouse_mode")]
     pub mouse_mode: String,
     /// Send system chords (Alt+Tab, Super / the Windows key) to the host while input is
@@ -1671,7 +1672,7 @@ fn default_touch_mode() -> String {
 }
 
 fn default_mouse_mode() -> String {
-    "capture".into()
+    "desktop".into()
 }
 
 fn default_present_priority() -> String {
@@ -1776,7 +1777,7 @@ impl Default for Settings {
             guide_gesture: "auto".into(),
             compositor: "auto".into(),
             touch_mode: "trackpad".into(),
-            mouse_mode: "capture".into(),
+            mouse_mode: "desktop".into(),
             inhibit_shortcuts: true,
             mic_enabled: false,
             echo_cancel: true,

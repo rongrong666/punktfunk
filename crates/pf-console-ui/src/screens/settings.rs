@@ -1921,7 +1921,7 @@ pub(super) mod tests {
     #[test]
     fn mouse_mode_steps_and_wraps() {
         let (mut settings, pads) = ctx_parts();
-        assert_eq!(settings.mouse_mode, "capture");
+        assert_eq!(settings.mouse_mode, "desktop");
         let library = crate::library::LibraryShared::default();
         let mut ctx = Ctx {
             hosts: &[],
@@ -1934,17 +1934,17 @@ pub(super) mod tests {
             device_name: "t",
             t: 0.0,
         };
-        // Capture → Desktop, then a step past the end is a boundary.
+        // Desktop → Capture, then a step past the end is a boundary.
         assert!(
-            !adjust(RowId::Mouse, -1, false, &mut ctx),
-            "already first = thud"
+            !adjust(RowId::Mouse, 1, false, &mut ctx),
+            "already last = thud"
         );
-        assert!(adjust(RowId::Mouse, 1, false, &mut ctx));
-        assert_eq!(ctx.settings.mouse_mode, "desktop");
-        assert!(!adjust(RowId::Mouse, 1, false, &mut ctx), "last = thud");
-        // A wraps back to the first.
-        assert!(adjust(RowId::Mouse, 1, true, &mut ctx));
+        assert!(adjust(RowId::Mouse, -1, false, &mut ctx));
         assert_eq!(ctx.settings.mouse_mode, "capture");
+        assert!(!adjust(RowId::Mouse, -1, false, &mut ctx), "first = thud");
+        // A wraps back to the last.
+        assert!(adjust(RowId::Mouse, -1, true, &mut ctx));
+        assert_eq!(ctx.settings.mouse_mode, "desktop");
     }
 
     #[test]
