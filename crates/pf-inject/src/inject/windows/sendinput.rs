@@ -15,7 +15,7 @@
 //! exactly the y↔z swap / ü-on-ö scramble.
 
 use anyhow::Result;
-use punktfunk_core::input::{InputEvent, InputKind};
+use yunhuan_core::input::{InputEvent, InputKind};
 use std::mem::size_of;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS,
@@ -335,6 +335,41 @@ impl InputInjector for SendInputInjector {
             | InputKind::GamepadState
             | InputKind::GamepadRemove
             | InputKind::GamepadArrival => Ok(()),
+            // The client can't capture Ctrl+Alt+Del (Winlogon owns it below every user-mode
+            // hook), so it asks the host to raise the SAS itself. This session-1 serve process
+            // CANNOT do it (an unsigned app's sas.dll!SendSAS is silently refused even at
+            // SoftwareSASGeneration=3 — see sas.rs), so the session-0 supervisor does it via
+            // the shared event; a bare `serve` on a dev box (no listener) falls back to a
+            // direct call. Warn once on failure, not per press.
+            InputKind::SecureAttention => {
+                static SAS_FAILED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                let result = match crate::sas::request_sas() {
+                    Ok(true) => {
+                        tracing::info!("SAS: SecureAttention received — signalled the session-0 supervisor");
+                        Ok(())
+                    }
+                    Ok(false) => match crate::sas::send_sas() {
+                        Ok(()) => {
+                            // Success is logged too: SendSAS returns void, so without this line
+                            // the log cannot tell "event arrived, Winlogon refused" from "event
+                            // never arrived" (an old host silently drops the unknown tag).
+                            tracing::info!(
+                                "SAS: SecureAttention received — raised directly (no supervisor listening)"
+                            );
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = result {
+                    if !SAS_FAILED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        tracing::warn!(error = %format!("{e:#}"), "SAS request failed");
+                    }
+                }
+                Ok(())
+            }
             // Wire touch → the PT_TOUCH synthetic pointer device (design/pen-tablet-input.md
             // §6; closes the historical SendInput no-op). Lazily created — a session that never
             // touches never creates one; a pre-1809 create failure latches back to the no-op.

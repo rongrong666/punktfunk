@@ -30,7 +30,7 @@ use ashpd::desktop::{
 };
 use ashpd::zbus;
 use futures_util::StreamExt;
-use punktfunk_core::input::{InputEvent, InputKind};
+use yunhuan_core::input::{InputEvent, InputKind};
 use reis::ei;
 use reis::event::{DeviceCapability, EiEvent};
 use std::collections::HashMap;
@@ -579,6 +579,7 @@ fn kind_bit(kind: InputKind) -> u32 {
         InputKind::GamepadRemove => 13,
         InputKind::GamepadArrival => 14,
         InputKind::TextInput => 15,
+        InputKind::SecureAttention => 16,
     };
     1 << i
 }
@@ -809,6 +810,8 @@ impl EiState {
             InputKind::MouseButtonDown | InputKind::MouseButtonUp => DeviceCapability::Button,
             InputKind::MouseScroll => DeviceCapability::Scroll,
             InputKind::KeyDown | InputKind::KeyUp => DeviceCapability::Keyboard,
+            // The Ctrl+Alt+Del chord is plain keys on the ei keyboard — same capability as any other key.
+            InputKind::SecureAttention => DeviceCapability::Keyboard,
             InputKind::TouchDown | InputKind::TouchMove | InputKind::TouchUp => {
                 DeviceCapability::Touch
             }
@@ -967,6 +970,21 @@ impl EiState {
                     }
                 }
             }
+            // SecureAttention: Linux has no secure desktop — inject the plain Ctrl+Alt+Del chord
+            // on the ei keyboard (the compositor's own binding for it then fires).
+            InputKind::SecureAttention => match slot.interface::<ei::Keyboard>() {
+                Some(k) => {
+                    for &(evdev, down) in crate::SAS_KEY_SEQUENCE {
+                        let st = if down {
+                            ei::keyboard::KeyState::Press
+                        } else {
+                            ei::keyboard::KeyState::Released
+                        };
+                        k.key(evdev, st);
+                    }
+                }
+                None => emitted = false,
+            },
             // Touch: `code` is the touch id, `x`/`y` are client pixels and `flags` packs the
             // client surface w/h — mapped into the device's region exactly like MouseMoveAbs.
             // One InputEvent = one frame, which satisfies the ei_touchscreen rule that a down /

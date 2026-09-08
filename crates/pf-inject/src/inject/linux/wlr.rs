@@ -13,7 +13,7 @@
 
 use super::{gs_button_to_evdev, vk_to_evdev, InputEvent, InputInjector};
 use anyhow::{bail, Context, Result};
-use punktfunk_core::input::InputKind;
+use yunhuan_core::input::InputKind;
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd};
 use std::time::Instant;
@@ -559,6 +559,15 @@ impl InputInjector for WlrootsInjector {
                     self.send_modifiers(evdev, down);
                 } else {
                     tracing::debug!(vk = event.code, "unmapped VK keycode — dropped");
+                }
+            }
+            // SecureAttention: Linux has no secure desktop — inject the plain Ctrl+Alt+Del chord
+            // (the compositor's own binding for it, e.g. KDE's logout dialog, then fires).
+            InputKind::SecureAttention => {
+                let t = self.now_ms();
+                for &(evdev, down) in crate::SAS_KEY_SEQUENCE {
+                    self.keyboard.key(t, evdev, if down { 1 } else { 0 });
+                    self.send_modifiers(evdev, down);
                 }
             }
             InputKind::TextInput => {

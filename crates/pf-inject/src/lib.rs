@@ -1,4 +1,4 @@
-//! Input injection (plan §4): turn client [`punktfunk_core::input::InputEvent`]s into host input.
+//! Input injection (plan §4): turn client [`yunhuan_core::input::InputEvent`]s into host input.
 //!
 //! The headless Sway compositor runs with `WLR_LIBINPUT_NO_DEVICES=1`, so kernel `uinput`
 //! devices are never picked up. Instead we inject through the wlroots virtual-input Wayland
@@ -10,13 +10,13 @@
 //! then what `localectl` recorded) and track modifier state so the compositor resolves shifted
 //! keysyms correctly.
 //!
-//! Extracted into a subsystem crate (plan §W6): consumes `punktfunk_core::input` (the neutral
+//! Extracted into a subsystem crate (plan §W6): consumes `yunhuan_core::input` (the neutral
 //! event vocabulary) + `pf-driver-proto` (the HID wire contract), never the orchestrator.
 
 // Scaffold: trait methods + per-OS backends are defined ahead of the target that uses them.
 #![allow(dead_code)]
 use anyhow::Result;
-use punktfunk_core::input::{InputEvent, InputKind};
+use yunhuan_core::input::{InputEvent, InputKind};
 
 #[path = "inject/keymap.rs"]
 mod keymap;
@@ -146,7 +146,7 @@ static ABSOLUTE_ANCHOR: std::sync::RwLock<Option<AbsoluteAnchor>> = std::sync::R
 /// ⚠️ **This is a HOST-level pin, not per-session state.** The injector is host-lifetime and every
 /// concurrent session's input flows through the same one, so an anchor set per session would apply
 /// to all of them — the last connect silently re-aiming everyone else's pointer. That is fine for
-/// what this exists for (`PUNKTFUNK_CAPTURE_MONITOR`, a host-wide pin — the host-pinned decision of
+/// what this exists for (`YUNHUAN_CAPTURE_MONITOR`, a host-wide pin — the host-pinned decision of
 /// record in `design/per-monitor-portal-capture.md` §5.3) and wrong for anything per-client. A
 /// per-session anchor needs the injector to become session-aware first; don't call this from a
 /// session path until it is.
@@ -181,10 +181,10 @@ pub fn absolute_anchor() -> Option<AbsoluteAnchor> {
 /// **GNOME** has neither fake_input nor the wlr protocols, so it uses libei — reaching EIS through
 /// Mutter's *direct* `org.gnome.Mutter.RemoteDesktop` API rather than the portal
 /// (`libei_ei_source`), so it is headless-capable too: no interactive approval to answer.
-/// `PUNKTFUNK_INPUT_BACKEND=wlr|kwin|libei|gamescope` overrides the auto-detection.
+/// `YUNHUAN_INPUT_BACKEND=wlr|kwin|libei|gamescope` overrides the auto-detection.
 #[cfg(target_os = "linux")]
 pub fn default_backend() -> Backend {
-    if let Ok(v) = std::env::var("PUNKTFUNK_INPUT_BACKEND") {
+    if let Ok(v) = std::env::var("YUNHUAN_INPUT_BACKEND") {
         match v.trim().to_ascii_lowercase().as_str() {
             "wlr" | "wlroots" | "wlrvirtual" => return Backend::WlrVirtual,
             "kwin" | "fakeinput" | "fake_input" | "kwin-fake-input" => {
@@ -194,7 +194,7 @@ pub fn default_backend() -> Backend {
             "gamescope" | "gamescope-ei" => return Backend::GamescopeEi,
             other => tracing::warn!(
                 value = other,
-                "unknown PUNKTFUNK_INPUT_BACKEND — auto-detecting"
+                "unknown YUNHUAN_INPUT_BACKEND — auto-detecting"
             ),
         }
     }
@@ -267,11 +267,11 @@ pub fn text_input_supported() -> bool {
 /// Whether this host can inject full-fidelity stylus input (`HOST_CAP_PEN` —
 /// design/pen-tablet-input.md): Linux only, via the [`pen::VirtualPen`] uinput tablet, so the
 /// probe is "can we open /dev/uinput" (the same permission the virtual gamepads need) plus the
-/// `PUNKTFUNK_PEN=0` operator kill-switch. Consulted at Welcome time; clients without the bit
+/// `YUNHUAN_PEN=0` operator kill-switch. Consulted at Welcome time; clients without the bit
 /// keep folding pen into touch/pointer. Windows PT_PEN synthetic pointers are the design's P3.
 #[cfg(target_os = "linux")]
 pub fn pen_supported() -> bool {
-    if std::env::var("PUNKTFUNK_PEN").as_deref() == Ok("0") {
+    if std::env::var("YUNHUAN_PEN").as_deref() == Ok("0") {
         return false;
     }
     // SAFETY: 'static NUL-terminated path literal; `open` returns a fresh fd (or -1) and
@@ -292,11 +292,11 @@ pub fn pen_supported() -> bool {
 
 /// Windows: pen (and touch) inject via synthetic pointer devices — available on Win10 1809+,
 /// probed by actually creating (and immediately destroying) a PT_PEN device. Same
-/// `PUNKTFUNK_PEN=0` kill-switch as Linux. The probe result also stands in for PT_TOUCH
+/// `YUNHUAN_PEN=0` kill-switch as Linux. The probe result also stands in for PT_TOUCH
 /// (both APIs arrived together in 1809).
 #[cfg(target_os = "windows")]
 pub fn pen_supported() -> bool {
-    if std::env::var("PUNKTFUNK_PEN").as_deref() == Ok("0") {
+    if std::env::var("YUNHUAN_PEN").as_deref() == Ok("0") {
         return false;
     }
     pen::synthetic_pen_available()
@@ -407,7 +407,7 @@ pub fn vhci_probe() -> VhciVerdict {
 
     if !steam_usbip::usbip_preferred() {
         return VhciVerdict::Inapplicable {
-            why: "the virtual Steam Deck's usbip transport is disabled (PUNKTFUNK_STEAM_USBIP=0)",
+            why: "the virtual Steam Deck's usbip transport is disabled (YUNHUAN_STEAM_USBIP=0)",
         };
     }
     let Some(base) = steam_usbip::vhci_base() else {
@@ -438,6 +438,20 @@ pub fn vhci_probe() -> VhciVerdict {
         why: "the virtual Steam Deck's usbip transport is Linux-only",
     }
 }
+
+/// The Ctrl+Alt+Del chord as evdev (keycode, pressed) pairs — every Linux backend's answer to
+/// [`InputKind::SecureAttention`]. Linux has no secure desktop, so the honest translation is the
+/// plain chord: press order Ctrl→Alt→Del, released in reverse. KDE's default binding raises the
+/// logout dialog. (KEY_LEFTCTRL 29, KEY_LEFTALT 56, KEY_DELETE 111.)
+#[cfg(target_os = "linux")]
+pub(crate) const SAS_KEY_SEQUENCE: &[(u32, bool)] = &[
+    (29, true),
+    (56, true),
+    (111, true),
+    (111, false),
+    (56, false),
+    (29, false),
+];
 
 #[path = "inject/service.rs"]
 mod service;
@@ -623,7 +637,7 @@ pub mod uhid_abi;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[path = "inject/uhid_manager.rs"]
 pub mod uhid_manager;
-/// Linux: byte-level tracing of the USB/IP socket (`PUNKTFUNK_USBIP_TRACE`). A framing bug in that
+/// Linux: byte-level tracing of the USB/IP socket (`YUNHUAN_USBIP_TRACE`). A framing bug in that
 /// stream is only ever visible as damage the kernel notices somewhere later, so the wire itself has
 /// to be recoverable.
 #[cfg(target_os = "linux")]
@@ -657,7 +671,7 @@ pub mod gamepad {
         pub fn new() -> Self {
             GamepadManager
         }
-        pub fn handle(&mut self, _ev: &punktfunk_core::input::GamepadEvent) {}
+        pub fn handle(&mut self, _ev: &yunhuan_core::input::GamepadEvent) {}
         pub fn pump_rumble(&mut self, _send: impl FnMut(u16, u16, u16, u16, u16)) {}
     }
 }
@@ -700,7 +714,7 @@ pub mod pen {
         pub fn create() -> Result<VirtualPen> {
             bail!("no pen injection backend on this platform")
         }
-        pub fn apply_batch(&mut self, _transitions: &[punktfunk_core::quic::PenTransition]) {}
+        pub fn apply_batch(&mut self, _transitions: &[yunhuan_core::quic::PenTransition]) {}
     }
 }
 #[cfg(target_os = "linux")]
@@ -709,6 +723,11 @@ mod kwin_fake_input;
 #[cfg(target_os = "linux")]
 #[path = "inject/linux/libei.rs"]
 mod libei;
+#[cfg(target_os = "windows")]
+#[path = "inject/windows/sas.rs"]
+mod sas;
+#[cfg(target_os = "windows")]
+pub use sas::{request_sas, sas_listener_loop};
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/sendinput.rs"]
 mod sendinput;

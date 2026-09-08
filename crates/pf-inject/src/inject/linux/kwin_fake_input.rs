@@ -20,7 +20,7 @@
 
 use super::{gs_button_to_evdev, vk_to_evdev, InputEvent, InputInjector};
 use anyhow::{Context, Result};
-use punktfunk_core::input::InputKind;
+use yunhuan_core::input::InputKind;
 use std::time::{Duration, Instant};
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
@@ -396,6 +396,13 @@ impl InputInjector for KwinFakeInjector {
                     self.fake.keyboard_key(evdev as u32, st);
                 } else {
                     tracing::debug!(vk = event.code, "unmapped VK keycode — dropped");
+                }
+            }
+            // SecureAttention: Linux has no secure desktop — inject the plain Ctrl+Alt+Del chord
+            // (KDE's default binding raises the logout dialog).
+            InputKind::SecureAttention => {
+                for &(key, down) in crate::SAS_KEY_SEQUENCE {
+                    self.fake.keyboard_key(key, u32::from(down));
                 }
             }
             // Touch: id = event.code, coords in the client surface w×h packed into flags (same

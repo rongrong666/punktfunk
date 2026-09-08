@@ -508,8 +508,22 @@ pub fn hw_cursor_capable() -> bool {
     if v != 0 {
         return v >= 5;
     }
-    let _ = m.ensure_device();
-    m.driver_proto.load(Ordering::Relaxed) >= 5
+    // The probe's failure used to be silent (`let _ =`), which is exactly how the field's
+    // "same box, channel on one session and not the next" went undiagnosed: a transient
+    // control-device open failure at Welcome time reads as proto 0 = incapable, and nothing
+    // said so. Narrate it — one line per connect.
+    if let Err(e) = m.ensure_device() {
+        tracing::warn!(
+            error = %format!("{e:#}"),
+            "cursor-channel probe: control device open failed — this session offers no \
+             HOST_CAP_CURSOR (transient open failures read as incapable)"
+        );
+        return false;
+    }
+    let proto = m.driver_proto.load(Ordering::Relaxed);
+    let capable = proto >= 5;
+    tracing::info!(proto, capable, "cursor-channel probe (HOST_CAP_CURSOR)");
+    capable
 }
 
 /// The live pf-vdisplay control device, for the IDD-push capturer's sealed-channel delivery
@@ -676,7 +690,7 @@ impl VirtualDisplayManager {
         &'static self,
         mode: Mode,
         client_fp: Option<[u8; 32]>,
-        client_hdr: Option<punktfunk_core::quic::HdrMeta>,
+        client_hdr: Option<yunhuan_core::quic::HdrMeta>,
         hw_cursor: bool,
         quit: Option<Arc<AtomicBool>>,
     ) -> Result<VirtualOutput> {
@@ -1328,7 +1342,7 @@ impl VirtualDisplayManager {
         dev: HANDLE,
         mut mode: Mode,
         slot: u32,
-        client_hdr: Option<punktfunk_core::quic::HdrMeta>,
+        client_hdr: Option<yunhuan_core::quic::HdrMeta>,
         hw_cursor: bool,
         inner: &mut MgrInner,
     ) -> Result<Monitor> {
@@ -1385,7 +1399,7 @@ impl VirtualDisplayManager {
                 // (the group's designated member); later members just extend + get arranged by the
                 // group layout. `Extend` leaves it a plain extension. Both isolate + primary go
                 // through the atomic CCD path (no MODE_CHANGE storm). Opt out (extend) with
-                // PUNKTFUNK_NO_ISOLATE=1 / the console policy.
+                // YUNHUAN_NO_ISOLATE=1 / the console policy.
                 use crate::policy::Topology;
                 let first_member = inner.slots.is_empty();
                 match topology_action() {
@@ -1708,7 +1722,7 @@ impl VirtualDisplayManager {
         slot: u32,
         old: &Monitor,
         mode: Mode,
-        client_hdr: Option<punktfunk_core::quic::HdrMeta>,
+        client_hdr: Option<yunhuan_core::quic::HdrMeta>,
     ) -> ReAdd {
         tracing::info!(
             slot,
@@ -2295,8 +2309,8 @@ pub fn slot_id_for(client_fp: Option<[u8; 32]>, mode: (u32, u32)) -> u32 {
 /// The render-GPU pin (backend-neutral): IDD-push — the sole Windows capture path — runs NVENC on the
 /// render adapter, so it must always be pinned to the selected encoder GPU (a hybrid box would
 /// otherwise render on the wrong one). The selection itself (web-console preference >
-/// `PUNKTFUNK_RENDER_ADAPTER` > max VRAM) lives in [`pf_gpu::resolve_render_adapter_luid`].
-/// (This was gated on the removed `PUNKTFUNK_IDD_PUSH` knob — a dispatch disagreement, since capture
+/// `YUNHUAN_RENDER_ADAPTER` > max VRAM) lives in [`pf_gpu::resolve_render_adapter_luid`].
+/// (This was gated on the removed `YUNHUAN_IDD_PUSH` knob — a dispatch disagreement, since capture
 /// stopped consulting it when DDA/WGC were removed.)
 fn resolve_render_pin() -> Option<LUID> {
     tracing::info!("IDD push: pinning the render GPU (SET_RENDER_ADAPTER)");
