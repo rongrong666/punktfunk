@@ -96,8 +96,8 @@ pub fn import(
     // failure-streak → force_software → software-decode recovery is exercisable on any
     // box, no broken driver required. Read per hw frame — demotion silences it within
     // three frames, so the env lookup never runs hot.
-    if std::env::var_os("PUNKTFUNK_HW_FAULT").is_some_and(|v| v == "import") {
-        bail!("injected import failure (PUNKTFUNK_HW_FAULT=import)");
+    if std::env::var_os("YUNHUAN_HW_FAULT").is_some_and(|v| v == "import") {
+        bail!("injected import failure (YUNHUAN_HW_FAULT=import)");
     }
     let (luma_fmt, chroma_fmt, chroma_full_res) = match frame.fourcc {
         DRM_FORMAT_NV12 => (vk::Format::R8_UNORM, vk::Format::R8G8_UNORM, false),

@@ -6,7 +6,7 @@
 //! — gamepad, motion sensors, touchpad, lightbar + player LEDs, and adaptive triggers — to games.
 //! The host writes HID **input** reports (report `0x01`, our controller state) and reads HID
 //! **output** reports (report `0x02`, a game's rumble/LED/trigger feedback) back, which it
-//! forwards to the client as [`punktfunk_core::quic::HidOutput`].
+//! forwards to the client as [`yunhuan_core::quic::HidOutput`].
 //!
 //! The transport-independent contract (report descriptor, feature blobs, [`DsState`], the `0x01`
 //! serializer and `0x02` parser) lives in [`super::dualsense_proto`], shared with the Windows
@@ -25,7 +25,7 @@ use crate::uhid_abi::{
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::{Context, Result};
-use punktfunk_core::quic::RichInput;
+use yunhuan_core::quic::RichInput;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -257,7 +257,7 @@ fn open_transport(idx: u8) -> Result<DsTransport> {
 /// [`UhidManager`].
 pub struct DsLinuxProto {
     /// Fallback policy for the Steam back grips a client may send (the DualSense has no back-button
-    /// HID slot). `PUNKTFUNK_STEAM_REMAP=paddles=…`; default drop.
+    /// HID slot). `YUNHUAN_STEAM_REMAP=paddles=…`; default drop.
     remap: crate::steam_remap::RemapConfig,
 }
 
@@ -286,7 +286,7 @@ impl PadProto for DsLinuxProto {
 
     /// Merge buttons/sticks/triggers from the frame, preserving touch + motion + pad clicks (those
     /// come on the rich-input plane and must survive a button-only frame).
-    fn merge_frame(&self, prev: &DsState, f: &punktfunk_core::input::GamepadFrame) -> DsState {
+    fn merge_frame(&self, prev: &DsState, f: &yunhuan_core::input::GamepadFrame) -> DsState {
         // Steam back grips have no DualSense slot — fold them onto standard buttons per the
         // configured policy (default drop) so they aren't silently lost.
         let buttons = crate::steam_remap::fold_paddles(f.buttons, self.remap.paddles);
@@ -356,7 +356,7 @@ impl PadProto for DsLinuxProto {
 }
 
 /// All virtual DualSense pads of a session — the rich-controller analog of
-/// [`GamepadManager`](super::gamepad::GamepadManager), selected with `PUNKTFUNK_GAMEPAD=dualsense`.
+/// [`GamepadManager`](super::gamepad::GamepadManager), selected with `YUNHUAN_GAMEPAD=dualsense`.
 ///
 /// Unlike the uinput pad, a DualSense carries touchpad + motion, which arrive on a *separate*
 /// rich-input plane (`apply_rich`) from the button/stick frames (`handle`); the shared
@@ -400,7 +400,7 @@ impl PadProto for DsEdgeLinuxProto {
     /// Merge buttons/sticks/triggers from the frame, preserving the rich-plane fields — like the
     /// plain DualSense, EXCEPT the wire paddles are not folded away: they land on the Edge's own
     /// `buttons[2]` bits (rebuilt from every button frame, so no extra persistence).
-    fn merge_frame(&self, prev: &DsState, f: &punktfunk_core::input::GamepadFrame) -> DsState {
+    fn merge_frame(&self, prev: &DsState, f: &yunhuan_core::input::GamepadFrame) -> DsState {
         let mut s = DsState::from_gamepad(
             f.buttons,
             f.ls_x,
@@ -458,14 +458,14 @@ impl PadProto for DsEdgeLinuxProto {
     }
 }
 
-/// All virtual DualSense Edge pads of a session — `PUNKTFUNK_GAMEPAD=edge`, or the per-pad kind a
+/// All virtual DualSense Edge pads of a session — `YUNHUAN_GAMEPAD=edge`, or the per-pad kind a
 /// client declares for a paddle-bearing physical controller.
 pub type DualSenseEdgeManager = UhidManager<DsEdgeLinuxProto>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::HidOutput;
+    use yunhuan_core::quic::HidOutput;
     use std::os::unix::io::AsRawFd;
     use std::time::{Duration, Instant};
 

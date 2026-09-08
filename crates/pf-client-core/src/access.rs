@@ -1,25 +1,25 @@
 //! The session's effective access, client-side (design/per-client-access.md §7): one
 //! snapshot type over the shared grant vocabulary, the preset label derived from the mask
 //! (never stored — §3.2), the overlay chip's text, and the toast wording for a mid-session
-//! [`AccessUpdate`](punktfunk_core::quic::AccessUpdate). Pure presentation logic on purpose —
+//! [`AccessUpdate`](yunhuan_core::quic::AccessUpdate). Pure presentation logic on purpose —
 //! the HOST enforces the mask whatever a client renders; everything here is the courtesy
 //! that makes a limited session say what it is instead of feeling broken.
 //!
 //! The Apple/Android clients mirror these rules rather than link them — the labels, the
 //! chip/notice wording and the derive-not-store rule below are the contract they copy.
 
-use punktfunk_core::quic::{GRANT_ALL, GRANT_PRESET_CONTROLLER_ONLY, GRANT_PRESET_VIEW_ONLY};
+use yunhuan_core::quic::{GRANT_ALL, GRANT_PRESET_CONTROLLER_ONLY, GRANT_PRESET_VIEW_ONLY};
 use std::time::{Duration, Instant};
 
 /// What this session may do and for how long — the client-side snapshot of the host's
-/// [`Welcome`](punktfunk_core::quic::Welcome) advert, revised by every mid-session
-/// [`AccessUpdate`](punktfunk_core::quic::AccessUpdate) (latest wins). Carried on
+/// [`Welcome`](yunhuan_core::quic::Welcome) advert, revised by every mid-session
+/// [`AccessUpdate`](yunhuan_core::quic::AccessUpdate) (latest wins). Carried on
 /// [`SessionEvent::Access`](crate::session::SessionEvent::Access); the default — full
 /// control, permanent — is exactly what an old host's Welcome decodes to, so a session
 /// against one renders today's chrome unchanged (no chip, everything enabled).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionAccess {
-    /// The effective grant bitmask ([`punktfunk_core::quic::GRANT_GAMEPAD`] family).
+    /// The effective grant bitmask ([`yunhuan_core::quic::GRANT_GAMEPAD`] family).
     pub grants: u32,
     /// When this access ends, on the CLIENT's monotonic clock; `None` = permanent.
     /// Monotonic so the chip's countdown never jumps with a wall-clock step.
@@ -38,7 +38,7 @@ impl Default for SessionAccess {
 impl SessionAccess {
     /// Snapshot the connector's live access truth (grants + deadline), converting the
     /// wall-clock deadline the core keeps into this process's monotonic clock.
-    pub fn from_connector(c: &punktfunk_core::client::NativeClient) -> SessionAccess {
+    pub fn from_connector(c: &yunhuan_core::client::NativeClient) -> SessionAccess {
         let deadline = c.access_deadline_unix().map(|deadline_unix| {
             let now_unix = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -124,7 +124,7 @@ pub fn update_notice(prev_grants: u32, next: &SessionAccess, now: Instant) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::{GRANT_CLIPBOARD, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER};
+    use yunhuan_core::quic::{GRANT_CLIPBOARD, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER};
 
     #[test]
     fn labels_derive_from_the_mask_per_the_design() {

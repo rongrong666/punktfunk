@@ -89,7 +89,7 @@
 //!
 //! # Overrides
 //!
-//! `PUNKTFUNK_DECODER=native-vulkan|native-d3d11va|native-vaapi|software`. A pin skips
+//! `YUNHUAN_DECODER=native-vulkan|native-d3d11va|native-vaapi|software`. A pin skips
 //! the vendor order, which is how a lab run reaches a rung `auto` would not pick on this
 //! device; an init failure still logs and falls through to the standard ladder, so a pin
 //! can never cost a session its decoder.
@@ -167,7 +167,7 @@ pub enum DecodedImage {
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
     PyroWave(crate::video_pyrowave::PyroWavePlanarFrame),
     /// Native Vulkan Video output (pf-vkdecode — auto's top rung for H.264, HEVC and
-    /// AV1; pinnable via `PUNKTFUNK_DECODER=native-vulkan`): a decoded image +
+    /// AV1; pinnable via `YUNHUAN_DECODER=native-vulkan`): a decoded image +
     /// per-plane views already on the PRESENTER's device, zero copy — no import, no
     /// staging, no interop. The picture format is the
     /// stream's, carried on the frame ([`NativeVkFrame::vk_format`] — NV12 for H.264,
@@ -491,8 +491,8 @@ pub struct NativeVkFrame {
     /// only one of the three wave-running encoder backends does (Linux
     /// libav-NVENC); this is the same fact taken from the stream instead of from
     /// the host, and it cannot be lost separately from the picture. Fed to
-    /// [`ReanchorGate::on_local_recovery`](punktfunk_core::reanchor::ReanchorGate::on_local_recovery).
-    pub recovery: punktfunk_core::reanchor::LocalRecovery,
+    /// [`ReanchorGate::on_local_recovery`](yunhuan_core::reanchor::ReanchorGate::on_local_recovery).
+    pub recovery: yunhuan_core::reanchor::LocalRecovery,
     /// Every picture this AU predicts from was itself decoded from a fully-available
     /// reference chain (pf-vkdecode's `DecodedVkFrame::references_clean`).
     ///
@@ -554,7 +554,7 @@ impl DecodedImage {
     /// That is the native Vulkan rung and — since
     /// M8 — the CPU rung's H.264 leg, which plans every AU with the same `H264Planner`
     /// and folds the SEI with the same `RecoveryWatch`. Everyone else reports
-    /// [`LocalRecovery::NONE`](punktfunk_core::reanchor::LocalRecovery::NONE) and
+    /// [`LocalRecovery::NONE`](yunhuan_core::reanchor::LocalRecovery::NONE) and
     /// the pump's re-anchor behaviour on those lanes is byte-for-byte what it was.
     ///
     /// ⚠ The CPU rung reports no [`Self::decode_order`], so its mark cannot be dated
@@ -562,17 +562,17 @@ impl DecodedImage {
     /// openh264 is one-AU-in, at-most-one-picture-out with no DPB flush that replays
     /// pictures decoded before a loss, which is the only thing that ordinal defends
     /// against.
-    pub fn local_recovery(&self) -> punktfunk_core::reanchor::LocalRecovery {
+    pub fn local_recovery(&self) -> yunhuan_core::reanchor::LocalRecovery {
         match self {
             DecodedImage::NativeVk(f) => f.recovery,
             DecodedImage::Cpu(f) => f.recovery,
-            _ => punktfunk_core::reanchor::LocalRecovery::NONE,
+            _ => yunhuan_core::reanchor::LocalRecovery::NONE,
         }
     }
 
     /// What this lane can say about the host's re-anchor claim on this frame — the
     /// corroboration for `USER_FLAG_RECOVERY_ANCHOR`, fed to
-    /// [`ReanchorGate::on_decoded_corroborated`](punktfunk_core::reanchor::ReanchorGate::on_decoded_corroborated).
+    /// [`ReanchorGate::on_decoded_corroborated`](yunhuan_core::reanchor::ReanchorGate::on_decoded_corroborated).
     ///
     /// An anchor is the host asserting a fact about THIS decoder — *the picture I
     /// coded this P-frame against is one you still hold, intact* — and the gate lifts
@@ -581,7 +581,7 @@ impl DecodedImage {
     /// those decoded cleanly, so only such a rung can catch the host being wrong.
     ///
     /// The native Vulkan rung answers; everyone else reports
-    /// [`AnchorEvidence::Unavailable`](punktfunk_core::reanchor::AnchorEvidence::Unavailable)
+    /// [`AnchorEvidence::Unavailable`](yunhuan_core::reanchor::AnchorEvidence::Unavailable)
     /// and the gate treats them exactly as it did before this existed — silence is not
     /// refutation, so no lane becomes stricter by accident.
     ///
@@ -590,8 +590,8 @@ impl DecodedImage {
     /// [`NativeVkFrame::references_clean`]. Reporting `Unavailable` there is the
     /// conservative reading (today's behaviour), not a claim that its references are
     /// fine.
-    pub fn anchor_evidence(&self) -> punktfunk_core::reanchor::AnchorEvidence {
-        use punktfunk_core::reanchor::AnchorEvidence;
+    pub fn anchor_evidence(&self) -> yunhuan_core::reanchor::AnchorEvidence {
+        use yunhuan_core::reanchor::AnchorEvidence;
         match self {
             DecodedImage::NativeVk(f) => {
                 if f.references_clean {
@@ -669,9 +669,9 @@ pub struct CpuPlanarFrame {
     /// until its 500 ms backstop forces the very IDR the wave exists to avoid.
     ///
     /// H.264 only: AV1 carries no equivalent SEI (see `video_software`'s AV1 leg), so
-    /// that half reports [`LocalRecovery::NONE`](punktfunk_core::reanchor::LocalRecovery)
+    /// that half reports [`LocalRecovery::NONE`](yunhuan_core::reanchor::LocalRecovery)
     /// and behaves exactly as it did.
-    pub recovery: punktfunk_core::reanchor::LocalRecovery,
+    pub recovery: yunhuan_core::reanchor::LocalRecovery,
 }
 
 impl CpuPlanarFrame {
@@ -711,7 +711,7 @@ impl CpuPlanarFrame {
         strides: [usize; 3],
         color: ColorDesc,
         keyframe: bool,
-        recovery: punktfunk_core::reanchor::LocalRecovery,
+        recovery: yunhuan_core::reanchor::LocalRecovery,
     ) -> Result<CpuPlanarFrame> {
         anyhow::ensure!(width > 0 && height > 0, "empty picture {width}x{height}");
         let (cw, ch) = Self::chroma_dims(width, height);
@@ -808,7 +808,7 @@ enum Backend {
     /// Native Vulkan Video H.264/HEVC/AV1 (pf-vkdecode) on the presenter's device —
     /// auto's TOP rung on both desktop OSes, for all three codecs — every leg
     /// has hardware parity against libavcodec (see this module's evidence table) — also
-    /// pinnable by name (`PUNKTFUNK_DECODER=native-vulkan`); see [`native_vulkan_gate`].
+    /// pinnable by name (`YUNHUAN_DECODER=native-vulkan`); see [`native_vulkan_gate`].
     /// The negotiated codec picks the decoder once, at construction; everything else
     /// about this backend is codec-agnostic.
     /// Boxed: the decoder (planner + shipped-frame ledger) dwarfs the other variants,
@@ -817,7 +817,7 @@ enum Backend {
     /// Native VAAPI (`pf-vaadec` + `video_vaapi_native`) — M6's replacement for
     /// libavcodec's VAAPI hwaccel, and since M10 the only VAAPI rung: libva driven
     /// straight from pf-bitstream plans, dlopen'd, exporting the same DRM-PRIME dmabufs.
-    /// Reachable by pin (`PUNKTFUNK_DECODER=native-vaapi`) and by `auto` in the vendor
+    /// Reachable by pin (`YUNHUAN_DECODER=native-vaapi`) and by `auto` in the vendor
     /// order. ⚠ All four legs have now decoded on RDNA3 — 250/250/50/250 for
     /// H.264/H.265/HEVC Main 10/AV1 — but every one of them is unverified for want of
     /// frame-hash parity, which the tiled dmabuf makes impossible without a readback path
@@ -835,7 +835,7 @@ enum Backend {
     /// libavcodec's D3D11VA hwaccel, and since M10 the only DXVA rung:
     /// `ID3D11VideoDecoder` driven from pf-bitstream plans, filling the shareable-RGBA
     /// hand-off ring in `crate::video_d3d11`.
-    /// Reachable by pin (`PUNKTFUNK_DECODER=native-d3d11va`) and by `auto` in the vendor
+    /// Reachable by pin (`YUNHUAN_DECODER=native-d3d11va`) and by `auto` in the vendor
     /// order: its H.264/H.265 legs have hardware parity + a soak (M5), and its AV1 leg has
     /// frame-hash parity on two vendors since 2026-08-07 (M7) — 250/250 after a decode
     /// target that aliased a reference surface was fixed. Errors
@@ -865,8 +865,8 @@ enum Backend {
 /// PAST that rung.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamFormat {
-    /// `chroma_format_idc` — [`punktfunk_core::quic::CHROMA_IDC_420`] (1) or
-    /// [`punktfunk_core::quic::CHROMA_IDC_444`] (3). An older host that omitted it
+    /// `chroma_format_idc` — [`yunhuan_core::quic::CHROMA_IDC_420`] (1) or
+    /// [`yunhuan_core::quic::CHROMA_IDC_444`] (3). An older host that omitted it
     /// reads as 4:2:0, never 0.
     pub chroma_format_idc: u8,
     /// Bits per component: 8, or 10 for a Main10/HDR session (an older host reads 8).
@@ -877,7 +877,7 @@ impl StreamFormat {
     /// The 8-bit 4:2:0 envelope — what every H.264 session is, and what an older
     /// host's Welcome decodes to.
     pub const SDR_420_8: StreamFormat = StreamFormat {
-        chroma_format_idc: punktfunk_core::quic::CHROMA_IDC_420,
+        chroma_format_idc: yunhuan_core::quic::CHROMA_IDC_420,
         bit_depth: 8,
     };
 
@@ -891,7 +891,7 @@ impl StreamFormat {
 
 pub struct Decoder {
     backend: Backend,
-    /// The negotiated codec as the WIRE states it ([`punktfunk_core::quic`]'s `CODEC_*`
+    /// The negotiated codec as the WIRE states it ([`yunhuan_core::quic`]'s `CODEC_*`
     /// bit, from the host's Welcome) — the ONE codec vocabulary this crate speaks since
     /// M10 deleted `ffmpeg::codec::Id` along with the rungs that needed it. Every rung
     /// map ([`native_codec`], [`native_d3d11_codec`], [`native_vaapi_codec`]), the
@@ -1037,14 +1037,14 @@ const VIDEO_CODEC_OP_DECODE_AV1: u32 = 0x0000_0004;
 /// it": [`native_vulkan_gate`] holds that decision, and it reads this map for the
 /// codec/caps pair only.
 ///
-/// The key is the WIRE bit ([`punktfunk_core::quic`]'s `CODEC_*`), which since M10 is
+/// The key is the WIRE bit ([`yunhuan_core::quic`]'s `CODEC_*`), which since M10 is
 /// the only codec vocabulary in this crate — the `ffmpeg::codec::Id` it used to be
 /// died with the last libavcodec rung.
 fn native_codec(wire: u8) -> Option<(NativeCodec, u32)> {
     match wire {
-        punktfunk_core::quic::CODEC_H264 => Some((NativeCodec::H264, VIDEO_CODEC_OP_DECODE_H264)),
-        punktfunk_core::quic::CODEC_HEVC => Some((NativeCodec::H265, VIDEO_CODEC_OP_DECODE_H265)),
-        punktfunk_core::quic::CODEC_AV1 => Some((NativeCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1)),
+        yunhuan_core::quic::CODEC_H264 => Some((NativeCodec::H264, VIDEO_CODEC_OP_DECODE_H264)),
+        yunhuan_core::quic::CODEC_HEVC => Some((NativeCodec::H265, VIDEO_CODEC_OP_DECODE_H265)),
+        yunhuan_core::quic::CODEC_AV1 => Some((NativeCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1)),
         _ => None,
     }
 }
@@ -1058,13 +1058,13 @@ fn native_codec(wire: u8) -> Option<(NativeCodec, u32)> {
 #[cfg(windows)]
 fn native_d3d11_codec(wire: u8) -> Option<pf_dxvadec::Codec> {
     match wire {
-        punktfunk_core::quic::CODEC_H264 => Some(pf_dxvadec::Codec::H264),
-        punktfunk_core::quic::CODEC_HEVC => Some(pf_dxvadec::Codec::H265),
+        yunhuan_core::quic::CODEC_H264 => Some(pf_dxvadec::Codec::H264),
+        yunhuan_core::quic::CODEC_HEVC => Some(pf_dxvadec::Codec::H265),
         // AV1 (M7). It was not a widening of what this client can decode — the FFmpeg
         // D3D11VA rung of the day already decoded AV1 Profile 0 through the same profile
         // GUID — but the native rung had to cover it, or dropping FFmpeg (M10, this
         // milestone) would have dropped a codec.
-        punktfunk_core::quic::CODEC_AV1 => Some(pf_dxvadec::Codec::Av1),
+        yunhuan_core::quic::CODEC_AV1 => Some(pf_dxvadec::Codec::Av1),
         _ => None,
     }
 }
@@ -1077,10 +1077,10 @@ fn native_d3d11_codec(wire: u8) -> Option<pf_dxvadec::Codec> {
 #[cfg(target_os = "linux")]
 fn native_vaapi_codec(wire: u8) -> Option<pf_vaadec::Codec> {
     match wire {
-        punktfunk_core::quic::CODEC_H264 => Some(pf_vaadec::Codec::H264),
-        punktfunk_core::quic::CODEC_HEVC => Some(pf_vaadec::Codec::H265),
+        yunhuan_core::quic::CODEC_H264 => Some(pf_vaadec::Codec::H264),
+        yunhuan_core::quic::CODEC_HEVC => Some(pf_vaadec::Codec::H265),
         // AV1 (M7) — same reasoning as the DXVA map above.
-        punktfunk_core::quic::CODEC_AV1 => Some(pf_vaadec::Codec::Av1),
+        yunhuan_core::quic::CODEC_AV1 => Some(pf_vaadec::Codec::Av1),
         _ => None,
     }
 }
@@ -1102,7 +1102,7 @@ pub enum NativeRung {
 }
 
 impl NativeRung {
-    /// The name this rung goes by in logs and in `PUNKTFUNK_DECODER` — the same strings
+    /// The name this rung goes by in logs and in `YUNHUAN_DECODER` — the same strings
     /// the `stats:` decode-path tag uses, so a log line and a stats line name one thing.
     pub fn name(self) -> &'static str {
         match self {
@@ -1142,7 +1142,7 @@ pub struct RungEvidence {
 /// grows a codec leg before anyone runs it on hardware, and the default must be "no
 /// evidence", not "inherits its neighbour's".
 pub fn native_evidence(rung: NativeRung, wire: u8) -> RungEvidence {
-    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+    use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
     let (verified, note) = match (rung, wire) {
         (NativeRung::Vulkan, CODEC_H264) => (
             true,
@@ -1288,7 +1288,7 @@ pub fn native_vulkan_usable(wire: u8, video_decode: bool, decode_video_caps: u32
 ///   the reasoning is kept because the `None` those callers pass is still what decides the
 ///   answer if any leg's evidence ever goes bad again.
 ///
-/// ⚠ This governs `auto` ONLY. An explicit `PUNKTFUNK_DECODER=` pin bypasses it exactly as
+/// ⚠ This governs `auto` ONLY. An explicit `YUNHUAN_DECODER=` pin bypasses it exactly as
 /// it bypasses the vendor order — a pin is how a lab run reaches a rung `auto` will not
 /// pick, and taking that away would leave no way to GENERATE the missing evidence. The
 /// mid-session demotion walk bypasses it too: there the rung above has already failed
@@ -1301,7 +1301,7 @@ pub fn native_rung_admitted(rung: NativeRung, wire: u8, below: Option<NativeRung
 /// The native Vulkan Video admission gate (WP-C of the native-decode program, widened by
 /// the 2026-08-05 ladder decision, by M3 WP-2's HEVC wiring and by M7's AV1 wiring): the
 /// pf-vkdecode backend engages when `choice` asks for it, by name
-/// (`PUNKTFUNK_DECODER=native-vulkan` — `choice` is env-first, so that's what carries it)
+/// (`YUNHUAN_DECODER=native-vulkan` — `choice` is env-first, so that's what carries it)
 /// or as the auto family (`auto`/``/`hardware`), where native is auto's TOP rung for
 /// every codec it speaks.
 ///
@@ -1334,10 +1334,10 @@ fn native_vulkan_gate(choice: &str, wire: u8, video_decode: bool, decode_video_c
 /// codec must not print as one of the known ones.
 pub fn wire_codec_name(wire: u8) -> &'static str {
     match wire {
-        punktfunk_core::quic::CODEC_H264 => "H.264",
-        punktfunk_core::quic::CODEC_HEVC => "HEVC",
-        punktfunk_core::quic::CODEC_AV1 => "AV1",
-        punktfunk_core::quic::CODEC_PYROWAVE => "PyroWave",
+        yunhuan_core::quic::CODEC_H264 => "H.264",
+        yunhuan_core::quic::CODEC_HEVC => "HEVC",
+        yunhuan_core::quic::CODEC_AV1 => "AV1",
+        yunhuan_core::quic::CODEC_PYROWAVE => "PyroWave",
         _ => "?",
     }
 }
@@ -1349,7 +1349,7 @@ pub fn wire_codec_name(wire: u8) -> &'static str {
 /// backend's own codec map) and the rule that decides what to reconnect as
 /// ([`last_rung_verdict`]).
 pub fn software_decodable_codecs() -> u8 {
-    punktfunk_core::quic::CODEC_H264 | punktfunk_core::quic::CODEC_AV1
+    yunhuan_core::quic::CODEC_H264 | yunhuan_core::quic::CODEC_AV1
 }
 
 /// What to do when the last rung has no decoder for the session's codec.
@@ -1408,9 +1408,9 @@ pub fn last_rung_verdict(negotiated: u8, advertised: u8, loss: RungLoss) -> Last
     // deliberately keeps PyroWave out of that ladder (it is opt-in only), so a Hello
     // whose survivors are PyroWave alone resolves to nothing and the host refuses the
     // session. Judge liveness on the pickable ones and carry the rest along.
-    const PICKABLE: u8 = punktfunk_core::quic::CODEC_H264
-        | punktfunk_core::quic::CODEC_HEVC
-        | punktfunk_core::quic::CODEC_AV1;
+    const PICKABLE: u8 = yunhuan_core::quic::CODEC_H264
+        | yunhuan_core::quic::CODEC_HEVC
+        | yunhuan_core::quic::CODEC_AV1;
     if caps & PICKABLE == 0 {
         LastRungVerdict::Dead
     } else {
@@ -1424,22 +1424,22 @@ pub fn last_rung_verdict(negotiated: u8, advertised: u8, loss: RungLoss) -> Last
 pub use crate::decoder_pref::migrate_decoder_pref;
 
 /// Is video decode PINNED to the CPU rung — the Settings "Video decoder" value, or the
-/// `PUNKTFUNK_DECODER` override that wins over it?
+/// `YUNHUAN_DECODER` override that wins over it?
 ///
 /// Same precedence as [`Decoder::new`] resolves (env first, then the setting), because a
 /// second reading of the same two inputs is a second place for them to drift.
 pub fn decode_pinned_to_software(pref: &str) -> bool {
-    resolve_decoder_pref(std::env::var("PUNKTFUNK_DECODER").ok().as_deref(), pref) == "software"
+    resolve_decoder_pref(std::env::var("YUNHUAN_DECODER").ok().as_deref(), pref) == "software"
 }
 
-/// Resolve the decoder preference: the `PUNKTFUNK_DECODER` override if it carries a
+/// Resolve the decoder preference: the `YUNHUAN_DECODER` override if it carries a
 /// value, else the stored setting. Pure, so the rule is testable without touching the
 /// process environment — and shared, because [`Decoder::new`] and
 /// [`decode_pinned_to_software`] read the same two inputs and a second reading is a
 /// second place for them to drift.
 ///
 /// **Trimmed**, which is the part that had to be fixed rather than merely factored out.
-/// `PUNKTFUNK_VK_ADAPTER` already trimmed; this did not, so `"native-vulkan "` — one
+/// `YUNHUAN_VK_ADAPTER` already trimmed; this did not, so `"native-vulkan "` — one
 /// trailing space, which a Windows `.cmd` produces for free because `echo x>> file`
 /// keeps the space before the redirect — matched no arm of [`native_vulkan_gate`] and
 /// fell through to `auto` SILENTLY. An operator's pin was ignored and nothing said so,
@@ -1492,9 +1492,9 @@ pub fn decodable_codecs() -> u8 {
     // The native Vulkan rung's three codecs (`native_codec`'s map is the same set), plus
     // the CPU rung's — written as a union so that removing a rung's codec leg shows up
     // here rather than silently keeping the advertisement alive.
-    punktfunk_core::quic::CODEC_H264
-        | punktfunk_core::quic::CODEC_HEVC
-        | punktfunk_core::quic::CODEC_AV1
+    yunhuan_core::quic::CODEC_H264
+        | yunhuan_core::quic::CODEC_HEVC
+        | yunhuan_core::quic::CODEC_AV1
         | software_decodable_codecs()
 }
 
@@ -1612,12 +1612,12 @@ const CHROMA_444: u8 = 3;
 ///
 /// HDR off means 10-bit is not advertised either, so the host never upgrades depth.
 pub fn video_caps_for(hdr_enabled: bool, want_444: bool) -> u8 {
-    let mut caps = punktfunk_core::quic::VIDEO_CAP_MULTI_SLICE;
+    let mut caps = yunhuan_core::quic::VIDEO_CAP_MULTI_SLICE;
     if hdr_enabled {
-        caps |= punktfunk_core::quic::VIDEO_CAP_10BIT | punktfunk_core::quic::VIDEO_CAP_HDR;
+        caps |= yunhuan_core::quic::VIDEO_CAP_10BIT | yunhuan_core::quic::VIDEO_CAP_HDR;
     }
     if want_444 {
-        caps |= punktfunk_core::quic::VIDEO_CAP_444;
+        caps |= yunhuan_core::quic::VIDEO_CAP_444;
     }
     caps
 }
@@ -1632,12 +1632,12 @@ pub fn decodable_codecs_for(vk: Option<&VulkanDecodeDevice>, decoder_pref: &str)
     // AV1 is hardware-gated (M7). Without this the bit rides on the CPU rung's mere
     // existence and the host is told to send AV1 to a machine that would decode it on
     // the CPU — and once the session is negotiated there is nothing to fall back to.
-    if bits & punktfunk_core::quic::CODEC_AV1 != 0 && !av1_hardware_decodable(vk) {
+    if bits & yunhuan_core::quic::CODEC_AV1 != 0 && !av1_hardware_decodable(vk) {
         tracing::info!(
             "AV1 not advertised: no hardware AV1 decode on this device (a software \
              decoder exists, but a 4K AV1 stream is not survivable on it)"
         );
-        bits &= !punktfunk_core::quic::CODEC_AV1;
+        bits &= !yunhuan_core::quic::CODEC_AV1;
     }
     // The one HEVC case the client can answer BEFORE the Hello (M8 review): decode is
     // pinned to the CPU rung, and the CPU rung has no HEVC — so the advertisement would
@@ -1647,26 +1647,26 @@ pub fn decodable_codecs_for(vk: Option<&VulkanDecodeDevice>, decoder_pref: &str)
     // there. Guarded on something remaining: a Hello advertising ZERO codecs reads as
     // "HEVC-only" to a host (`resolve_codec`'s pre-negotiation default), which would be
     // the precise opposite of this.
-    if bits & punktfunk_core::quic::CODEC_HEVC != 0
-        && bits & !punktfunk_core::quic::CODEC_HEVC != 0
+    if bits & yunhuan_core::quic::CODEC_HEVC != 0
+        && bits & !yunhuan_core::quic::CODEC_HEVC != 0
         && decode_pinned_to_software(decoder_pref)
     {
         tracing::info!(
             "HEVC not advertised: decode is pinned to software and there is no software \
              HEVC decoder in this build"
         );
-        bits &= !punktfunk_core::quic::CODEC_HEVC;
+        bits &= !yunhuan_core::quic::CODEC_HEVC;
     }
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
     if vk.map(|v| v.pyrowave_decode).unwrap_or(false) {
-        return bits | punktfunk_core::quic::CODEC_PYROWAVE;
+        return bits | yunhuan_core::quic::CODEC_PYROWAVE;
     }
     #[cfg(not(all(any(target_os = "linux", windows), feature = "pyrowave")))]
     let _ = vk;
     bits
 }
 
-/// Say what `PUNKTFUNK_AU_FAULT` will do to THIS session, once, at decoder
+/// Say what `YUNHUAN_AU_FAULT` will do to THIS session, once, at decoder
 /// construction — including the two cases where the answer is "nothing".
 ///
 /// The knob only bites on the native VULKAN rung (its injector sits at that backend's
@@ -1676,7 +1676,7 @@ pub fn decodable_codecs_for(vk: Option<&VulkanDecodeDevice>, decoder_pref: &str)
 /// nothing detected it", which is precisely the conclusion a fault run exists to
 /// make trustworthy. Unset is the normal state and says nothing at all.
 fn report_au_fault_env(native_rung: bool) {
-    let Ok(spec) = std::env::var("PUNKTFUNK_AU_FAULT") else {
+    let Ok(spec) = std::env::var("YUNHUAN_AU_FAULT") else {
         return;
     };
     if spec.is_empty() {
@@ -1688,12 +1688,12 @@ fn report_au_fault_env(native_rung: bool) {
         Some(_) if native_rung => {}
         Some(_) => tracing::warn!(
             value = %spec,
-            "PUNKTFUNK_AU_FAULT is armed, but this session is NOT on the native \
+            "YUNHUAN_AU_FAULT is armed, but this session is NOT on the native \
              Vulkan rung — no AU will be corrupted and no detector will fire"
         ),
         None => tracing::warn!(
             value = %spec,
-            "PUNKTFUNK_AU_FAULT not understood (want drop|truncate|flip[:period]) \
+            "YUNHUAN_AU_FAULT not understood (want drop|truncate|flip[:period]) \
              — ignored"
         ),
     }
@@ -1763,7 +1763,7 @@ fn log_rung(backend: &Backend, wire: u8) {
 
 impl Decoder {
     /// `wire` is the codec the host resolved in the Welcome, as the WIRE states it
-    /// ([`punktfunk_core::quic`]'s `CODEC_*` bit — never assume HEVC). It is the only
+    /// ([`yunhuan_core::quic`]'s `CODEC_*` bit — never assume HEVC). It is the only
     /// codec vocabulary the ladder speaks since M10 dropped `ffmpeg::codec::Id` with the
     /// last libavcodec rung.
     /// `pref` is the Settings "Video decoder" value (`auto`/`native-vulkan`/
@@ -1771,7 +1771,7 @@ impl Decoder {
     /// value — reads as auto).
     /// `vk` is the presenter's shared Vulkan device — decode lands as VkImages the
     /// presenter samples directly.
-    /// Precedence: the `PUNKTFUNK_DECODER` env override wins (support/debug escape
+    /// Precedence: the `YUNHUAN_DECODER` env override wins (support/debug escape
     /// hatch, and the documented knob), then the setting; both default to auto.
     /// Auto's hardware order depends on the device on BOTH desktop OSes
     /// ([`VulkanDecodeDevice::prefer_vulkan_first`]). Linux: native-vk → native-vaapi →
@@ -1802,7 +1802,7 @@ impl Decoder {
         vk: Option<&VulkanDecodeDevice>,
         stream: StreamFormat,
     ) -> Result<Decoder> {
-        let stored = resolve_decoder_pref(std::env::var("PUNKTFUNK_DECODER").ok().as_deref(), pref);
+        let stored = resolve_decoder_pref(std::env::var("YUNHUAN_DECODER").ok().as_deref(), pref);
         let choice = migrate_decoder_pref(&stored);
         if choice != stored {
             // Said once per session, at `warn`, because a developer who set the env var to
@@ -1824,7 +1824,7 @@ impl Decoder {
             vk.is_some_and(|v| v.d3d11_hdr10),
         );
         let done = |backend: Backend| {
-            // Whatever rung this session landed on, say what `PUNKTFUNK_AU_FAULT`
+            // Whatever rung this session landed on, say what `YUNHUAN_AU_FAULT`
             // is going to do about it — see [`report_au_fault_env`]. Here, at the
             // one exit every backend leaves through, rather than in the native
             // Vulkan backend's constructor: a lab run whose session never REACHES that
@@ -1893,11 +1893,11 @@ impl Decoder {
                 }
                 (None, _) => tracing::warn!(
                     codec = codec_name,
-                    "PUNKTFUNK_DECODER=native-d3d11va refused (needs an H.264, HEVC or \
+                    "YUNHUAN_DECODER=native-d3d11va refused (needs an H.264, HEVC or \
                      AV1 session) — standard ladder"
                 ),
                 (_, None) => tracing::warn!(
-                    "PUNKTFUNK_DECODER=native-d3d11va refused (the presenter's device lacks \
+                    "YUNHUAN_DECODER=native-d3d11va refused (the presenter's device lacks \
                      the win32 external-memory import extensions) — standard ladder"
                 ),
             }
@@ -1926,7 +1926,7 @@ impl Decoder {
                 }
                 None => tracing::warn!(
                     codec = codec_name,
-                    "PUNKTFUNK_DECODER=native-vaapi refused (needs an H.264, HEVC or \
+                    "YUNHUAN_DECODER=native-vaapi refused (needs an H.264, HEVC or \
                      AV1 session) — standard ladder"
                 ),
             }
@@ -1970,7 +1970,7 @@ impl Decoder {
                     codec_op_needed =
                         format_args!("0x{:X}", native_codec(wire).map_or(0, |(_, op)| op)),
                     device = vk.map_or("", |v| v.device_name.as_str()),
-                    "PUNKTFUNK_DECODER=native-vulkan refused (needs an H.264, HEVC or AV1 \
+                    "YUNHUAN_DECODER=native-vulkan refused (needs an H.264, HEVC or AV1 \
                      session and a presenter device whose decode family advertises that \
                      codec) — standard ladder"
                 );
@@ -2051,7 +2051,7 @@ impl Decoder {
                     "native VAAPI is this device's first hardware rung, but it has decoded \
                      nothing on any hardware and the rung below it — native Vulkan Video — \
                      has, for this codec, on this device: taking Vulkan first \
-                     (PUNKTFUNK_DECODER=native-vaapi runs it anyway)"
+                     (YUNHUAN_DECODER=native-vaapi runs it anyway)"
                 );
             }
         }
@@ -2087,7 +2087,7 @@ impl Decoder {
                 // [`migrate_decoder_pref`].)
                 if choice == crate::video_d3d11_native::DECODER_PIN {
                     bail!(
-                        "PUNKTFUNK_DECODER=native-d3d11va but the presenter's device lacks the \
+                        "YUNHUAN_DECODER=native-d3d11va but the presenter's device lacks the \
                          win32 external-memory import extensions — see the presenter log"
                     );
                 }
@@ -2207,7 +2207,7 @@ impl Decoder {
             // (or the env override) silently skipping the hardware rungs has burned real
             // debugging time on boxes that could do better.
             tracing::info!(
-                "software decode by preference (Settings decoder / PUNKTFUNK_DECODER) — \
+                "software decode by preference (Settings decoder / YUNHUAN_DECODER) — \
                  hardware decode not attempted"
             );
         }
@@ -2291,7 +2291,7 @@ impl Decoder {
                 color,
                 hdr16,
             )?)),
-            wire_codec: punktfunk_core::quic::CODEC_PYROWAVE,
+            wire_codec: yunhuan_core::quic::CODEC_PYROWAVE,
             vaapi_fails: 0,
             first_fail: None,
             want_keyframe: false,
@@ -2376,7 +2376,7 @@ impl Decoder {
     }
 
     /// [`decode`](Self::decode) with the AU's wire facts: `user_flags` (chunk-aligned AUs
-    /// are parsed in shard windows — [`punktfunk_core::packet::USER_FLAG_CHUNK_ALIGNED`])
+    /// are parsed in shard windows — [`yunhuan_core::packet::USER_FLAG_CHUNK_ALIGNED`])
     /// and completeness (`false` = a partial delivery; only the PyroWave backend decodes
     /// those — as one frame of localized blur, plan §4.4).
     pub fn decode_frame(
@@ -2451,7 +2451,7 @@ impl Decoder {
             // renegotiation (plan §4.6), not by decoder swap.
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             Backend::PyroWave(p) => {
-                let aligned = user_flags & punktfunk_core::packet::USER_FLAG_CHUNK_ALIGNED != 0;
+                let aligned = user_flags & yunhuan_core::packet::USER_FLAG_CHUNK_ALIGNED != 0;
                 return Ok(p
                     .decode_frame(au, aligned, complete)?
                     .map(DecodedImage::PyroWave));
@@ -2790,7 +2790,7 @@ impl VulkanDecodeDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
+    use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
 
     /// The 4:4:4 advertisement is a PROMISE, and M8 removed the floor that used to make a
     /// broken one survivable: there is no CPU HEVC decoder, and the host grants 4:4:4 on
@@ -2801,7 +2801,7 @@ mod tests {
     /// that was wrong — the bit used to ride `enable_444` alone.
     #[test]
     fn the_444_bit_needs_the_setting_and_a_device_that_can_decode_it() {
-        const V444: u8 = punktfunk_core::quic::VIDEO_CAP_444;
+        const V444: u8 = yunhuan_core::quic::VIDEO_CAP_444;
         // The regression itself: setting on, device can't → the bit must NOT go out.
         assert_eq!(
             video_caps_for(true, false) & V444,
@@ -2817,12 +2817,12 @@ mod tests {
         // The 4:4:4 gate must not disturb the other two bits (10-bit/HDR is deliberately
         // NOT probe-gated — see `hevc_444_hardware_decodable`'s docs for why).
         const HDR_BITS: u8 =
-            punktfunk_core::quic::VIDEO_CAP_10BIT | punktfunk_core::quic::VIDEO_CAP_HDR;
+            yunhuan_core::quic::VIDEO_CAP_10BIT | yunhuan_core::quic::VIDEO_CAP_HDR;
         for want_444 in [false, true] {
             assert_eq!(video_caps_for(true, want_444) & HDR_BITS, HDR_BITS);
             assert_eq!(video_caps_for(false, want_444) & HDR_BITS, 0);
             assert_ne!(
-                video_caps_for(false, want_444) & punktfunk_core::quic::VIDEO_CAP_MULTI_SLICE,
+                video_caps_for(false, want_444) & yunhuan_core::quic::VIDEO_CAP_MULTI_SLICE,
                 0,
                 "MULTI_SLICE is unconditional for this embedder"
             );
@@ -2955,7 +2955,7 @@ mod tests {
     fn a_software_pin_takes_hevc_off_the_advertisement() {
         // The pin is read the way `Decoder::new` reads it: env first, then the setting —
         // so a run with the override actually set has nothing here to assert about.
-        if std::env::var_os("PUNKTFUNK_DECODER").is_some() {
+        if std::env::var_os("YUNHUAN_DECODER").is_some() {
             return;
         }
         assert!(decode_pinned_to_software("software"));
@@ -3041,7 +3041,7 @@ mod tests {
         let y: Vec<u8> = vec![1, 2, 3, 4, 9, 9, 9, 5, 6, 7, 8, 9, 9, 9];
         let u: Vec<u8> = vec![10, 11, 9, 9, 9];
         let v: Vec<u8> = vec![20, 21, 9, 9, 9];
-        let none = punktfunk_core::reanchor::LocalRecovery::NONE;
+        let none = yunhuan_core::reanchor::LocalRecovery::NONE;
         let f =
             CpuPlanarFrame::from_i420(4, 2, [&y, &u, &v], [7, 5, 5], color, true, none).unwrap();
         assert_eq!(f.plane(0), &[1, 2, 3, 4, 5, 6, 7, 8]);
@@ -3292,7 +3292,7 @@ mod tests {
         assert!(
             native_vulkan_gate(
                 &resolve_decoder_pref(Some("native-vulkan "), "auto"),
-                punktfunk_core::quic::CODEC_HEVC,
+                yunhuan_core::quic::CODEC_HEVC,
                 true,
                 VIDEO_CODEC_OP_DECODE_H265,
             ),

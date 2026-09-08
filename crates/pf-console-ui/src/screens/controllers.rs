@@ -347,7 +347,7 @@ fn pad_detail(pad: &PadInfo) -> String {
 mod tests {
     use super::*;
     use pf_client_core::trust::Settings;
-    use punktfunk_core::config::GamepadPref;
+    use yunhuan_core::config::GamepadPref;
 
     fn pad(name: &str, rumble: bool) -> PadInfo {
         PadInfo {

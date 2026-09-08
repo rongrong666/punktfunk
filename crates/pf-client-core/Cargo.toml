@@ -23,7 +23,7 @@ repository.workspace = true
 # only what the portable modules touch. `quic` (not `ureq-tls`): `trust` names
 # `NativeClient`/`endpoint` for identity + pairing; nothing here fetches over HTTPS.
 [target.'cfg(target_os = "android")'.dependencies]
-punktfunk-core = { path = "../punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../yunhuan-core", features = ["quic"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -32,7 +32,7 @@ tracing = "0.1"
 rand = "0.9"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
-punktfunk-core = { path = "../punktfunk-core", features = ["quic", "ureq-tls"] }
+yunhuan-core = { path = "../yunhuan-core", features = ["quic", "ureq-tls"] }
 # Native Vulkan Video decode (WP-C of the native-decode program, HEVC added by M3
 # WP-2, AV1 by M7): auto's TOP rung on both desktop OSes since M9 — for every codec it
 # speaks, AV1 included — also pinnable via `PUNKTFUNK_DECODER=native-vulkan` —
@@ -63,9 +63,9 @@ async-channel = "2"
 #
 # ⚠ Both of these are NEW COMPILE COST on the client packaging legs, which is easy to
 # miss because the workspace already built openh264: every client leg is `-p`-scoped and
-# excludes pf-encode (flatpak's `cargo build -p punktfunk-client-linux -p
-# punktfunk-client-session -p punktfunk-cli`, windows.yml/windows-msix.yml's
-# `-p punktfunk-client-windows …`, deb.yml's client job, packaging/nix's
+# excludes pf-encode (flatpak's `cargo build -p yunhuan-client-linux -p
+# yunhuan-client-session -p yunhuan-cli`, windows.yml/windows-msix.yml's
+# `-p yunhuan-client-windows …`, deb.yml's client job, packaging/nix's
 # `punktfunk-client`), so all of them compile the bundled OpenH264 tree for the FIRST
 # time here. Only the `--workspace` CI legs and the host packages built it before.
 #
@@ -129,7 +129,7 @@ ureq = { version = "3", default-features = false, features = [
 # Signed update-manifest fetch/verify + the install-kind ladder, shared with the host so one
 # trust rule serves both (crates/pf-update-check).
 pf-update-check = { path = "../pf-update-check" }
-# aws-lc-rs backend + PQ hybrid key exchange, matching punktfunk-core (see its Cargo.toml for
+# aws-lc-rs backend + PQ hybrid key exchange, matching yunhuan-core (see its Cargo.toml for
 # why every crate that names a rustls backend has to name the same one).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "logging", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
@@ -137,7 +137,7 @@ serde_json = "1"
 anyhow = "1"
 tracing = "0.1"
 # Stable ids for profiles and host records (profiles.rs) — the OS RNG only, same version the
-# workspace already resolves for punktfunk-core. No uuid crate: the v4 layout is four lines.
+# workspace already resolves for yunhuan-core. No uuid crate: the v4 layout is four lines.
 rand = "0.9"
 
 # Gamepads: capture + feedback (full DualSense fidelity — touchpad/motion/triggers/LEDs

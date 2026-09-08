@@ -147,7 +147,7 @@ pub trait Capturer: Send {
     /// real mastering volume). `None` = unknown / SDR / a backend that doesn't expose it.
     /// The stream loop forwards this to the encoder (in-band SEI) and the client (`0xCE` datagram),
     /// so the two stay a single source of truth. May change mid-session if the source is regraded.
-    fn hdr_meta(&self) -> Option<punktfunk_core::quic::HdrMeta> {
+    fn hdr_meta(&self) -> Option<yunhuan_core::quic::HdrMeta> {
         None
     }
 
@@ -205,7 +205,7 @@ pub trait Capturer: Send {
 }
 
 /// A deterministic moving test pattern (BGRx). Lets the spike exercise the encode → file →
-/// `punktfunk_core` path with no live capture session, and produces obviously non-static
+/// `yunhuan_core` path with no live capture session, and produces obviously non-static
 /// content (a sweeping bar + animated gradient) so the encoded output is verifiable.
 pub struct SyntheticCapturer {
     width: u32,
@@ -281,7 +281,7 @@ pub struct FastSyntheticCapturer {
     height: u32,
     frame_idx: u64,
     buf: Vec<u8>,
-    /// PUNKTFUNK_SYNTH_NOISE: every frame is fresh high-entropy noise NVENC can't compress or
+    /// YUNHUAN_SYNTH_NOISE: every frame is fresh high-entropy noise NVENC can't compress or
     /// predict, so the encoder hits its (CBR) bitrate target — a throughput test of the real
     /// encode→FEC→send→recv path. The default flat/band content compresses to ~nothing, so it
     /// can't generate real Mbps (the encoder is content-driven). xorshift over u64 chunks.
@@ -297,7 +297,7 @@ impl FastSyntheticCapturer {
             height,
             frame_idx: 0,
             buf: vec![0u8; width as usize * height as usize * 4],
-            noise: std::env::var_os("PUNKTFUNK_SYNTH_NOISE").is_some(),
+            noise: std::env::var_os("YUNHUAN_SYNTH_NOISE").is_some(),
             rng: 0x9e3779b97f4a7c15,
         }
     }

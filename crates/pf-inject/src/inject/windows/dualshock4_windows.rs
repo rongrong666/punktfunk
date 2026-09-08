@@ -19,7 +19,7 @@ use super::gamepad_raii::PadChannel;
 use crate::sensor_clock::SensorClock;
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
-use punktfunk_core::quic::{HidOutput, RichInput};
+use yunhuan_core::quic::{HidOutput, RichInput};
 use std::time::{Duration, Instant};
 
 /// The hardware id this pad's devnode carries. Must be one `pf_gamepad.inx` declares — a package
@@ -154,7 +154,7 @@ impl Ds4WinPad {
 /// and re-armed on create/unplug).
 pub struct Ds4WinProto {
     /// Fallback policy for the Steam back grips a client may send (the DS4 has no back-button HID
-    /// slot). `PUNKTFUNK_STEAM_REMAP=paddles=…`; default drop. Parity with `linux/dualshock4.rs`.
+    /// slot). `YUNHUAN_STEAM_REMAP=paddles=…`; default drop. Parity with `linux/dualshock4.rs`.
     remap: crate::steam_remap::RemapConfig,
 }
 
@@ -189,7 +189,7 @@ impl PadProto for Ds4WinProto {
 
     /// Merge buttons/sticks/triggers from the frame, preserving touch + motion + pad clicks (rich-
     /// plane fields that must survive a button-only frame) — exactly as `linux/dualshock4.rs` does.
-    fn merge_frame(&self, prev: &DsState, f: &punktfunk_core::input::GamepadFrame) -> DsState {
+    fn merge_frame(&self, prev: &DsState, f: &yunhuan_core::input::GamepadFrame) -> DsState {
         // Steam back grips have no DS4 slot — fold them onto standard buttons per the configured
         // policy (default drop) so they aren't silently lost.
         let buttons = crate::steam_remap::fold_paddles(f.buttons, self.remap.paddles);

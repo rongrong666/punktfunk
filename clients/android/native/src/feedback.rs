@@ -12,7 +12,7 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteBuffer, JObject};
 use jni::sys::{jint, jlong};
 use jni::EnvUnowned;
-use punktfunk_core::quic::HidOutput;
+use yunhuan_core::quic::HidOutput;
 use std::time::Duration;
 
 /// Short blocking timeout: long enough not to busy-spin, short enough that the Kotlin poll thread
@@ -25,7 +25,7 @@ const PAD_BITS: u32 = 4;
 /// a comment before; growing `MAX_PADS` past 16 would have silently aliased pad 16 onto pad 0
 /// rather than failing the build.
 const _: () = assert!(
-    punktfunk_core::input::MAX_PADS <= 1usize << PAD_BITS,
+    yunhuan_core::input::MAX_PADS <= 1usize << PAD_BITS,
     "MAX_PADS no longer fits the 4-bit pad field in the packed rumble long"
 );
 
@@ -205,7 +205,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeNextHidout(
 #[cfg(test)]
 mod pack_rumble_tests {
     use super::*;
-    use punktfunk_core::input::MAX_PADS;
+    use yunhuan_core::input::MAX_PADS;
 
     /// Kotlin's `unpackRumbleEvent`, transcribed — if these two ever disagree the boundary is
     /// broken, and nothing else in the build would say so.

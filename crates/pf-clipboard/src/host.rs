@@ -1,7 +1,7 @@
 //! Host-side shared-clipboard backend.
 //!
 //! The wire protocol and the client half live in `punktfunk-core`
-//! (`punktfunk_core::quic` + `punktfunk_core::clipboard`); this module drives the **host's** real
+//! (`yunhuan_core::quic` + `yunhuan_core::clipboard`); this module drives the **host's** real
 //! session clipboard so it can offer what a host app copied and paste what the remote client
 //! offered (`design/clipboard-and-file-transfer.md` §4).
 //!

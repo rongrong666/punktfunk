@@ -28,7 +28,7 @@ impl Shell {
         height: u32,
         fonts: &Fonts,
         pad: Option<&str>,
-        pad_pref: Option<punktfunk_core::config::GamepadPref>,
+        pad_pref: Option<yunhuan_core::config::GamepadPref>,
         pads: &[PadInfo],
     ) {
         self.render_in(
@@ -51,7 +51,7 @@ impl Shell {
         viewport: &crate::console::Viewport,
         fonts: &Fonts,
         pad: Option<&str>,
-        pad_pref: Option<punktfunk_core::config::GamepadPref>,
+        pad_pref: Option<yunhuan_core::config::GamepadPref>,
         pads: &[PadInfo],
     ) {
         let now = Instant::now();

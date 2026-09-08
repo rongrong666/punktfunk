@@ -90,7 +90,7 @@ pub const AMF_MEMORY_HOST: i32 = 1;
 
 /// `AMFHDRMetadata` (components/ColorSpace.h) — the payload of the `*InHDRMetadata` encoder
 /// property (an `AMFBuffer` holding exactly this struct). Same units as the HEVC ST.2086 SEI
-/// and [`punktfunk_core::quic::HdrMeta`]: chromaticities in 1/50000, mastering luminance in
+/// and [`yunhuan_core::quic::HdrMeta`]: chromaticities in 1/50000, mastering luminance in
 /// 0.0001 cd/m², CLL/FALL in nits. 28 bytes, no padding.
 #[repr(C)]
 pub struct AmfHdrMetadata {

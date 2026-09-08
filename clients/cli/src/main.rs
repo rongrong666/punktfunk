@@ -1,4 +1,4 @@
-//! `punktfunk` — the headless client CLI (design/client-architecture-split.md §4).
+//! `yunhuan` — the headless client CLI (design/client-architecture-split.md §4).
 //!
 //! One console-subsystem binary over the same brain the GUI shells use, so a script gets the
 //! same behaviour a click does — including wake-then-connect, which the Linux shell's old
@@ -8,9 +8,9 @@
 //! trust prompts and wake progress would have to squeeze through an IPC contract.
 //!
 //! Existing surfaces are a frozen compatibility contract and are NOT replaced by this: the
-//! Linux shell keeps its headless flags (Decky invokes them), and `punktfunk-probe` stays the
+//! Linux shell keeps its headless flags (Decky invokes them), and `yunhuan-probe` stays the
 //! diagnostics tool. This is the door new consumers should use — the Playnite importer shells
-//! to `punktfunk library <host> --json`.
+//! to `yunhuan library <host> --json`.
 //!
 //! Exit codes extend the session binary's: 0 ok, 2 connect failed, 3 trust rejected,
 //! 4 renderer failed, 5 could not resolve what was asked for, 6 refused because it needs a
@@ -47,37 +47,37 @@ mod cli {
     const REQUEST_ACCESS_TIMEOUT_SECS: u64 = 185;
 
     const USAGE: &str = "\
-punktfunk — the Punktfunk client, headless
+yunhuan — the Punktfunk client, headless
 
-  punktfunk discover [--json] [--timeout SECS]
-  punktfunk pair <host[:port]> [--pin N] [--name LABEL]
-  punktfunk hosts list [--probe] [--json]
-  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]
-  punktfunk hosts forget <host-ref>
-  punktfunk wake <host-ref> [--wait]
-  punktfunk library <host-ref> [--json]
-  punktfunk launch <host-ref> [--game ID] [--profile REF] [--request-access]
+  yunhuan discover [--json] [--timeout SECS]
+  yunhuan pair <host[:port]> [--pin N] [--name LABEL]
+  yunhuan hosts list [--probe] [--json]
+  yunhuan hosts add <host[:port]> [--name LABEL] [--fp HEX]
+  yunhuan hosts forget <host-ref>
+  yunhuan wake <host-ref> [--wait]
+  yunhuan library <host-ref> [--json]
+  yunhuan launch <host-ref> [--game ID] [--profile REF] [--request-access]
                               [--exec] [--fullscreen]
-  punktfunk open <punktfunk://…>
-  punktfunk reachable <host-ref>
-  punktfunk speed-test <host-ref>
-  punktfunk profiles list [--json]
-  punktfunk reset
+  yunhuan open <yunhuan://…>
+  yunhuan reachable <host-ref>
+  yunhuan speed-test <host-ref>
+  yunhuan profiles list [--json]
+  yunhuan reset
 
 A <host-ref> is a saved host's id, its name, or an address — the same reference a
-punktfunk:// link takes. Exit codes: 0 ok, 2 connect, 3 trust, 4 renderer, 5 not found,
+yunhuan:// link takes. Exit codes: 0 ok, 2 connect, 3 trust, 4 renderer, 5 not found,
 6 needs a person.
 
-\"punktfunk help <command>\" (or any command with --help) explains that command.";
+\"yunhuan help <command>\" (or any command with --help) explains that command.";
 
-    /// The long help for one verb — `punktfunk help <verb>`, or `--help` after the verb.
+    /// The long help for one verb — `yunhuan help <verb>`, or `--help` after the verb.
     /// Each entry documents its flags and the behaviour a script would need to know
     /// (what goes to stdout vs stderr, and which exit codes mean what).
     fn verb_help(verb: &str) -> Option<&'static str> {
         Some(match verb {
             "discover" => {
                 "\
-punktfunk discover [--json] [--timeout SECS] — browse the LAN for hosts
+yunhuan discover [--json] [--timeout SECS] — browse the LAN for hosts
 
 Listens for Punktfunk hosts advertising over mDNS and prints what answered:
 name TAB addr:port TAB saved|new TAB paired|unpaired. `saved` means this
@@ -91,11 +91,11 @@ second — the same rule every other surface joins the two lists by.
 
 Nothing answering is an answer, not a failure: an empty list exits 0. A host
 mDNS never sees (Tailscale, another subnet) will not appear here — save it by
-address with `punktfunk hosts add` and it shows in `hosts list --probe`."
+address with `yunhuan hosts add` and it shows in `hosts list --probe`."
             }
             "pair" => {
                 "\
-punktfunk pair <host[:port]> — enrol this device with a host (PIN ceremony)
+yunhuan pair <host[:port]> — enrol this device with a host (PIN ceremony)
 
   --pin N       the PIN the host is showing; without it the command asks, and
                 refuses (exit 6) when there is no terminal to ask on
@@ -109,14 +109,14 @@ success; exit 3 if the host refuses or the PIN is wrong."
             }
             "hosts" => {
                 "\
-punktfunk hosts — the saved-hosts store (shared with the desktop client)
+yunhuan hosts — the saved-hosts store (shared with the desktop client)
 
-  punktfunk hosts list [--probe] [--json]
+  yunhuan hosts list [--probe] [--json]
       Every saved host, name TAB addr:port TAB paired/trusted TAB state.
       --probe asks each host directly (no mDNS, so routed/VPN hosts answer
       too); --json emits one object with per-host detail, profiles included.
 
-  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]
+  yunhuan hosts add <host[:port]> [--name LABEL] [--fp HEX]
       Save a host by address — the door for a box mDNS never sees (Tailscale,
       another subnet). Without --fp it is a placeholder to pair later; with a
       64-hex fingerprint it is pinned immediately (still unpaired).
@@ -128,13 +128,13 @@ punktfunk hosts — the saved-hosts store (shared with the desktop client)
       A different fingerprint for an address already saved is refused, exit 3 —
       a changed identity is a decision for a person.
 
-  punktfunk hosts forget <host-ref>
+  yunhuan hosts forget <host-ref>
       Remove a saved host, its pinned fingerprint included. A later connect
       must pair or trust it again."
             }
             "wake" => {
                 "\
-punktfunk wake <host-ref> [--wait] — Wake-on-LAN
+yunhuan wake <host-ref> [--wait] — Wake-on-LAN
 
 Sends a magic packet to a saved host's MAC (learned from its advert while it
 was awake; exit 5 if none is known yet). With --wait, keeps sending every 6 s
@@ -143,7 +143,7 @@ answers — the same cadence every graphical shell uses."
             }
             "library" => {
                 "\
-punktfunk library <host-ref> [--json] — the host's game library
+yunhuan library <host-ref> [--json] — the host's game library
 
 TSV on stdout by default (id TAB store TAB title), one game per line; --json
 emits {\"games\":[…]} for tools — the Playnite importer shells to exactly
@@ -151,11 +151,11 @@ this. Needs a paired host (exit 6 otherwise)."
             }
             "launch" => {
                 "\
-punktfunk launch <host-ref> [--game ID] [--profile REF] [--request-access]
+yunhuan launch <host-ref> [--game ID] [--profile REF] [--request-access]
                             [--exec] [--fullscreen]
 
 Start a stream — waking the host first if it is asleep and its MAC is known.
-The stream runs in the punktfunk-session renderer; this command supervises it
+The stream runs in the yunhuan-session renderer; this command supervises it
 and relays its lifecycle to stderr.
 
   --game ID      ask the host to launch this library title into the stream
@@ -172,7 +172,7 @@ and relays its lifecycle to stderr.
                  admits it and the stream starts by itself; the host is
                  recorded as paired once that happens, so later streams are
                  silent. Needs the host's fingerprint pinned already
-                 (`punktfunk hosts add <addr> --fp <hex>`), and cannot be
+                 (`yunhuan hosts add <addr> --fp <hex>`), and cannot be
                  combined with --exec — under --exec there is no process
                  left to record the approval.
 
@@ -181,17 +181,17 @@ trusts this device (re-pair), 4 the renderer could not start."
             }
             "open" => {
                 "\
-punktfunk open <punktfunk://…> — follow a punktfunk:// link, headless
+yunhuan open <yunhuan://…> — follow a yunhuan:// link, headless
 
 Same parser and same refusal rules as clicking the link in a shell: a
 contradicted fingerprint refuses and says so, an ambiguous name refuses
 rather than guessing, and an unknown host is never trusted from a URL —
 that is a decision for a person, at a surface that can show the fingerprint
-(exit 6 points at `punktfunk pair`). --exec as in launch."
+(exit 6 points at `yunhuan pair`). --exec as in launch."
             }
             "reachable" => {
                 "\
-punktfunk reachable <host-ref> — one bounded reachability probe
+yunhuan reachable <host-ref> — one bounded reachability probe
 
 Asks the host directly (no mDNS), so routed/VPN hosts answer too. The
 reference may be an unsaved address — this verb answers \"can I reach it\",
@@ -199,7 +199,7 @@ not \"do I know it\". Exit 0 reachable, 2 not; one line either way."
             }
             "speed-test" => {
                 "\
-punktfunk speed-test <host-ref> [--json] — measure the real data plane
+yunhuan speed-test <host-ref> [--json] — measure the real data plane
 
 Runs the host's bandwidth probe over an actual session connect and prints the
 measured throughput, loss, and the bitrate it recommends. Deliberately does
@@ -209,15 +209,15 @@ rewriting settings would be exactly the surprise that rule exists to prevent."
             }
             "profiles" => {
                 "\
-punktfunk profiles list [--json] — the settings profiles on this device
+yunhuan profiles list [--json] — the settings profiles on this device
 
 One line per profile: id TAB name TAB how many settings it overrides.
 Profiles are created and edited in the desktop client; a connect uses one via
-`punktfunk launch --profile` or a punktfunk:// link that names it."
+`yunhuan launch --profile` or a yunhuan:// link that names it."
             }
             "reset" => {
                 "\
-punktfunk reset — forget every saved host and reset stream settings
+yunhuan reset — forget every saved host and reset stream settings
 
 Asks for confirmation, and refuses (exit 6) when there is no terminal to ask
 on. This device's identity keypair is deliberately kept, so hosts that knew
@@ -271,7 +271,7 @@ from the config directory for a true factory reset."
 
     /// Resolve a host reference the way every other surface does: stable id, then a unique
     /// name, then `addr[:port]` (design/client-deep-links.md §2). Sharing `resolve_host` is
-    /// what keeps `punktfunk launch desk` and `punktfunk://connect/desk` from disagreeing.
+    /// what keeps `yunhuan launch desk` and `yunhuan://connect/desk` from disagreeing.
     fn resolve(reference: &str) -> Result<(KnownHosts, usize), u8> {
         let known = KnownHosts::load();
         let link = DeepLink {
@@ -288,7 +288,7 @@ from the config directory for a true factory reset."
             }
             HostResolution::Unknown { addr, port, .. } => {
                 eprintln!(
-                    "{addr}:{port} isn't a saved host — pair it first (punktfunk pair {addr}:{port})"
+                    "{addr}:{port} isn't a saved host — pair it first (yunhuan pair {addr}:{port})"
                 );
                 Err(NEEDS_INTERACTION)
             }
@@ -306,7 +306,7 @@ from the config directory for a true factory reset."
         };
         let rest: Vec<String> = args[1..].to_vec();
         // `--help`/`-h` after any verb prints that verb's help — before dispatch, so a verb
-        // never mistakes the flag for its subject (`punktfunk pair -h` must not dial "-h").
+        // never mistakes the flag for its subject (`yunhuan pair -h` must not dial "-h").
         if rest.iter().any(|a| a == "--help" || a == "-h") {
             println!("{}", verb_help(&verb).unwrap_or(USAGE));
             return OK;
@@ -340,7 +340,7 @@ from the config directory for a true factory reset."
                 },
             },
             "--version" | "version" => {
-                println!("punktfunk {}", env!("CARGO_PKG_VERSION"));
+                println!("yunhuan {}", env!("CARGO_PKG_VERSION"));
                 OK
             }
             other => {
@@ -465,7 +465,7 @@ from the config directory for a true factory reset."
     /// forever is worse than an exit code.
     fn pair(args: &[String]) -> u8 {
         let Some(target) = positional(args, 0) else {
-            eprintln!("usage: punktfunk pair <host[:port]> [--pin N]");
+            eprintln!("usage: yunhuan pair <host[:port]> [--pin N]");
             return UNRESOLVED;
         };
         let (addr, port) = split_host_port(&target);
@@ -573,7 +573,7 @@ from the config directory for a true factory reset."
             }
             Some("add") => {
                 let Some(target) = positional(args, 1) else {
-                    eprintln!("usage: punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]");
+                    eprintln!("usage: yunhuan hosts add <host[:port]> [--name LABEL] [--fp HEX]");
                     return UNRESOLVED;
                 };
                 let (addr, port) = split_host_port(&target);
@@ -594,7 +594,7 @@ from the config directory for a true factory reset."
                             eprintln!(
                                 "{addr}:{port} is already saved with a different fingerprint — \
                                  forget it first if you really mean to replace it \
-                                 (punktfunk hosts forget {addr}:{port})"
+                                 (yunhuan hosts forget {addr}:{port})"
                             );
                             TRUST_REJECTED
                         }
@@ -655,7 +655,7 @@ from the config directory for a true factory reset."
             }
             Some("forget") => {
                 let Some(reference) = positional(args, 1) else {
-                    eprintln!("usage: punktfunk hosts forget <host-ref>");
+                    eprintln!("usage: yunhuan hosts forget <host-ref>");
                     return UNRESOLVED;
                 };
                 let (mut known, i) = match resolve(&reference) {
@@ -735,7 +735,7 @@ from the config directory for a true factory reset."
     /// second, 90 s budget).
     fn wake(args: &[String]) -> u8 {
         let Some(reference) = positional(args, 0) else {
-            eprintln!("usage: punktfunk wake <host-ref> [--wait]");
+            eprintln!("usage: yunhuan wake <host-ref> [--wait]");
             return UNRESOLVED;
         };
         let (known, i) = match resolve(&reference) {
@@ -746,7 +746,7 @@ from the config directory for a true factory reset."
         if host.mac.is_empty() {
             // A MAC is learned from the host's mDNS advert, never from a connect — say so, since
             // "connect to it once" sent at least one Deck owner looking in the wrong place (#322).
-            eprintln!("no Wake-on-LAN address known for {} — run `punktfunk discover` while it's awake (the Deck panel does this every time it opens) so the client learns it from the host's advert", host.name);
+            eprintln!("no Wake-on-LAN address known for {} — run `yunhuan discover` while it's awake (the Deck panel does this every time it opens) so the client learns it from the host's advert", host.name);
             return UNRESOLVED;
         }
         if !has(args, "--wait") {
@@ -786,7 +786,7 @@ from the config directory for a true factory reset."
     /// shells to exactly this).
     fn library_cmd(args: &[String]) -> u8 {
         let Some(reference) = positional(args, 0) else {
-            eprintln!("usage: punktfunk library <host-ref> [--json]");
+            eprintln!("usage: yunhuan library <host-ref> [--json]");
             return UNRESOLVED;
         };
         let (known, i) = match resolve(&reference) {
@@ -804,7 +804,7 @@ from the config directory for a true factory reset."
         let pin = trust::parse_hex32(&host.fp_hex);
         if pin.is_none() {
             eprintln!(
-                "{} isn't paired yet — punktfunk pair {}",
+                "{} isn't paired yet — yunhuan pair {}",
                 host.name, host.addr
             );
             return NEEDS_INTERACTION;
@@ -841,7 +841,7 @@ from the config directory for a true factory reset."
     /// the launched process must BE the streaming one for focus and lifecycle to work.
     fn launch(args: &[String]) -> u8 {
         let Some(reference) = positional(args, 0) else {
-            eprintln!("usage: punktfunk launch <host-ref> [--game ID] [--profile REF] [--exec]");
+            eprintln!("usage: yunhuan launch <host-ref> [--game ID] [--profile REF] [--exec]");
             return UNRESOLVED;
         };
         let exec = has(args, "--exec");
@@ -875,11 +875,11 @@ from the config directory for a true factory reset."
         run_plan(plan, exec, request_access)
     }
 
-    /// `open <url>` — the `punktfunk://` grammar, headless. Same parser, same refusal rules and
+    /// `open <url>` — the `yunhuan://` grammar, headless. Same parser, same refusal rules and
     /// same connect path as a card click; what changes is only where the notices go.
     fn open(args: &[String]) -> u8 {
         let Some(url) = positional(args, 0) else {
-            eprintln!("usage: punktfunk open <punktfunk://…>");
+            eprintln!("usage: yunhuan open <yunhuan://…>");
             return UNRESOLVED;
         };
         let link = match deeplink::parse(&url) {
@@ -902,7 +902,7 @@ from the config directory for a true factory reset."
             // surface that can show them the fingerprint.
             Ok(PlanOutcome::ConfirmUnknown(u)) => {
                 eprintln!(
-                    "{} isn't paired with this device — punktfunk pair {}:{}",
+                    "{} isn't paired with this device — yunhuan pair {}:{}",
                     u.name.unwrap_or_else(|| u.addr.clone()),
                     u.addr,
                     u.port
@@ -910,7 +910,7 @@ from the config directory for a true factory reset."
                 NEEDS_INTERACTION
             }
             Ok(PlanOutcome::Unsupported(route)) => {
-                eprintln!("punktfunk can't open \"{}\" links yet", route.as_str());
+                eprintln!("yunhuan can't open \"{}\" links yet", route.as_str());
                 UNRESOLVED
             }
             Err(e) => {
@@ -930,7 +930,7 @@ from the config directory for a true factory reset."
     fn run_plan(plan: ConnectPlan, exec: bool, persist_paired: bool) -> u8 {
         if plan.host.fp_hex.is_none() {
             eprintln!(
-                "{} has no pinned fingerprint — punktfunk pair {}",
+                "{} has no pinned fingerprint — yunhuan pair {}",
                 plan.host.name, plan.host.addr
             );
             return NEEDS_INTERACTION;
@@ -1036,7 +1036,7 @@ from the config directory for a true factory reset."
     /// `reachable <host-ref>` — one bounded, mDNS-independent probe. Exit 0 = reachable.
     fn reachable(args: &[String]) -> u8 {
         let Some(reference) = positional(args, 0) else {
-            eprintln!("usage: punktfunk reachable <host-ref>");
+            eprintln!("usage: yunhuan reachable <host-ref>");
             return UNRESOLVED;
         };
         // An address that isn't saved is still a legitimate thing to probe — this verb answers
@@ -1052,7 +1052,7 @@ from the config directory for a true factory reset."
             HostResolution::Known(i) => (known.hosts[i].addr.clone(), known.hosts[i].port),
             _ => split_host_port(&reference),
         };
-        if punktfunk_core::client::NativeClient::probe(&addr, port, PROBE_TIMEOUT) {
+        if yunhuan_core::client::NativeClient::probe(&addr, port, PROBE_TIMEOUT) {
             println!("reachable {addr}:{port}");
             OK
         } else {
@@ -1067,7 +1067,7 @@ from the config directory for a true factory reset."
     /// rewriting a profile would be the surprise that rule exists to prevent.
     fn speed_test(args: &[String]) -> u8 {
         let Some(reference) = positional(args, 0) else {
-            eprintln!("usage: punktfunk speed-test <host-ref>");
+            eprintln!("usage: yunhuan speed-test <host-ref>");
             return UNRESOLVED;
         };
         let (known, i) = match resolve(&reference) {
@@ -1086,16 +1086,16 @@ from the config directory for a true factory reset."
                 return CONNECT_FAILED;
             }
         };
-        let client = match punktfunk_core::client::NativeClient::connect(
+        let client = match yunhuan_core::client::NativeClient::connect(
             &host.addr,
             host.port,
-            punktfunk_core::config::Mode {
+            yunhuan_core::config::Mode {
                 width: 1280,
                 height: 720,
                 refresh_hz: 60,
             },
-            punktfunk_core::config::CompositorPref::Auto,
-            punktfunk_core::config::GamepadPref::Auto,
+            yunhuan_core::config::CompositorPref::Auto,
+            yunhuan_core::config::GamepadPref::Auto,
             0,     // bitrate_kbps: the host's default; this connect never presents
             0,     // video_caps: nothing decodes here
             2,     // audio_channels
@@ -1105,7 +1105,7 @@ from the config directory for a true factory reset."
             0,     // client_caps: nothing renders a cursor
             false, // frame_parts: probe/whole-AU consumer
             None,  // launch
-            Some(punktfunk_core::client::device_name()),
+            Some(yunhuan_core::client::device_name()),
             Some(pin),
             Some(identity),
             Duration::from_secs(15),
@@ -1279,7 +1279,7 @@ from the config directory for a true factory reset."
             ] {
                 let h = verb_help(verb).unwrap_or_else(|| panic!("no help for {verb}"));
                 assert!(
-                    h.starts_with(&format!("punktfunk {verb}")),
+                    h.starts_with(&format!("yunhuan {verb}")),
                     "help for {verb} must lead with its own invocation"
                 );
                 assert!(USAGE.contains(verb), "USAGE must advertise {verb}");
@@ -1404,7 +1404,8 @@ from the config directory for a true factory reset."
 
 #[cfg(any(target_os = "linux", windows))]
 fn main() -> std::process::ExitCode {
-    punktfunk_core::tls::install_default_provider();
+    yunhuan_core::env::apply_legacy_env_prefix();
+    yunhuan_core::tls::install_default_provider();
     // Logs to stderr; stdout is the machine interface (TSV/JSON), exactly like the session
     // binary's contract.
     tracing_subscriber::fmt()
@@ -1420,6 +1421,6 @@ fn main() -> std::process::ExitCode {
 /// Keeps `cargo build --workspace` green on macOS, where the client is clients/apple.
 #[cfg(not(any(target_os = "linux", windows)))]
 fn main() {
-    eprintln!("punktfunk runs on Linux and Windows — the macOS client lives in clients/apple");
+    eprintln!("yunhuan runs on Linux and Windows — the macOS client lives in clients/apple");
     std::process::exit(2);
 }

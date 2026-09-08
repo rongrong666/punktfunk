@@ -101,7 +101,7 @@
 //!   is damaged. Here rather than in the client so the fault harness asserts
 //!   against the predicate production conceals on.
 //! - [`fault`]: [`AuFault`], deliberate decoder-input corruption
-//!   (`PUNKTFUNK_AU_FAULT`), inert unless armed. A detector nobody can fire is
+//!   (`YUNHUAN_AU_FAULT`), inert unless armed. A detector nobody can fire is
 //!   exactly as trustworthy as no detector at all.
 //!
 //! Plus [`VkH264Decoder::status_queries`] / [`VkH265Decoder::status_queries`]: does

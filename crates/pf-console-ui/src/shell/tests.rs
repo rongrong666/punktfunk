@@ -2,7 +2,7 @@ use super::*;
 use crate::model::WakeStatus;
 use crate::screens::home::HomeScreen;
 use crate::screens::library::LibraryScreen;
-use punktfunk_core::config::GamepadPref;
+use yunhuan_core::config::GamepadPref;
 
 /// The screen-transition contract, against the shared vectors. Every client re-implements this
 /// motion in its own animation system, so the numbers exist in three places and drifted in two of

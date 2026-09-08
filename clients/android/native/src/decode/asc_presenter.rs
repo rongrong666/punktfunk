@@ -26,7 +26,7 @@ use ndk::hardware_buffer::HardwareBuffer;
 use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
 use ndk::media::media_codec::MediaCodec;
 use ndk::native_window::NativeWindow;
-use punktfunk_core::phase::{CadenceClock, CadenceTuning, PanelGrid};
+use yunhuan_core::phase::{CadenceClock, CadenceTuning, PanelGrid};
 use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicU64, Ordering};

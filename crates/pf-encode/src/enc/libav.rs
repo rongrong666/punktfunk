@@ -219,7 +219,7 @@ pub(crate) enum PollOutcome {
 /// framedrops/jitter (and, on the infinite-GOP path, as old/stale frames flashing until the next
 /// RFI). A tight ~1-frame buffer makes the encoder hold frame size roughly constant and absorb motion
 /// as a momentary QP (quality) dip instead — the trade we want. Default = 1 frame of bits
-/// (bitrate/fps); `PUNKTFUNK_VBV_FRAMES` tunes it (larger = better motion quality, bigger bursts).
+/// (bitrate/fps); `YUNHUAN_VBV_FRAMES` tunes it (larger = better motion quality, bigger bursts).
 ///
 /// The caller still owns `set_format` (pixel format) and `gop_size` (GOP policy differs: NVENC's
 /// infinite/intra-refresh wave vs the VAAPI/AMF `i32::MAX`), since those are backend-specific.

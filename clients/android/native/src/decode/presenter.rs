@@ -15,7 +15,7 @@
 //!    of inheriting network + decode jitter. On the 31/32 fallback the release is ASAP —
 //!    identical to the legacy path — and only the budget prediction uses the measured period.
 //!  * under the SMOOTHNESS intent only, a **due time** per frame from
-//!    [`punktfunk_core::phase::CadenceClock`]: the release targets the first timeline at or after
+//!    [`yunhuan_core::phase::CadenceClock`]: the release targets the first timeline at or after
 //!    the instant the SOURCE's own timestamp says the frame is due, rather than the first one
 //!    after it happened to decode, so the host's cadence reaches glass instead of the network's
 //!    (`design/presenter-cadence-rework.md` D1). The latency intent holds no clock at all and
@@ -27,7 +27,7 @@
 //! (off = the synchronous pre-overhaul loop, no presenter at all).
 
 use ndk::media::media_codec::MediaCodec;
-use punktfunk_core::phase::{CadenceClock, CadenceHealth, CadenceTuning};
+use yunhuan_core::phase::{CadenceClock, CadenceHealth, CadenceTuning};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
@@ -85,7 +85,7 @@ const STALE_REOPEN_NS: i64 = 100_000_000;
 /// SurfaceFlinger more work.
 ///
 /// The reopen above is a PREDICTION off the learned panel grid. A grid finer than the panel
-/// (0.23.0 could pin one permanently — see [`punktfunk_core::phase::PanelGrid`]) reopens the
+/// (0.23.0 could pin one permanently — see [`yunhuan_core::phase::PanelGrid`]) reopens the
 /// budget before the display has consumed anything, and the presenter then releases faster than
 /// the panel scans: the BufferQueue fills, MediaCodec runs out of output buffers, the decoder
 /// stalls, and the no-output backstop starts begging for keyframes. The render callback is the
@@ -687,7 +687,7 @@ impl Presenter {
         let (codec_p50, codec_max) = p50_max_ms(codec);
         let (e2e_p50, e2e_max) = p50_max_ms(e2e);
         let circ = clock.and_then(|c| {
-            punktfunk_core::phase::circular_latch(&latch, c.panel_period_ns().max(c.period_ns()))
+            yunhuan_core::phase::circular_latch(&latch, c.panel_period_ns().max(c.period_ns()))
         });
         let latch_samples = latch.len();
         let (latch_p50, latch_max) = p50_max_ms(latch);

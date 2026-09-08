@@ -106,8 +106,8 @@ impl SwCodec {
     /// "which codecs does software cover" question is answered.
     pub(crate) fn for_wire(codec: u8) -> Option<SwCodec> {
         match codec {
-            punktfunk_core::quic::CODEC_H264 => Some(SwCodec::H264),
-            punktfunk_core::quic::CODEC_AV1 => Some(SwCodec::Av1),
+            yunhuan_core::quic::CODEC_H264 => Some(SwCodec::H264),
+            yunhuan_core::quic::CODEC_AV1 => Some(SwCodec::Av1),
             _ => None,
         }
     }
@@ -266,7 +266,7 @@ struct AuFacts {
     is_idr: bool,
     /// `None` = the AU did not plan; the caller keeps the last colour it saw.
     color: Option<ColorDesc>,
-    recovery: punktfunk_core::reanchor::LocalRecovery,
+    recovery: yunhuan_core::reanchor::LocalRecovery,
 }
 
 impl H264Software {
@@ -342,7 +342,7 @@ impl H264Software {
                     plan.picture.bit_depth_luma_minus8,
                 ) {
                     return Err(NoSoftwareRung {
-                        codec: punktfunk_core::quic::CODEC_H264,
+                        codec: yunhuan_core::quic::CODEC_H264,
                         shape: Some(shape),
                     }
                     .into());
@@ -366,7 +366,7 @@ impl H264Software {
                         matrix: c.matrix_coefficients,
                         full_range: c.video_full_range,
                     }),
-                    recovery: punktfunk_core::reanchor::LocalRecovery {
+                    recovery: yunhuan_core::reanchor::LocalRecovery {
                         sei_here: mark.sei_here,
                         is_recovery_point: mark.is_recovery_point,
                     },
@@ -387,7 +387,7 @@ impl H264Software {
                 Ok(AuFacts {
                     is_idr: false,
                     color: None,
-                    recovery: punktfunk_core::reanchor::LocalRecovery::NONE,
+                    recovery: yunhuan_core::reanchor::LocalRecovery::NONE,
                 })
             }
         }
@@ -405,7 +405,7 @@ fn unsupported_shape(chroma_format_idc: u8, bit_depth_minus8: u8) -> Option<&'st
     if bit_depth_minus8 != 0 {
         return Some("10-bit or deeper");
     }
-    if chroma_format_idc != punktfunk_core::quic::CHROMA_IDC_420 {
+    if chroma_format_idc != yunhuan_core::quic::CHROMA_IDC_420 {
         return Some("chroma other than 4:2:0");
     }
     None
@@ -607,7 +607,7 @@ impl Av1Software {
         // and a mid-session hardware failure demotes here.
         if let Some(shape) = self.unsupported_sequence(au) {
             return Err(NoSoftwareRung {
-                codec: punktfunk_core::quic::CODEC_AV1,
+                codec: yunhuan_core::quic::CODEC_AV1,
                 shape: Some(shape),
             }
             .into());
@@ -645,7 +645,7 @@ impl Av1Software {
                 // fallback, which is the one outcome this rung exists to end.
                 if dav1d_errno(r) == Some(libc::ENOPROTOOPT) {
                     return Err(NoSoftwareRung {
-                        codec: punktfunk_core::quic::CODEC_AV1,
+                        codec: yunhuan_core::quic::CODEC_AV1,
                         shape: Some("10-bit or deeper"),
                     }
                     .into());
@@ -784,7 +784,7 @@ impl Av1Software {
         };
         if let Some(shape) = shape {
             return Err(NoSoftwareRung {
-                codec: punktfunk_core::quic::CODEC_AV1,
+                codec: yunhuan_core::quic::CODEC_AV1,
                 shape: Some(shape),
             }
             .into());
@@ -843,7 +843,7 @@ impl Av1Software {
             strides,
             *color,
             keyframe,
-            punktfunk_core::reanchor::LocalRecovery::NONE,
+            yunhuan_core::reanchor::LocalRecovery::NONE,
         )
     }
 }
@@ -1009,7 +1009,7 @@ mod tests {
             ),
         ];
         for (name, au, want_color) in fixtures {
-            let f = decode_one(punktfunk_core::quic::CODEC_H264, au);
+            let f = decode_one(yunhuan_core::quic::CODEC_H264, au);
             assert_eq!(f.color, want_color, "{name}: signalling");
             assert_eq!((f.width, f.height), (288, 64), "{name}: dims");
             assert!(f.keyframe, "{name}: the fixture is a single IDR");
@@ -1034,11 +1034,11 @@ mod tests {
     #[test]
     fn the_601_and_709_fixtures_really_do_carry_different_luma() {
         let f601 = decode_one(
-            punktfunk_core::quic::CODEC_H264,
+            yunhuan_core::quic::CODEC_H264,
             include_bytes!("../tests/bars-601-limited.h264"),
         );
         let f709 = decode_one(
-            punktfunk_core::quic::CODEC_H264,
+            yunhuan_core::quic::CODEC_H264,
             include_bytes!("../tests/bars-709-limited.h264"),
         );
         // Pure red: Y = 0.299·255 ≈ 76 under 601, 0.2126·255 ≈ 54 under 709 (both then
@@ -1065,18 +1065,18 @@ mod tests {
     /// reconnect off — not with a string, and not by quietly producing nothing.
     #[test]
     fn hevc_is_refused_with_the_typed_no_rung_error() {
-        let err = SoftwareDecoder::new(punktfunk_core::quic::CODEC_HEVC)
+        let err = SoftwareDecoder::new(yunhuan_core::quic::CODEC_HEVC)
             .err()
             .expect("HEVC must not build a software decoder");
         let typed = err
             .downcast_ref::<NoSoftwareRung>()
             .expect("the refusal must survive as NoSoftwareRung through anyhow");
-        assert_eq!(typed.codec, punktfunk_core::quic::CODEC_HEVC);
+        assert_eq!(typed.codec, yunhuan_core::quic::CODEC_HEVC);
         assert_eq!(typed.shape, None, "the CODEC is missing, not a shape");
         assert!(err.to_string().contains("HEVC"), "{err}");
         // And the two codecs that DO have one still build.
-        assert!(SoftwareDecoder::new(punktfunk_core::quic::CODEC_H264).is_ok());
-        assert!(SoftwareDecoder::new(punktfunk_core::quic::CODEC_AV1).is_ok());
+        assert!(SoftwareDecoder::new(yunhuan_core::quic::CODEC_H264).is_ok());
+        assert!(SoftwareDecoder::new(yunhuan_core::quic::CODEC_AV1).is_ok());
     }
 
     /// A picture shape the CPU rung cannot decode must raise the SAME typed refusal as a
@@ -1089,7 +1089,7 @@ mod tests {
     /// the ACTIVE SPS and not the Welcome) and 4:4:4 (the "Full chroma" opt-in).
     #[test]
     fn a_shape_the_cpu_rung_cannot_decode_is_the_same_typed_refusal() {
-        use punktfunk_core::quic::{CHROMA_IDC_420, CHROMA_IDC_444};
+        use yunhuan_core::quic::{CHROMA_IDC_420, CHROMA_IDC_444};
         // 8-bit 4:2:0 is the whole envelope.
         assert_eq!(unsupported_shape(CHROMA_IDC_420, 0), None);
         assert_eq!(
@@ -1109,7 +1109,7 @@ mod tests {
         // And the refusal reaches a caller as the type the session keys its reconnect
         // off, with a message that says which stream, not just "decode failed".
         let e: anyhow::Error = NoSoftwareRung {
-            codec: punktfunk_core::quic::CODEC_AV1,
+            codec: yunhuan_core::quic::CODEC_AV1,
             shape: Some("10-bit or deeper"),
         }
         .into();
@@ -1130,7 +1130,7 @@ mod tests {
     #[test]
     fn the_full_range_fixture_is_decoded_wrong_by_the_wrong_range() {
         let f = decode_one(
-            punktfunk_core::quic::CODEC_H264,
+            yunhuan_core::quic::CODEC_H264,
             include_bytes!("../tests/bars-709-full.h264"),
         );
         let wrong = ColorDesc {
@@ -1182,7 +1182,7 @@ mod tests {
             0x32, 0x16, 0x10, 0x00, 0xba, 0x02, 0x0b, 0x2c, 0x51, 0x41, 0x00, 0x00, 0x08, 0x00,
             0x95, 0xd1, 0xe2, 0x7e, 0xac, 0x4f, 0x04, 0xad, 0xa4, 0x70,
         ];
-        let mut dec = SoftwareDecoder::new(punktfunk_core::quic::CODEC_AV1).expect("av1 decoder");
+        let mut dec = SoftwareDecoder::new(yunhuan_core::quic::CODEC_AV1).expect("av1 decoder");
         let err = dec
             .decode(&TU_10BIT)
             .err()
@@ -1191,7 +1191,7 @@ mod tests {
             "the refusal must survive as NoSoftwareRung through anyhow — a generic \
                      error here is the permanent freeze this test exists to prevent",
         );
-        assert_eq!(typed.codec, punktfunk_core::quic::CODEC_AV1);
+        assert_eq!(typed.codec, yunhuan_core::quic::CODEC_AV1);
         assert_eq!(typed.shape, Some("10-bit or deeper"));
         // ...and the session layer's rule reads it as a SHAPE loss, so the retry is not
         // narrowed to codecs with a CPU rung.
@@ -1269,7 +1269,7 @@ mod tests {
         );
         // IVF: 32-byte file header, then per-frame [u32 size][u64 pts][payload].
         let mut off = 32usize;
-        let mut dec = SoftwareDecoder::new(punktfunk_core::quic::CODEC_AV1).expect("av1 decoder");
+        let mut dec = SoftwareDecoder::new(yunhuan_core::quic::CODEC_AV1).expect("av1 decoder");
         let mut first = None;
         let (mut units, mut frames) = (0u32, 0u32);
         // Drive the WHOLE vector, not just the first unit: the send loop runs once per

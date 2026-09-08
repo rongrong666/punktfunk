@@ -27,7 +27,7 @@ use super::steam_proto::{
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
-use punktfunk_core::quic::RichInput;
+use yunhuan_core::quic::RichInput;
 use std::time::Duration;
 
 /// The hardware id this pad's devnode carries. Must be one `pf_gamepad.inx` declares — a package
@@ -183,7 +183,7 @@ impl PadProto for DeckWinProto {
     fn merge_frame(
         &self,
         prev: &SteamState,
-        f: &punktfunk_core::input::GamepadFrame,
+        f: &yunhuan_core::input::GamepadFrame,
     ) -> SteamState {
         use super::steam_proto::btn;
         let mut s = SteamState::from_gamepad(

@@ -78,7 +78,7 @@ serde = { version = "1", features = ["derive"] }
 # settings struct never grows a field only one platform reads.
 serde_json = "1"
 # `config::GamepadPref` keys the button-glyph style (PlayStation shapes vs ABXY).
-punktfunk-core = { path = "../punktfunk-core" }
+yunhuan-core = { path = "../yunhuan-core" }
 
 # Linux links the system SDL3; Windows builds it from source (same choice as the rest
 # of the workspace's Windows SDL consumers).

@@ -42,11 +42,11 @@
 
 use std::collections::VecDeque;
 
-use punktfunk_core::audio::AudioGapTracker;
-use punktfunk_core::quic::{PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
+use yunhuan_core::audio::AudioGapTracker;
+use yunhuan_core::quic::{PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
 
 #[cfg(target_os = "android")]
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 #[cfg(target_os = "android")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "android")]
@@ -558,7 +558,7 @@ fn render(
     // exchange for nothing. Against every released host this is the DEFAULT path — `pad_haptics`
     // is on with no UI to turn it off — so without this gate a wired DualSense simply stops
     // rumbling. Checked before `sink::open` so the iso interface is never claimed pointlessly.
-    if client.host_caps() & punktfunk_core::quic::HOST_CAP_PAD_AUDIO == 0 {
+    if client.host_caps() & yunhuan_core::quic::HOST_CAP_PAD_AUDIO == 0 {
         log::warn!("pad audio: host cannot send it (no HOST_CAP_PAD_AUDIO) — pad {pad} stays on wire rumble");
         drain_until_stop(client, stop);
         return;

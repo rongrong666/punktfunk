@@ -4,10 +4,10 @@ use ndk::data_space::DataSpace;
 use ndk::media::media_codec::{AsyncNotifyCallback, MediaCodec, MediaCodecDirection};
 use ndk::media::media_format::MediaFormat;
 use ndk::native_window::NativeWindow;
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::error::PunktfunkError;
-use punktfunk_core::reanchor::{GateVerdict, ReanchorGate};
-use punktfunk_core::session::Frame;
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::error::PunktfunkError;
+use yunhuan_core::reanchor::{GateVerdict, ReanchorGate};
+use yunhuan_core::session::Frame;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -140,7 +140,7 @@ pub(super) fn run_async(
                     // Its monotonic twin, from the same instant. The stats are REALTIME (they
                     // fold the host's clock offset in), while the cadence loop and
                     // `releaseOutputBufferAtTime` are both CLOCK_MONOTONIC — and the loop is fed
-                    // and read in one domain, never converted (`punktfunk_core::phase`: a
+                    // and read in one domain, never converted (`yunhuan_core::phase`: a
                     // constant offset between domains is what its offset estimator absorbs).
                     decoded_mono_ns: now_monotonic_ns(),
                 });
@@ -553,7 +553,7 @@ pub(super) fn run_async(
                             .collect();
                         arrival_stamps.clear();
                         if let Some((lead_mean_ns, coherence)) =
-                            punktfunk_core::phase::circular_latch(&leads_us, period)
+                            yunhuan_core::phase::circular_latch(&leads_us, period)
                         {
                             log::info!(
                                 target: "pf.phase",

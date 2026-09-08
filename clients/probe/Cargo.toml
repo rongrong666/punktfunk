@@ -1,5 +1,5 @@
 [package]
-name = "punktfunk-probe"
+name = "yunhuan-probe"
 description = "punktfunk reference/probe client: headless punktfunk/1 client for testing + latency measurement"
 version.workspace = true
 edition.workspace = true
@@ -9,8 +9,8 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-punktfunk-core = { path = "../../crates/punktfunk-core", features = ["quic"] }
-# Backend features mirror punktfunk-core's quinn exactly (see its Cargo.toml).
+yunhuan-core = { path = "../../crates/yunhuan-core", features = ["quic"] }
+# Backend features mirror yunhuan-core's quinn exactly (see its Cargo.toml).
 quinn = { version = "0.11", default-features = false, features = [
     "log",
     "platform-verifier",
@@ -26,7 +26,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # advertises (same crate/version the host advertises with).
 mdns-sd = "0.21"
 # Opus: multistream DECODE of the host's audio plane (the surround validator) + `--mic-test`'s
-# encoder. libopus is already in the graph via `punktfunk-core`'s quic feature; this exposes the
+# encoder. libopus is already in the graph via `yunhuan-core`'s quic feature; this exposes the
 # name directly. Cross-platform (cmake-vendored), so the probe builds + validates everywhere.
 opus = "0.3"
 

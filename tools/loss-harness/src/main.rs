@@ -2,16 +2,16 @@
 //!
 //! Drives access units through the in-process loopback at increasing loss rates, for
 //! both FEC schemes, and prints how many frames survive. A pure-software stand-in for
-//! `tc netem` that needs no network and runs anywhere `punktfunk_core` builds. The real punktfunk/1
+//! `tc netem` that needs no network and runs anywhere `yunhuan_core` builds. The real punktfunk/1
 //! harness adds `tc netem` jitter/reorder on the UDP path.
 #![forbid(unsafe_code)]
 
-use punktfunk_core::config::{Config, FecConfig, FecScheme, ProtocolPhase, Role};
-use punktfunk_core::crypto::SessionKey;
-use punktfunk_core::error::PunktfunkError;
-use punktfunk_core::packet::{FLAG_PIC, FLAG_SOF, USER_FLAG_CHUNK_ALIGNED};
-use punktfunk_core::session::Session;
-use punktfunk_core::transport::loopback_pair;
+use yunhuan_core::config::{Config, FecConfig, FecScheme, ProtocolPhase, Role};
+use yunhuan_core::crypto::SessionKey;
+use yunhuan_core::error::PunktfunkError;
+use yunhuan_core::packet::{FLAG_PIC, FLAG_SOF, USER_FLAG_CHUNK_ALIGNED};
+use yunhuan_core::session::Session;
+use yunhuan_core::transport::loopback_pair;
 
 fn config(role: Role, scheme: FecScheme, drop_period: u32) -> Config {
     Config {

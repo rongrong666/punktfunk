@@ -53,7 +53,7 @@ fn cache_dir() -> Option<PathBuf> {
         let local = std::env::var("LOCALAPPDATA").ok()?;
         Some(
             PathBuf::from(local)
-                .join("punktfunk")
+                .join("yunhuan")
                 .join("cache")
                 .join("library"),
         )
@@ -69,7 +69,7 @@ fn cache_dir() -> Option<PathBuf> {
                     .ok()
                     .map(|h| PathBuf::from(h).join(".cache"))
             })?;
-        Some(base.join("punktfunk").join("library"))
+        Some(base.join("yunhuan").join("library"))
     }
 }
 

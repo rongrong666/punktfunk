@@ -2,7 +2,7 @@
 //!
 //! This is the read-only counterpart to the rest of this crate: everything else here *creates* and
 //! owns virtual outputs, while this module only *reports* the heads the compositor already has, so
-//! an operator can pin capture at one of them (`PUNKTFUNK_CAPTURE_MONITOR`) and the console can
+//! an operator can pin capture at one of them (`YUNHUAN_CAPTURE_MONITOR`) and the console can
 //! render a picker. See `design/per-monitor-portal-capture.md` §5.1.
 //!
 //! It lives in pf-vdisplay because monitor enumeration is a **per-compositor** question and this
@@ -29,7 +29,7 @@ use anyhow::{bail, Result};
 /// claimed logical geometry "throughout", which is a trap for exactly the consumer that mixes them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicalMonitor {
-    /// Connector name — `DP-1`, `HDMI-A-2`, `eDP-1`. The id `PUNKTFUNK_CAPTURE_MONITOR` names.
+    /// Connector name — `DP-1`, `HDMI-A-2`, `eDP-1`. The id `YUNHUAN_CAPTURE_MONITOR` names.
     pub connector: String,
     /// Human label for a picker (`make model`, else the connector). Never used for matching.
     pub description: String,

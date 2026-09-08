@@ -10,7 +10,7 @@
 //!
 //! Apple `GamepadMenuInput` parity is the reference for the numbers.
 
-use punktfunk_core::config::GamepadPref;
+use yunhuan_core::config::GamepadPref;
 use std::time::{Duration, Instant};
 
 /// Stick deflection below this is ignored for menu navigation (0.5 of full scale — Apple

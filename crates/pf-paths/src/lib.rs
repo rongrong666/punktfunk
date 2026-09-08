@@ -3,7 +3,7 @@
 //! `gamestream` module they used to live in (plan §2.4 / §W6: the secret helpers were shared
 //! vocabulary parked above their consumers in the junk drawer). Pure std + `tracing`; no I/O stack.
 //!
-//! - [`config_dir`] resolves the per-host config directory (XDG / `%ProgramData%`, `PUNKTFUNK_CONFIG_DIR` override).
+//! - [`config_dir`] resolves the per-host config directory (XDG / `%ProgramData%`, `YUNHUAN_CONFIG_DIR` override).
 //! - [`create_private_dir`] makes it owner-private (0700 / restrictive DACL).
 //! - [`write_secret_file`] writes an owner-only secret (0600 / SYSTEM+Admins DACL).
 #![forbid(unsafe_code)]
@@ -12,27 +12,42 @@ use std::path::PathBuf;
 
 /// The shared path of the file where the gamescope backend relays the nested session's
 /// `LIBEI_SOCKET` (gamescope's EIS server) for the input injector: `$XDG_RUNTIME_DIR/
-/// punktfunk-gamescope-ei` (per-user 0700), or `/tmp/…` when the runtime dir is unset. It is a
+/// yunhuan-gamescope-ei` (per-user 0700), or `/tmp/…` when the runtime dir is unset. It is a
 /// **contract shared** by the gamescope producer (`pf-vdisplay`, which writes it under the session
 /// env lock) and the libei consumer (`pf-inject`, which reads it after the session env is applied) —
 /// a leaf so neither subsystem crate has to reach into the other (plan §W6). Linux-only.
 #[cfg(target_os = "linux")]
 pub fn gamescope_ei_socket_file() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()) {
-        Some(rt) => PathBuf::from(rt).join("punktfunk-gamescope-ei"),
-        None => PathBuf::from("/tmp/punktfunk-gamescope-ei"),
+        Some(rt) => PathBuf::from(rt).join("yunhuan-gamescope-ei"),
+        None => PathBuf::from("/tmp/yunhuan-gamescope-ei"),
     }
 }
 
 /// The host config dir (host identity, pairing state, mgmt token, library) — created on demand.
-/// Linux: `$XDG_CONFIG_HOME/punktfunk` or `~/.config/punktfunk`. Windows: `%ProgramData%\punktfunk`
+/// Linux: `$XDG_CONFIG_HOME/yunhuan` or `~/.config/yunhuan`. Windows: `%ProgramData%\yunhuan`
 /// (machine-wide — the SYSTEM service and the interactive user share ONE dir that survives logout).
-/// `PUNKTFUNK_CONFIG_DIR` overrides on both platforms (used by the Windows service config / tests).
+/// `YUNHUAN_CONFIG_DIR` overrides on both platforms (used by the Windows service config / tests);
+/// `PUNKTFUNK_CONFIG_DIR` is honoured as the pre-rename spelling (a deployed service config
+/// written against it keeps working).
 pub fn config_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("PUNKTFUNK_CONFIG_DIR").filter(|s| !s.is_empty()) {
+    if let Some(dir) = std::env::var_os("YUNHUAN_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var_os("PUNKTFUNK_CONFIG_DIR").filter(|s| !s.is_empty()))
+    {
         return PathBuf::from(dir);
     }
-    // Windows: %ProgramData% (e.g. C:\ProgramData\punktfunk) — machine-wide, SYSTEM-readable,
+    config_dir_named("yunhuan")
+}
+
+/// The pre-rename (punktfunk) host config dir — [`migrate_legacy_config_dir`]'s source.
+pub fn legacy_config_dir() -> PathBuf {
+    config_dir_named("punktfunk")
+}
+
+/// The platform base + leaf-name half of [`config_dir`]/[`legacy_config_dir`].
+fn config_dir_named(name: &str) -> PathBuf {
+    // Windows: %ProgramData% (e.g. C:\ProgramData\yunhuan) — machine-wide, SYSTEM-readable,
     // persists across user logout, correct for a SYSTEM service. Falls back to %APPDATA% then CWD.
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("ProgramData")
@@ -44,12 +59,67 @@ pub fn config_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("punktfunk")
+    base.join(name)
+}
+
+/// One-time move of the pre-rename host config tree (`legacy_config_dir()` — host.env, host.key,
+/// peers.txt, identity, trust stores, logs) into [`config_dir`]. Runs ONCE per process, only when
+/// the new dir does not exist and the old one does. `rename` first (atomic, same volume); a plain
+/// recursive copy when rename is denied. Both failing is a WARN and the new (empty) dir is used —
+/// never fatal: a host that cannot migrate still starts.
+///
+/// Call from the host's entry points (serve / service install / service run — all pass through
+/// `main`), where the process is SYSTEM/elevated enough to move `%ProgramData%`. Clients must NOT
+/// call this — they lack the rights, and their own per-user dir migration lives in
+/// `pf-client-core`'s trust store instead.
+pub fn migrate_legacy_config_dir() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (old, new) = (legacy_config_dir(), config_dir());
+        if new.exists() || !old.exists() {
+            return;
+        }
+        match std::fs::rename(&old, &new) {
+            Ok(()) => tracing::info!(
+                from = %old.display(),
+                to = %new.display(),
+                "migrated the pre-rename host config dir"
+            ),
+            Err(e) => match copy_dir_all(&old, &new) {
+                Ok(()) => tracing::info!(
+                    from = %old.display(),
+                    to = %new.display(),
+                    "migrated the pre-rename host config dir (copy; rename failed: {e})"
+                ),
+                Err(e2) => tracing::warn!(
+                    from = %old.display(),
+                    to = %new.display(),
+                    error = %e2,
+                    "could not migrate the pre-rename host config dir — starting with fresh config"
+                ),
+            },
+        }
+    });
+}
+
+/// Recursive plain copy for [`migrate_legacy_config_dir`]'s cross-volume/denied-rename fallback.
+fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
 }
 
 /// The mgmt port the host actually bound, from `<config_dir>/mgmt-endpoint` — the one
-/// `PUNKTFUNK_MGMT_URL=https://127.0.0.1:<port>` line `punktfunk-host serve` publishes on every
-/// start (`mgmt::publish_endpoint`). This is how a `PUNKTFUNK_MGMT_BIND` move reaches a loopback
+/// `YUNHUAN_MGMT_URL=https://127.0.0.1:<port>` line `punktfunk-host serve` publishes on every
+/// start (`mgmt::publish_endpoint`). This is how a `YUNHUAN_MGMT_BIND` move reaches a loopback
 /// consumer that inherits nothing from `host.env` — the tray, which on Windows cannot even read
 /// `host.env` (DACL-locked to SYSTEM/Administrators) while this file is deliberately Users-readable.
 /// `None` when the file is absent (an older host, or no host on this box) or unparsable; callers
@@ -59,7 +129,7 @@ pub fn published_mgmt_port() -> Option<u16> {
 }
 
 /// The IO half of [`published_mgmt_port`], taking the directory so it is testable without touching
-/// `PUNKTFUNK_CONFIG_DIR` (this crate forbids the `unsafe` that `set_var` now needs).
+/// `YUNHUAN_CONFIG_DIR` (this crate forbids the `unsafe` that `set_var` now needs).
 pub fn published_mgmt_port_in(dir: &std::path::Path) -> Option<u16> {
     let raw = std::fs::read_to_string(dir.join("mgmt-endpoint")).ok()?;
     let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
@@ -304,7 +374,7 @@ mod tests {
         // exactly what `mgmt::endpoint_line` writes
         std::fs::write(
             dir.join("mgmt-endpoint"),
-            "PUNKTFUNK_MGMT_URL=https://127.0.0.1:47995\n",
+            "YUNHUAN_MGMT_URL=https://127.0.0.1:47995\n",
         )
         .unwrap();
         assert_eq!(published_mgmt_port_in(&dir), Some(47995));
@@ -316,7 +386,7 @@ mod tests {
             "blank reads as unset, not port 0"
         );
 
-        std::fs::write(dir.join("mgmt-endpoint"), "PUNKTFUNK_MGMT_URL=\n").unwrap();
+        std::fs::write(dir.join("mgmt-endpoint"), "YUNHUAN_MGMT_URL=\n").unwrap();
         assert_eq!(published_mgmt_port_in(&dir), None);
 
         let _ = std::fs::remove_dir_all(&dir);

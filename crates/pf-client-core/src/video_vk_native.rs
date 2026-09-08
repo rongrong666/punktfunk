@@ -5,7 +5,7 @@
 //! the path. Auto's TOP rung on both desktop OSes, for ALL THREE codecs — each
 //! leg has bit-exact parity against libavcodec (H.264/H.265 on three drivers plus a
 //! 92-minute soak, M2/M3; AV1 250/250 on an RTX 5070 Ti, M7 — `video`'s evidence table
-//! holds the record) — also pinnable via `PUNKTFUNK_DECODER=native-vulkan`;
+//! holds the record) — also pinnable via `YUNHUAN_DECODER=native-vulkan`;
 //! `video::native_vulkan_gate` is the admission either way, and a failure falls through
 //! to the rung below (the platform's own native rung).
 //!
@@ -737,7 +737,7 @@ fn project_frame(frame: &DecodedVkFrame, guard: NativeReleaseGuard) -> NativeVkF
         // types with the same shape: pf-vkdecode must not depend on punktfunk-core
         // to describe a bitstream fact, and punktfunk-core must not depend on
         // pf-vkdecode to accept one.
-        recovery: punktfunk_core::reanchor::LocalRecovery {
+        recovery: yunhuan_core::reanchor::LocalRecovery {
             sei_here: frame.recovery.sei_here,
             is_recovery_point: frame.recovery.is_recovery_point,
         },
@@ -942,7 +942,7 @@ pub(crate) struct NativeVulkanDecoder {
     /// Drained by `video::Decoder::decode_frame`, which routes it into the same
     /// `want_keyframe` every other recovery ask uses (module doc's policy).
     want_recovery: bool,
-    /// Corrupt the AU on its way into the decoder — `PUNKTFUNK_AU_FAULT`,
+    /// Corrupt the AU on its way into the decoder — `YUNHUAN_AU_FAULT`,
     /// `None` unless armed. Lives at THIS boundary rather than in
     /// `video::Decoder::decode_frame` on purpose: this is the lane whose detectors
     /// the injector exists to fire, and putting the knob here means a faulted AU
@@ -1102,24 +1102,24 @@ impl NativeVulkanDecoder {
                  completion — the only signal libavcodec's rungs ever had)"
             );
         }
-        // `PUNKTFUNK_AU_FAULT=<mode>[:<period>]` — the deliberate-corruption knob
+        // `YUNHUAN_AU_FAULT=<mode>[:<period>]` — the deliberate-corruption knob
         // (pf_vkdecode::fault). Unset is the only normal state; a spec that does
         // not parse leaves the injector disarmed and says so rather than half
         // arming.
-        let fault = std::env::var("PUNKTFUNK_AU_FAULT").ok().and_then(|spec| {
+        let fault = std::env::var("YUNHUAN_AU_FAULT").ok().and_then(|spec| {
             match pf_vkdecode::AuFault::from_spec(&spec) {
                 Some(f) => {
                     tracing::warn!(
                         mode = ?f.mode(),
                         period = f.period(),
-                        "PUNKTFUNK_AU_FAULT: deliberately corrupting decoder input"
+                        "YUNHUAN_AU_FAULT: deliberately corrupting decoder input"
                     );
                     Some(f)
                 }
                 None => {
                     tracing::warn!(
                         value = %spec,
-                        "PUNKTFUNK_AU_FAULT not understood (want drop|truncate|flip[:period]) \
+                        "YUNHUAN_AU_FAULT not understood (want drop|truncate|flip[:period]) \
                          — ignored"
                     );
                     None
@@ -1212,7 +1212,7 @@ impl NativeVulkanDecoder {
         let au = match self.fault.as_mut().map(|f| f.apply(au)) {
             None | Some(pf_vkdecode::FaultAction::Pass) => au,
             Some(pf_vkdecode::FaultAction::Drop) => {
-                tracing::warn!(len = au.len(), "PUNKTFUNK_AU_FAULT: dropping this AU");
+                tracing::warn!(len = au.len(), "YUNHUAN_AU_FAULT: dropping this AU");
                 // Never fed, so nothing decodes and nothing is display-ready —
                 // the same observable state a lost AU produces. The NEXT AU is
                 // where detection happens.
@@ -1235,7 +1235,7 @@ impl NativeVulkanDecoder {
                 tracing::warn!(
                     len = au.len(),
                     corrupted_len = bytes.len(),
-                    "PUNKTFUNK_AU_FAULT: corrupting this AU"
+                    "YUNHUAN_AU_FAULT: corrupting this AU"
                 );
                 faulted = bytes;
                 &faulted[..]
@@ -1843,7 +1843,7 @@ mod tests {
         assert_eq!(poc, 5);
         assert_eq!(
             recovery,
-            punktfunk_core::reanchor::LocalRecovery {
+            yunhuan_core::reanchor::LocalRecovery {
                 sei_here: true,
                 is_recovery_point: true,
             },
@@ -2167,7 +2167,7 @@ mod tests {
             },
             keyframe: true,
             poc: 0,
-            recovery: punktfunk_core::reanchor::LocalRecovery::NONE,
+            recovery: yunhuan_core::reanchor::LocalRecovery::NONE,
             references_clean: true,
             decode_order: 1,
             guard: NativeReleaseGuard::new(

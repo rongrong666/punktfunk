@@ -20,7 +20,7 @@
 //! size) and ships as an opaque AU through the normal FEC/packetizer path, `keyframe = true`
 //! on every AU. NOTE: until Phase 2 lands `CODEC_PYROWAVE` negotiation + a client decoder,
 //! no shipping client can decode this — the backend is reachable only via an explicit
-//! `PUNKTFUNK_ENCODER=pyrowave` and logs that loudly.
+//! `YUNHUAN_ENCODER=pyrowave` and logs that loudly.
 // UNSAFE-LINT EXEMPTION (rationale + exit criteria: `unsafe_op_in_unsafe_fn` in the workspace
 // Cargo.toml). This body is `pyrowave-sys` C-API and ash/Vulkan compute calls almost line for line;
 // narrowing it would add one `unsafe {}` plus one SAFETY comment per call that could only restate
@@ -114,11 +114,11 @@ pub(crate) fn capture_modifiers(fourcc: u32) -> Vec<u64> {
 }
 
 /// The render node whose owner the WP4.5 observability line names alongside the picked device:
-/// `PUNKTFUNK_RENDER_NODE` (the house DRM-node override) else `/dev/dri/renderD128`.
+/// `YUNHUAN_RENDER_NODE` (the house DRM-node override) else `/dev/dri/renderD128`.
 /// **Log-only** — see [`select_physical_device`] for why no oracle, this one included, is
 /// allowed to CHANGE the selection.
 fn capture_anchor_node() -> std::path::PathBuf {
-    std::env::var("PUNKTFUNK_RENDER_NODE")
+    std::env::var("YUNHUAN_RENDER_NODE")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -339,7 +339,7 @@ struct DeviceHold {
     device_ci: Box<vk::DeviceCreateInfo<'static>>,
 }
 
-/// Percentile of a sorted sample slice, by nearest-rank. **Pure.** Used for the `PUNKTFUNK_PERF`
+/// Percentile of a sorted sample slice, by nearest-rank. **Pure.** Used for the `YUNHUAN_PERF`
 /// encode split: a p99 is the whole point here (the game-load spike this codec suffers is a TAIL
 /// event — the mean barely moves while individual frames go 2 ms → 18 ms), so a mean-only readout
 /// would report "fine" through exactly the failure the priority lever exists to fix.
@@ -511,7 +511,7 @@ struct InFlight {
     /// mid-flight, and a frame packetized at a boundary it was not rate-controlled for would ship
     /// with the wrong `chunk_aligned` flag.
     wire_chunk: Option<usize>,
-    /// `PUNKTFUNK_PERF`: when `submit` started. The summary keeps measuring submit→AU (what
+    /// `YUNHUAN_PERF`: when `submit` started. The summary keeps measuring submit→AU (what
     /// `92326312` measured, so stage 0's baseline stays comparable), not just the wait half.
     t0: std::time::Instant,
 }
@@ -610,7 +610,7 @@ pub struct PyroWaveEncoder {
     device_name: String,
     /// Per-frame bitstream budget (hard CBR): `bitrate / (8 * fps)`.
     frame_budget: usize,
-    /// `PUNKTFUNK_PERF`: the synchronous encode's own duration, which is the quantity the
+    /// `YUNHUAN_PERF`: the synchronous encode's own duration, which is the quantity the
     /// GPU-priority work is about — patch 0005's header records it going ~2 ms → 15-18 ms at
     /// 95 % game load. Every other backend (VAAPI, direct NVENC) already logs a submit split;
     /// this one did not, so the one encoder whose cost the priority lever exists to protect was
@@ -644,7 +644,7 @@ fn budget_for(bitrate_bps: u64, fps: u32) -> usize {
 }
 
 impl PyroWaveEncoder {
-    /// `PUNKTFUNK_PERF`: record one encode duration and summarise on a slow cadence.
+    /// `YUNHUAN_PERF`: record one encode duration and summarise on a slow cadence.
     ///
     /// **submit→AU on purpose**, and unchanged by PW5 stage 3's `submit`/`poll` split: the sample
     /// is stamped when `submit` starts and taken when the AU becomes readable, so it still covers
@@ -2134,7 +2134,7 @@ impl PyroWaveEncoder {
 
 impl Encoder for PyroWaveEncoder {
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
-        // `PUNKTFUNK_PERF` encode split (kept above the SAFETY comment so that comment stays
+        // `YUNHUAN_PERF` encode split (kept above the SAFETY comment so that comment stays
         // attached to the block it proves — the crate denies undocumented unsafe blocks).
         let t0 = std::time::Instant::now();
         // SAFETY: single-threaded encoder; both halves work on handles this struct owns.
@@ -2514,7 +2514,7 @@ mod tests {
     /// CPU-decoded by upstream's own decoder and PSNR-checked against the CSC's BT.709 math.
     /// `#[ignore]`d: needs a real Vulkan 1.3 GPU — build anywhere, run on a GPU host:
     ///   cargo test -p punktfunk-host --features pyrowave --no-run
-    ///   <host> target/debug/deps/punktfunk_host-<hash> --ignored --nocapture pyrowave_smoke
+    ///   <host> target/debug/deps/yunhuan_host-<hash> --ignored --nocapture pyrowave_smoke
     #[test]
     #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
     fn pyrowave_smoke() {
@@ -3134,7 +3134,7 @@ mod tests {
         10.0 * (255.0f64 * 255.0 / mse).log10()
     }
 
-    /// PW6 on-glass: with `PUNKTFUNK_PYROWAVE_STREAMED_AU=1` armed, a real GPU encode of a BUSY
+    /// PW6 on-glass: with `YUNHUAN_PYROWAVE_STREAMED_AU=1` armed, a real GPU encode of a BUSY
     /// test card must come out of `poll_chunk` in several window-aligned pieces that concatenate
     /// to a decodable AU — and the picture must survive, verified by PSNR against the CSC's own
     /// BT.709 math rather than by "it ran".
@@ -3145,7 +3145,7 @@ mod tests {
     ///
     /// `#[ignore]`d: needs a real Vulkan 1.3 GPU.
     ///   cargo test -p pf-encode --features pyrowave --no-run
-    ///   PUNKTFUNK_PYROWAVE_STREAMED_AU=1 <bin> --ignored --nocapture pyrowave_streamed_chunks
+    ///   YUNHUAN_PYROWAVE_STREAMED_AU=1 <bin> --ignored --nocapture pyrowave_streamed_chunks
     #[test]
     #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
     fn pyrowave_streamed_chunks_reassemble_and_keep_the_picture() {
@@ -3160,7 +3160,7 @@ mod tests {
 
         assert!(
             enc.supports_chunked_poll(),
-            "PUNKTFUNK_PYROWAVE_STREAMED_AU=1 must be set in the ENVIRONMENT of this test binary \
+            "YUNHUAN_PYROWAVE_STREAMED_AU=1 must be set in the ENVIRONMENT of this test binary \
              — without it PW6 is off by design and there is nothing to verify"
         );
 

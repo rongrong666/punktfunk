@@ -43,7 +43,7 @@ pub const DS4_FEATURE_PAIRING: &[u8] = &[ // report 0x12 (MAC at bytes 1..7, LE 
 /// it does not assume one: gyro resolution = `(|pitch_plus| + |pitch_minus|) / (speed_plus +
 /// speed_minus)` LSB per °/s, accel resolution = `(acc_plus - acc_minus) / 2` LSB per g. So the
 /// blob is where the wire contract
-/// ([`MOTION_GYRO_LSB_PER_DEG_S`](punktfunk_core::input::gamepad::MOTION_GYRO_LSB_PER_DEG_S)) is
+/// ([`MOTION_GYRO_LSB_PER_DEG_S`](yunhuan_core::input::gamepad::MOTION_GYRO_LSB_PER_DEG_S)) is
 /// *declared* on this backend, and it must state exactly what the wire delivers. These values are
 /// the DualSense blob's, which is the same statement in the same units — deliberately, since both
 /// pads consume the identical wire sample.
@@ -192,7 +192,7 @@ mod tests {
     /// Report 0x01 places sticks/buttons/triggers/motion/touch at the kernel's DS4 offsets.
     #[test]
     fn serialize_offsets() {
-        use punktfunk_core::input::gamepad as gs;
+        use yunhuan_core::input::gamepad as gs;
         let mut st = DsState::from_gamepad(
             gs::BTN_A | gs::BTN_DPAD_UP | gs::BTN_LB,
             16384, // lx (right)

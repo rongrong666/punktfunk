@@ -11,7 +11,7 @@ use super::*;
 /// This is what [`apply_input_env`] hands back, and it is carried on the backend INSTANCE
 /// (`VirtualDisplay::set_gamescope_route`) exactly as `set_launch_command` carries the launch — not
 /// through process env. The env knobs used to BE the channel: `apply_input_env` wrote
-/// `PUNKTFUNK_GAMESCOPE_NODE`/`_SESSION` and `create` read them back, but the lock was released in
+/// `YUNHUAN_GAMESCOPE_NODE`/`_SESSION` and `create` read them back, but the lock was released in
 /// between, and the whole GameStream plane plus the mid-session switch watcher re-run the writer —
 /// so session B's decision could overwrite session A's before A's `create` ever read it. They
 /// remain *operator overrides*, sampled once (see `operator_gamescope`); nothing writes them now.
@@ -20,10 +20,10 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GamescopeRoute {
     /// Host-managed `gamescope-session-plus` / SteamOS session at the client's mode. `client` is
-    /// the session flavour (`steam`), from `PUNKTFUNK_GAMESCOPE_SESSION` if the operator set it.
+    /// the session flavour (`steam`), from `YUNHUAN_GAMESCOPE_SESSION` if the operator set it.
     Managed { client: String },
     /// Attach to an already-running gamescope. `node` is a PipeWire node id, or `auto` to discover
-    /// the box's own game-mode session (from `PUNKTFUNK_GAMESCOPE_NODE` if the operator set it).
+    /// the box's own game-mode session (from `YUNHUAN_GAMESCOPE_NODE` if the operator set it).
     Attach { node: String },
     /// Bare-spawn a headless gamescope for this session, nesting its launch command.
     Spawn,
@@ -43,8 +43,8 @@ pub enum GamescopeMode {
 }
 
 /// Pure sub-mode ladder for gamescope (unit-testable — the env/probe inputs are parameters):
-/// explicit `PUNKTFUNK_GAMESCOPE_MANAGED` forces managed; explicit ATTACH/NODE forces attach; an
-/// operator-set `PUNKTFUNK_GAMESCOPE_SESSION` keeps managed; otherwise managed only **when the box
+/// explicit `YUNHUAN_GAMESCOPE_MANAGED` forces managed; explicit ATTACH/NODE forces attach; an
+/// operator-set `YUNHUAN_GAMESCOPE_SESSION` keeps managed; otherwise managed only **when the box
 /// actually has the session infrastructure** (gamescope-session-plus / SteamOS — the old code
 /// defaulted to managed unconditionally and then bailed on a plain distro, killing the session);
 /// a foreign (not host-spawned) gamescope on an infra-less box is attached to; and the final
@@ -79,7 +79,7 @@ fn pick_gamescope_mode(
 
 /// The operator's gamescope overrides, sampled ONCE — at first use, and never written back.
 ///
-/// `apply_input_env` used to both WRITE `PUNKTFUNK_GAMESCOPE_NODE`/`_SESSION` (to publish the
+/// `apply_input_env` used to both WRITE `YUNHUAN_GAMESCOPE_NODE`/`_SESSION` (to publish the
 /// sub-mode it chose) and READ them as operator overrides. Reading them live therefore fed the
 /// ladder its own previous output: the Attach arm set `_NODE=auto`, and `node_env` sits at rung 2 of
 /// [`pick_gamescope_mode`] — ABOVE `dedicated_launch` at rung 3 — so one Attach decision latched
@@ -101,10 +101,10 @@ static OPERATOR_GAMESCOPE: std::sync::OnceLock<OperatorGamescope> = std::sync::O
 struct OperatorGamescope {
     managed: bool,
     attach: bool,
-    /// The operator's `PUNKTFUNK_GAMESCOPE_NODE` VALUE, if set — the ladder needs its presence and
+    /// The operator's `YUNHUAN_GAMESCOPE_NODE` VALUE, if set — the ladder needs its presence and
     /// `apply_input_env` needs its content to build the route.
     node: Option<String>,
-    /// Likewise `PUNKTFUNK_GAMESCOPE_SESSION` — the managed session flavour.
+    /// Likewise `YUNHUAN_GAMESCOPE_SESSION` — the managed session flavour.
     session: Option<String>,
 }
 
@@ -112,18 +112,18 @@ struct OperatorGamescope {
 fn operator_gamescope() -> &'static OperatorGamescope {
     OPERATOR_GAMESCOPE.get_or_init(|| {
         // Explicit-off grammar, NOT a presence test. These two used to be `var_os(..).is_some()`,
-        // which read `PUNKTFUNK_GAMESCOPE_ATTACH=0` as ATTACH ON — the exact opposite of what the
+        // which read `YUNHUAN_GAMESCOPE_ATTACH=0` as ATTACH ON — the exact opposite of what the
         // line says, and of every other knob on this host (`env_on` is shared for that reason).
         // Anyone turning a shipped `=1` off does it the way the rest of the file works, and the
         // rung this feeds outranks a dedicated game session, so a silent inversion here costs the
         // client its own display for the whole stream.
         let ov = with_env_lock(|| OperatorGamescope {
-            managed: pf_host_config::env_on("PUNKTFUNK_GAMESCOPE_MANAGED").unwrap_or(false),
-            attach: pf_host_config::env_on("PUNKTFUNK_GAMESCOPE_ATTACH").unwrap_or(false),
-            node: std::env::var("PUNKTFUNK_GAMESCOPE_NODE")
+            managed: pf_host_config::env_on("YUNHUAN_GAMESCOPE_MANAGED").unwrap_or(false),
+            attach: pf_host_config::env_on("YUNHUAN_GAMESCOPE_ATTACH").unwrap_or(false),
+            node: std::env::var("YUNHUAN_GAMESCOPE_NODE")
                 .ok()
                 .filter(|v| !v.is_empty()),
-            session: std::env::var("PUNKTFUNK_GAMESCOPE_SESSION")
+            session: std::env::var("YUNHUAN_GAMESCOPE_SESSION")
                 .ok()
                 .filter(|v| !v.is_empty()),
         });
@@ -138,15 +138,15 @@ fn operator_gamescope() -> &'static OperatorGamescope {
 }
 
 /// Route input to match the chosen video backend (they must not diverge), via the highest-priority
-/// `PUNKTFUNK_INPUT_BACKEND` knob the injector honors.
+/// `YUNHUAN_INPUT_BACKEND` knob the injector honors.
 ///
 /// For gamescope the sub-mode ladder ([`pick_gamescope_mode`]) selects **managed** (a host-managed
 /// session at the client's mode — tears the TV's autologin down on connect, restored on a debounced
 /// idle; only where session-plus/SteamOS actually exists), **attach** (mirror a running gamescope at
-/// its own mode; explicit via `PUNKTFUNK_GAMESCOPE_ATTACH`/`PUNKTFUNK_GAMESCOPE_NODE`, or the
+/// its own mode; explicit via `YUNHUAN_GAMESCOPE_ATTACH`/`YUNHUAN_GAMESCOPE_NODE`, or the
 /// fallback for a foreign gamescope on an infra-less box), or **bare spawn** (a per-session headless
 /// gamescope nesting the session's launch command — the plain-distro default).
-/// `PUNKTFUNK_GAMESCOPE_MANAGED` forces managed over all of it.
+/// `YUNHUAN_GAMESCOPE_MANAGED` forces managed over all of it.
 ///
 /// Returns the resolved [`GamescopeRoute`] when `chosen` is gamescope — the caller must carry it to
 /// the backend instance via `VirtualDisplay::set_gamescope_route`. It is a RETURN VALUE and no
@@ -170,15 +170,15 @@ pub fn apply_input_env(chosen: Compositor, dedicated_launch: bool) -> Option<Gam
     // SAFETY: `_env_guard` holds [`ENV_LOCK`] — the crate-wide discipline (lib.rs) serializing
     // every process-env writer on the session-setup path; steady-state threads read cached
     // config, not the environment.
-    unsafe { std::env::set_var("PUNKTFUNK_INPUT_BACKEND", backend) };
+    unsafe { std::env::set_var("YUNHUAN_INPUT_BACKEND", backend) };
     drop(_env_guard);
     resolve_gamescope_route(chosen, dedicated_launch)
 }
 
 /// The gamescope sub-mode ladder ALONE — no input-backend env write.
 ///
-/// Split out for the operator-pinned path (`PUNKTFUNK_COMPOSITOR` set), which deliberately leaves
-/// `PUNKTFUNK_INPUT_BACKEND` alone but still needs a route: without one, `create` would fall
+/// Split out for the operator-pinned path (`YUNHUAN_COMPOSITOR` set), which deliberately leaves
+/// `YUNHUAN_INPUT_BACKEND` alone but still needs a route: without one, `create` would fall
 /// through to a bare spawn on a box the operator pinned to the managed session.
 #[cfg(target_os = "linux")]
 #[must_use = "the resolved gamescope route must reach the backend instance (set_gamescope_route)"]
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(pick(false, false, false, false, false, true, true), Managed);
         // Foreign gamescope on an infra-less box: attach and mirror it.
         assert_eq!(pick(false, false, false, false, false, false, true), Attach);
-        // Operator-set PUNKTFUNK_GAMESCOPE_SESSION keeps managed even without detected infra.
+        // Operator-set YUNHUAN_GAMESCOPE_SESSION keeps managed even without detected infra.
         assert_eq!(
             pick(false, false, false, false, true, false, false),
             Managed
@@ -563,7 +563,7 @@ mod tests {
     }
 
     /// The ladder must not be able to read back its own output. `apply_input_env`'s Attach arm used
-    /// to write `PUNKTFUNK_GAMESCOPE_NODE=auto`, and `node_env` outranks `dedicated_launch` — so
+    /// to write `YUNHUAN_GAMESCOPE_NODE=auto`, and `node_env` outranks `dedicated_launch` — so
     /// while the override was read live, one Attach latched Attach for the host's lifetime and
     /// silently overrode `game_session=dedicated`. Sampling once is what breaks the loop, and it is
     /// what makes restoring the write a non-event rather than a relapse; this pins that the sample
@@ -573,16 +573,16 @@ mod tests {
     fn operator_overrides_do_not_see_our_own_writes() {
         use super::operator_gamescope;
         let first = operator_gamescope();
-        let restore = crate::with_env_lock(|| std::env::var_os("PUNKTFUNK_GAMESCOPE_NODE"));
+        let restore = crate::with_env_lock(|| std::env::var_os("YUNHUAN_GAMESCOPE_NODE"));
         // SAFETY: both mutations run under `with_env_lock` — the crate's env-writer
         // serialization (ENV_LOCK, lib.rs); the readers under test sample once at startup.
-        crate::with_env_lock(|| unsafe { std::env::set_var("PUNKTFUNK_GAMESCOPE_NODE", "auto") });
+        crate::with_env_lock(|| unsafe { std::env::set_var("YUNHUAN_GAMESCOPE_NODE", "auto") });
         let second = operator_gamescope();
         crate::with_env_lock(|| match &restore {
             // SAFETY: as above — the restore also runs under the same env-writer lock.
-            Some(v) => unsafe { std::env::set_var("PUNKTFUNK_GAMESCOPE_NODE", v) },
+            Some(v) => unsafe { std::env::set_var("YUNHUAN_GAMESCOPE_NODE", v) },
             // SAFETY: as above.
-            None => unsafe { std::env::remove_var("PUNKTFUNK_GAMESCOPE_NODE") },
+            None => unsafe { std::env::remove_var("YUNHUAN_GAMESCOPE_NODE") },
         });
         assert_eq!(
             second.node, first.node,

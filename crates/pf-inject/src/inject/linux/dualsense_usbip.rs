@@ -696,7 +696,7 @@ impl Drop for DualSenseUsbip {
 ///
 /// Enumeration + `hid-playstation` bind measured ~330 ms on an idle box; the failure this guards
 /// against tore the device down ~400 ms after attach. Three seconds is comfortably clear of both,
-/// and the cost of waiting is paid once per pad arrival. `PUNKTFUNK_DUALSENSE_USBIP_GRACE_MS`
+/// and the cost of waiting is paid once per pad arrival. `YUNHUAN_DUALSENSE_USBIP_GRACE_MS`
 /// overrides it; `0` skips the check entirely (useful when bisecting the transport itself).
 const BIND_GRACE: std::time::Duration = std::time::Duration::from_millis(3000);
 
@@ -708,7 +708,7 @@ const BIND_GRACE: std::time::Duration = std::time::Duration::from_millis(3000);
 /// single early poll saw a healthy device. Requiring a bound HID driver with an `input` child means
 /// the thing the pad exists to provide actually came up.
 fn wait_until_bound(index: u8) -> Result<()> {
-    let grace = std::env::var("PUNKTFUNK_DUALSENSE_USBIP_GRACE_MS")
+    let grace = std::env::var("YUNHUAN_DUALSENSE_USBIP_GRACE_MS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .map(std::time::Duration::from_millis)
@@ -832,13 +832,13 @@ pub fn find_usb_topology() -> Option<UsbTopology> {
 
 /// Whether a usbip DualSense should be attempted before the uhid pad.
 ///
-/// **Opt-in for now** (`PUNKTFUNK_DUALSENSE_USBIP=1`). The uhid pad is the long-validated default
+/// **Opt-in for now** (`YUNHUAN_DUALSENSE_USBIP=1`). The uhid pad is the long-validated default
 /// and this changes the pad's whole kernel presentation — including minting a real ALSA card that
 /// supersedes the pad-audio sinks — so it stays behind a flag until it has been through on-glass
 /// verification. Flip the default here once it has.
 pub fn usbip_preferred() -> bool {
     matches!(
-        std::env::var("PUNKTFUNK_DUALSENSE_USBIP").ok().as_deref(),
+        std::env::var("YUNHUAN_DUALSENSE_USBIP").ok().as_deref(),
         Some("1") | Some("true")
     )
 }

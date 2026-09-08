@@ -7,7 +7,7 @@ use crate::trust::{forget_placeholder, KnownHost, KnownHosts};
 use crate::ui_hosts::{ConnectRequest, HostsMsg};
 use gtk::glib;
 use gtk::prelude::*;
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 use relm4::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,7 +46,7 @@ pub fn arg_flag(flag: &str) -> bool {
 pub fn deep_link_arg() -> Option<String> {
     std::env::args().skip(1).find(|a| {
         let lower = a.to_ascii_lowercase();
-        lower.starts_with("punktfunk://") || lower.starts_with("pf://")
+        lower.starts_with("yunhuan://") || lower.starts_with("punktfunk://") || lower.starts_with("pf://")
     })
 }
 
@@ -100,7 +100,7 @@ pub fn exec_session() -> glib::ExitCode {
         }
     }
     let err = cmd.exec(); // only returns on failure
-    eprintln!("exec punktfunk-session: {err}");
+    eprintln!("exec yunhuan-session: {err}");
     glib::ExitCode::FAILURE
 }
 
@@ -456,7 +456,7 @@ pub fn headless_reset() -> glib::ExitCode {
 /// The version this binary was built as — the CI-stamped string (`0.23.0~ci10250.gab12cd34`
 /// and friends) when built by a packaging job, the crate version otherwise. See `build.rs`.
 pub fn version_string() -> &'static str {
-    env!("PUNKTFUNK_VERSION")
+    env!("YUNHUAN_VERSION")
 }
 
 /// `--version` — one line, so a packaging script's run-the-binary gate and the Decky plugin
@@ -499,7 +499,7 @@ fn headless_check_update() -> glib::ExitCode {
             // Says what it is, in words, instead of a raw HTTP status. The exit code still
             // reports "could not tell" (see the doc comment above): an empty channel is the
             // absence of evidence that this build is current, and a mistyped
-            // PUNKTFUNK_UPDATE_FEED is indistinguishable from one out here.
+            // YUNHUAN_UPDATE_FEED is indistinguishable from one out here.
             println!(
                 "update     nothing published on the {} channel yet",
                 status.channel
@@ -602,15 +602,15 @@ pub fn headless_host_command() -> Option<glib::ExitCode> {
     None
 }
 
-/// `PUNKTFUNK_SHOT_SCENE`, when set, selects a scripted host-free scene for CI screenshots.
+/// `YUNHUAN_SHOT_SCENE`, when set, selects a scripted host-free scene for CI screenshots.
 pub fn shot_scene() -> Option<String> {
-    std::env::var("PUNKTFUNK_SHOT_SCENE")
+    std::env::var("YUNHUAN_SHOT_SCENE")
         .ok()
         .filter(|s| !s.is_empty())
 }
 
 /// Render one mock-populated, host-free scene over the already-presented window, then
-/// print `PF_SHOT_READY` once it has settled. When `PUNKTFUNK_SHOT_OUT=/path.png` is set
+/// print `PF_SHOT_READY` once it has settled. When `YUNHUAN_SHOT_OUT=/path.png` is set
 /// the app CAPTURES ITSELF (widget snapshot → gsk render → PNG) — no Xvfb/ImageMagick
 /// needed. The stream and gamepad-library scenes are gone with the pages (both live in
 /// the session binary now).
@@ -681,10 +681,10 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
                 speakers: vec![dev("alsa_output.mock-hdmi", "HDMI / DisplayPort Audio")],
                 mics: vec![dev("alsa_input.mock-usb", "USB Microphone Analog Stereo")],
             };
-            // `PUNKTFUNK_SHOT_SETTINGS_SCOPE=<profile id|name>` captures the dialog in
+            // `YUNHUAN_SHOT_SETTINGS_SCOPE=<profile id|name>` captures the dialog in
             // PROFILE scope — the second half of the settings surface (design
             // client-settings-profiles.md §5.1), where only profileable rows render.
-            let scope = std::env::var("PUNKTFUNK_SHOT_SETTINGS_SCOPE")
+            let scope = std::env::var("YUNHUAN_SHOT_SETTINGS_SCOPE")
                 .ok()
                 .filter(|v| !v.is_empty())
                 .and_then(|reference| {
@@ -705,7 +705,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             );
             // Optional page for the capture (general/display/input/audio/controllers);
             // the dialog opens on General otherwise.
-            if let Ok(page) = std::env::var("PUNKTFUNK_SHOT_SETTINGS_PAGE") {
+            if let Ok(page) = std::env::var("YUNHUAN_SHOT_SETTINGS_PAGE") {
                 if !page.is_empty() {
                     use adw::prelude::PreferencesDialogExt as _;
                     dialog.set_visible_page_name(&page);
@@ -737,10 +737,10 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
                 art,
             );
         }
-        other => tracing::warn!("unknown PUNKTFUNK_SHOT_SCENE={other:?}; showing hosts only"),
+        other => tracing::warn!("unknown YUNHUAN_SHOT_SCENE={other:?}; showing hosts only"),
     }
 
-    let settle_ms = std::env::var("PUNKTFUNK_SHOT_SETTLE_MS")
+    let settle_ms = std::env::var("YUNHUAN_SHOT_SETTLE_MS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(900);
@@ -751,7 +751,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         // renderer: `WidgetPaintable(window)` under the cairo software renderer doesn't
         // composite the `AdwDialog` overlay layer (the dialog IS presented — the
         // page-content scenes capture fine either way; CI uses GL or the X11 root-grab).
-        let self_capture = std::env::var("PUNKTFUNK_SHOT_OUT")
+        let self_capture = std::env::var("YUNHUAN_SHOT_OUT")
             .ok()
             .filter(|p| !p.is_empty());
         if let Some(out) = &self_capture {

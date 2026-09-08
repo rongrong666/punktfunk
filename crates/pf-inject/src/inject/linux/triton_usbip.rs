@@ -237,7 +237,7 @@ impl UsbInterfaceHandler for TritonHandler {
         setup: SetupPacket,
         req: &[u8],
     ) -> std::io::Result<Vec<u8>> {
-        use punktfunk_core::quic::{HID_RAW_FEATURE, HID_RAW_OUTPUT};
+        use yunhuan_core::quic::{HID_RAW_FEATURE, HID_RAW_OUTPUT};
         if ep.is_ep0() {
             Ok(match (setup.request_type, setup.request) {
                 // GET report descriptor (standard, interface recipient).
@@ -941,7 +941,7 @@ mod tests {
     /// writes are normalized to id-first framing whichever way the stack framed them.
     #[test]
     fn out_and_feature_writes_are_captured() {
-        use punktfunk_core::quic::{HID_RAW_FEATURE, HID_RAW_OUTPUT};
+        use yunhuan_core::quic::{HID_RAW_FEATURE, HID_RAW_OUTPUT};
         let reports = Arc::new(Mutex::new(InputReports::new(InputReport::default())));
         let feedback = Arc::new(Mutex::new(TritonUsbFeedback::default()));
         let mut h = TritonHandler {

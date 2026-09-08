@@ -10,13 +10,13 @@ use crate::trust::{self, Settings};
 use crate::ui_hosts::{ConnectRequest, HostsMsg, HostsOutput, HostsPage};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::config::{CompositorPref, GamepadPref};
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::config::{CompositorPref, GamepadPref};
 use relm4::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub const APP_ID: &str = "io.unom.Punktfunk";
+pub const APP_ID: &str = "io.unom.Yunhuan";
 
 /// Custom styles on top of libadwaita for the host cards: status pills, presence pips,
 /// the most-recent accent bar, dashed discovered cards. Colours come from the adwaita
@@ -515,7 +515,7 @@ impl SimpleComponent for AppModel {
                         crate::ui_trust::wake_and_connect(&self.window, &sender, req)
                     }
                     (code, None, _) => self.hosts.emit(HostsMsg::ShowError(format!(
-                        "Stream session failed (punktfunk-session exit {code})"
+                        "Stream session failed (yunhuan-session exit {code})"
                     ))),
                 }
             }
@@ -689,7 +689,7 @@ impl AppModel {
         dialog.present(Some(&self.window));
 
         let (tx, rx) =
-            async_channel::bounded::<Result<punktfunk_core::client::ProbeOutcome, String>>(1);
+            async_channel::bounded::<Result<yunhuan_core::client::ProbeOutcome, String>>(1);
         let identity = self.identity.clone();
         let (host, port) = (req.addr.clone(), req.port);
         std::thread::spawn(move || {
@@ -697,7 +697,7 @@ impl AppModel {
                 let c = NativeClient::connect(
                     &host,
                     port,
-                    punktfunk_core::config::Mode {
+                    yunhuan_core::config::Mode {
                         width: 1280,
                         height: 720,
                         refresh_hz: 60,
@@ -959,7 +959,7 @@ pub fn run() -> glib::ExitCode {
         Some(url) => vec![
             std::env::args()
                 .next()
-                .unwrap_or_else(|| "punktfunk-client".into()),
+                .unwrap_or_else(|| "yunhuan-client".into()),
             url,
         ],
         None => Vec::new(),
@@ -973,12 +973,12 @@ pub fn run() -> glib::ExitCode {
 /// theme at it, so the host cards' `pf-os-*-symbolic` OS marks resolve — and recolor —
 /// like any themed icon.
 fn install_os_icons() {
-    if let Err(e) = gio::resources_register_include!("punktfunk-client.gresource") {
+    if let Err(e) = gio::resources_register_include!("yunhuan-client.gresource") {
         tracing::warn!("register gresource: {e} — host cards lose their OS marks");
         return;
     }
     if let Some(display) = gdk::Display::default() {
-        gtk::IconTheme::for_display(&display).add_resource_path("/io/unom/Punktfunk/icons");
+        gtk::IconTheme::for_display(&display).add_resource_path("/io/unom/Yunhuan/icons");
     }
 }
 

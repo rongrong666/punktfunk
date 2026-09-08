@@ -1,5 +1,5 @@
 //! Virtual **Steam Controller 2** (Triton) via UHID — the as-is passthrough backend
-//! ([`GamepadPref::SteamController2`](punktfunk_core::config::GamepadPref)). The
+//! ([`GamepadPref::SteamController2`](yunhuan_core::config::GamepadPref)). The
 //! transport-independent contract (descriptor, report ids, the typed fallback serializer, the
 //! rumble parser) lives in [`super::triton_proto`]; this module is the `/dev/uhid` plumbing.
 //!
@@ -9,7 +9,7 @@
 //!    `hid-generic` + a hidraw node and NO evdev — Steam Input (hidapi over hidraw) is the only
 //!    consumer, exactly as it is for the physical pad. No `gamepad_mode` machinery applies.
 //! 2. **Raw mirroring.** Input reports arrive verbatim from the client
-//!    ([`RichInput::HidReport`](punktfunk_core::quic::RichInput)) and are written unchanged;
+//!    ([`RichInput::HidReport`](yunhuan_core::quic::RichInput)) and are written unchanged;
 //!    everything Steam writes back (SET_REPORT features, OUTPUT haptics) is acked and forwarded
 //!    raw for replay on the physical controller.
 //! 3. **usbip first, UHID fallback.** Steam ignores UHID devices (`Interface: -1`) for the
@@ -30,7 +30,7 @@ use crate::uhid_abi::{
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::{Context, Result};
-use punktfunk_core::quic::{HidOutput, RichInput, HID_RAW_FEATURE, HID_RAW_OUTPUT};
+use yunhuan_core::quic::{HidOutput, RichInput, HID_RAW_FEATURE, HID_RAW_OUTPUT};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -315,7 +315,7 @@ impl PadProto for TritonProto {
     fn merge_frame(
         &self,
         prev: &TritonState,
-        f: &punktfunk_core::input::GamepadFrame,
+        f: &yunhuan_core::input::GamepadFrame,
     ) -> TritonState {
         let mut s = TritonState::from_gamepad(
             f.buttons,
@@ -380,7 +380,7 @@ impl PadProto for TritonProto {
     }
 }
 
-/// All virtual Steam Controller 2 pads of a session — `PUNKTFUNK_GAMEPAD=steamcontroller2`
+/// All virtual Steam Controller 2 pads of a session — `YUNHUAN_GAMEPAD=steamcontroller2`
 /// (aliases `sc2`/`ibex`), or the per-pad kind an Android client declares for a captured
 /// physical pad.
 pub type Triton2Manager = UhidManager<TritonProto>;

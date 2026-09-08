@@ -13,7 +13,7 @@
 //!
 //! The capturer hands a `FramePayload::D3d11` texture (NV12/P010 from the D3D11 video processor, or
 //! BGRA/Rgb10a2 as a fallback) on the capturer's own `ID3D11Device`. Two input paths, chosen lazily
-//! from the first frame and the `PUNKTFUNK_ZEROCOPY` knob:
+//! from the first frame and the `YUNHUAN_ZEROCOPY` knob:
 //!
 //! * **System-memory** ([`SystemInner`]): read the captured D3D11 surface back to a CPU
 //!   NV12/P010 [`AVFrame`] (a same-format `CopyResource` → staging → `Map`, plus a `swscale` step for
@@ -31,7 +31,7 @@
 //! **Status:** AMF on-glass validated 2026-07-06 (Ryzen 7000 iGPU, 1080p120 HDR P010, both input
 //! paths; zero-copy cut `submit_us` p50 2.8 ms → 0.26 ms) — zero-copy is the AMF default. QSV is
 //! still not on-glass validated (no Intel Windows box in the lab), so its zero-copy path stays
-//! opt-in via `PUNKTFUNK_ZEROCOPY=1`.
+//! opt-in via `YUNHUAN_ZEROCOPY=1`.
 //!
 //! Raw FFI: `ffmpeg-next` has no hwcontext wrappers for D3D11VA, so the hwdevice/hwframes calls go
 //! through `ffmpeg::ffi` (= `ffmpeg_sys_next`), exactly as the Linux CUDA/VAAPI paths do. The
@@ -160,7 +160,7 @@ impl WinVendor {
     }
 }
 
-/// Is the zero-copy D3D11 path enabled for this vendor? An explicit `PUNKTFUNK_ZEROCOPY`
+/// Is the zero-copy D3D11 path enabled for this vendor? An explicit `YUNHUAN_ZEROCOPY`
 /// (`0|false|off|no` = off, anything else = on) overrides; unset defers to the per-vendor default:
 /// **on for AMF** — on-glass validated 2026-07-06 (Ryzen iGPU, 1080p120 HDR P010: `submit_us` p50
 /// 2.8 ms → 0.26 ms vs readback) — and **off for QSV** until validated on Intel glass (the
@@ -176,12 +176,12 @@ fn zerocopy_active(override_: Option<bool>, vendor: WinVendor) -> bool {
     override_.unwrap_or(matches!(vendor, WinVendor::Amf))
 }
 
-/// Upper bound on `PUNKTFUNK_FFWIN_POLL_MS`. This knob spins the **encode thread** waiting for an
+/// Upper bound on `YUNHUAN_FFWIN_POLL_MS`. This knob spins the **encode thread** waiting for an
 /// AU, so a value past one frame period is already self-defeating and a full second is far beyond
 /// anything an operator would set on purpose. The clamp is also what makes the µs conversion
 /// below provably overflow-free.
 ///
-/// The reachable hazard is a slipped digit, not the overflow: pre-clamp, `PUNKTFUNK_FFWIN_POLL_MS=
+/// The reachable hazard is a slipped digit, not the overflow: pre-clamp, `YUNHUAN_FFWIN_POLL_MS=
 /// 100000000` was a **27.7-hour** spin with no overflow anywhere near it.
 const MAX_POLL_SPIN_MS: u64 = 1_000;
 
@@ -206,7 +206,7 @@ const MAX_POLL_SPIN_MS: u64 = 1_000;
 fn poll_spin_cap_us() -> u64 {
     static CAP_US: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *CAP_US.get_or_init(|| {
-        parse_poll_spin_cap_us(std::env::var("PUNKTFUNK_FFWIN_POLL_MS").ok().as_deref())
+        parse_poll_spin_cap_us(std::env::var("YUNHUAN_FFWIN_POLL_MS").ok().as_deref())
     })
 }
 
@@ -406,7 +406,7 @@ unsafe fn open_win_encoder(
 
     // Low-latency tuning — the per-vendor contract lives in `vendor_opts` (pure, test-pinned).
     let mut opts = Dictionary::new();
-    let usage = std::env::var("PUNKTFUNK_AMF_USAGE").unwrap_or_else(|_| "ultralowlatency".into());
+    let usage = std::env::var("YUNHUAN_AMF_USAGE").unwrap_or_else(|_| "ultralowlatency".into());
     for (k, v) in vendor_opts(vendor, &usage) {
         opts.set(k, &v);
     }
@@ -1341,7 +1341,7 @@ impl FfmpegWinEncoder {
             tracing::warn!("AMF/QSV 4:4:4 encode not implemented — encoding 4:2:0");
         }
         ffmpeg::init().context("ffmpeg init")?;
-        if std::env::var_os("PUNKTFUNK_FFMPEG_DEBUG").is_some() {
+        if std::env::var_os("YUNHUAN_FFMPEG_DEBUG").is_some() {
             // SAFETY: `ffmpeg::init()` ran on the line above, so libav is initialised; `av_log_set_level`
             // is a global scalar setter with no pointer arguments.
             unsafe { ffi::av_log_set_level(48) };
@@ -1511,7 +1511,7 @@ impl Encoder for FfmpegWinEncoder {
     /// never produces the owed AU — verified with a 150 ms cap pegging at exactly 150 ms). So the
     /// buffer is inherent to the libavcodec path, NOT host scheduling: the real fix is a direct
     /// AMF SDK encoder (the AMF analogue of `encode/windows/nvenc.rs`, whose delay=0 gives NVENC
-    /// its ~1–2 ms) — tracked as the next AMD latency lever. `PUNKTFUNK_FFWIN_POLL_MS` keeps a
+    /// its ~1–2 ms) — tracked as the next AMD latency lever. `YUNHUAN_FFWIN_POLL_MS` keeps a
     /// bounded spin available for a future VCN/driver where the AU can land mid-spin (0 = off,
     /// the default and correct choice on measured hardware).
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
@@ -1649,7 +1649,7 @@ mod tests {
     ///
     /// Nothing else reaches it. `zerocopy_enabled` defaults QSV **off**, so the normal encode path
     /// never builds one on Intel, and the native VPL backend (`enc/windows/qsv.rs`) supersedes this
-    /// whole file unless `PUNKTFUNK_QSV_FFMPEG=1`. Calling `open` directly sidesteps both gates so
+    /// whole file unless `YUNHUAN_QSV_FFMPEG=1`. Calling `open` directly sidesteps both gates so
     /// the ownership itself is what gets exercised.
     ///
     /// This test is also the regression guard for the D3D11 multithread-protection fix in
@@ -1698,7 +1698,7 @@ mod tests {
         }
     }
 
-    /// `PUNKTFUNK_FFWIN_POLL_MS` grammar: default 0 (no spin), verbatim ms → µs inside the clamp,
+    /// `YUNHUAN_FFWIN_POLL_MS` grammar: default 0 (no spin), verbatim ms → µs inside the clamp,
     /// and the clamp applies BEFORE the µs conversion — the slipped-digit value that used to be a
     /// 27.7-hour spin resolves to the 1 s cap, not a wedged encode thread.
     #[test]

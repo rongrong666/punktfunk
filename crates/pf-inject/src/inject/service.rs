@@ -64,7 +64,7 @@ fn injector_service_thread(rx: std::sync::mpsc::Receiver<InputEvent>) {
             batch.push(ev);
         }
 
-        // The resolved input backend (PUNKTFUNK_INPUT_BACKEND, set per connect / mid-stream session
+        // The resolved input backend (YUNHUAN_INPUT_BACKEND, set per connect / mid-stream session
         // switch) may have changed since we opened. Reopen against it so input FOLLOWS the active
         // session instead of injecting into a stale, still-warm backend (e.g. the managed gamescope's
         // EIS socket after the user switched to the KDE desktop).
@@ -142,7 +142,7 @@ fn coalesce(events: Vec<InputEvent>) -> Vec<InputEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::input::{InputEvent, InputKind};
+    use yunhuan_core::input::{InputEvent, InputKind};
 
     fn mk(kind: InputKind, code: u32, x: i32, y: i32) -> InputEvent {
         InputEvent {

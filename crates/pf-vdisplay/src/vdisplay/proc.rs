@@ -254,7 +254,7 @@ const COMM_MAX: usize = 15;
 /// `Hyprland` are all wrapped, so an exact `comm` comparison made [`super::session`]'s probe
 /// answer [`crate::ActiveKind::None`] on a visibly running desktop — and because the probe is the
 /// *only* input to that decision, no environment variable could reach it: `WAYLAND_DISPLAY` was
-/// correct, capture worked the moment detection was satisfied, and a `PUNKTFUNK_COMPOSITOR` pin
+/// correct, capture worked the moment detection was satisfied, and a `YUNHUAN_COMPOSITOR` pin
 /// turned the miss into a hard error via `pinned_at_a_dead_session`. (sway survives by accident —
 /// nixpkgs' wrapper execs a real binary that is itself still called `sway`.)
 ///

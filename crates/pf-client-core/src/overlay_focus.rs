@@ -72,13 +72,13 @@ pub struct OverlayFocus {
 
 impl OverlayFocus {
     /// Start watching, or return `None` when this isn't a gamescope Steam session (the common
-    /// case — every desktop client) or the user opted out with `PUNKTFUNK_OVERLAY_MASK=0`.
+    /// case — every desktop client) or the user opted out with `YUNHUAN_OVERLAY_MASK=0`.
     ///
     /// Returning `None` is not a failure: the caller keeps its window-focus path, which is the
     /// right signal everywhere the compositor actually moves focus.
     pub fn start() -> Option<OverlayFocus> {
-        if std::env::var("PUNKTFUNK_OVERLAY_MASK").is_ok_and(|v| v == "0" || v == "false") {
-            tracing::info!("overlay input mask disabled by PUNKTFUNK_OVERLAY_MASK");
+        if std::env::var("YUNHUAN_OVERLAY_MASK").is_ok_and(|v| v == "0" || v == "false") {
+            tracing::info!("overlay input mask disabled by YUNHUAN_OVERLAY_MASK");
             return None;
         }
         if !gamescope_session() {

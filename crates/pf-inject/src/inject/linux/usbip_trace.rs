@@ -1,4 +1,4 @@
-//! Byte-level tracing for the USB/IP transport (`PUNKTFUNK_USBIP_TRACE`).
+//! Byte-level tracing for the USB/IP transport (`YUNHUAN_USBIP_TRACE`).
 //!
 //! # Why this exists
 //!
@@ -14,14 +14,14 @@
 //! read/write call began and ended, so [`crate::usbip_trace`]'s companion analyser can walk the
 //! streams as PDUs and name the first frame whose declared length and written length disagree.
 //!
-//! It is off unless `PUNKTFUNK_USBIP_TRACE` is set, and it is deliberately dumb: no parsing, no
+//! It is off unless `YUNHUAN_USBIP_TRACE` is set, and it is deliberately dumb: no parsing, no
 //! filtering, no allocation beyond the write buffer. A tracer that interprets can be wrong in the
 //! same way the code under test is wrong.
 //!
 //! # Using it
 //!
 //! ```text
-//! PUNKTFUNK_USBIP_TRACE=/tmp/pad punktfunk-host pad-usbip-test --seconds 5
+//! YUNHUAN_USBIP_TRACE=/tmp/pad punktfunk-host pad-usbip-test --seconds 5
 //! ```
 //!
 //! yields `/tmp/pad.<label>.rx` (kernel → us), `.tx` (us → kernel) and `.idx` (one
@@ -37,7 +37,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Where the trace goes, if tracing is on. One prefix per attached device.
 pub fn trace_prefix(label: &str) -> Option<String> {
-    let base = std::env::var("PUNKTFUNK_USBIP_TRACE").ok()?;
+    let base = std::env::var("YUNHUAN_USBIP_TRACE").ok()?;
     if base.is_empty() || base == "0" {
         return None;
     }

@@ -46,7 +46,7 @@ pub(crate) fn ten_bit_input(format: pf_frame::PixelFormat, negotiated_depth: u8)
     ten
 }
 
-/// An encoded access unit (one NAL/AU) to hand to `punktfunk_core` for FEC + packetization.
+/// An encoded access unit (one NAL/AU) to hand to `yunhuan_core` for FEC + packetization.
 /// `data` is in-band Annex-B (the encoder is opened without a global header), so each
 /// keyframe carries its own VPS/SPS/PPS — the bytes are both a playable elementary
 /// stream and a self-contained AU for the wire.
@@ -58,7 +58,7 @@ pub struct EncodedFrame {
     /// True when this AU is a **reference-frame-invalidation recovery frame** — a clean P-frame the
     /// encoder coded against a known-good reference in response to
     /// [`invalidate_ref_frames`](Encoder::invalidate_ref_frames). The pump tags it
-    /// [`punktfunk_core::packet::USER_FLAG_RECOVERY_ANCHOR`] so the client lifts its post-loss
+    /// [`yunhuan_core::packet::USER_FLAG_RECOVERY_ANCHOR`] so the client lifts its post-loss
     /// freeze on it without an IDR. Set by BOTH RFI backends: native AMF (the LTR force-reference
     /// frame) and Windows direct-NVENC (the first frame encoded after `nvEncInvalidateRefFrames` —
     /// the invalidation applies at the next `encode_picture`, so that AU is by construction the
@@ -66,7 +66,7 @@ pub struct EncodedFrame {
     /// suppresses after a successful RFI (the cooldown), a ~1 s frozen stall per loss event.
     pub recovery_anchor: bool,
     /// The AU is shard-aligned self-delimiting chunks (see [`Encoder::set_wire_chunking`]);
-    /// the session stamps [`punktfunk_core::packet::USER_FLAG_CHUNK_ALIGNED`] so the client
+    /// the session stamps [`yunhuan_core::packet::USER_FLAG_CHUNK_ALIGNED`] so the client
     /// windows its parse and may opt into partial delivery. Only the PyroWave backend sets it.
     pub chunk_aligned: bool,
 }
@@ -123,7 +123,7 @@ pub enum Codec {
     PyroWave,
 }
 
-/// Chroma subsampling the encoder emits, negotiated with the client (the `PUNKTFUNK_444` gate + the
+/// Chroma subsampling the encoder emits, negotiated with the client (the `YUNHUAN_444` gate + the
 /// client's `VIDEO_CAP_444` + a GPU probe). `Yuv420` is the universal default; `Yuv444` is HEVC-only,
 /// native-protocol-only (GameStream stays 4:2:0), and the host only ever passes it after
 /// [`can_encode_444`] confirmed the active backend supports it.
@@ -136,11 +136,11 @@ pub enum ChromaFormat {
 
 impl ChromaFormat {
     /// The HEVC `chroma_format_idc` this maps to: `1` (4:2:0) or `3` (4:4:4). Also the wire value
-    /// echoed in [`punktfunk_core::quic::Welcome::chroma_format`].
+    /// echoed in [`yunhuan_core::quic::Welcome::chroma_format`].
     pub fn idc(self) -> u8 {
         match self {
-            ChromaFormat::Yuv420 => punktfunk_core::quic::CHROMA_IDC_420,
-            ChromaFormat::Yuv444 => punktfunk_core::quic::CHROMA_IDC_444,
+            ChromaFormat::Yuv420 => yunhuan_core::quic::CHROMA_IDC_420,
+            ChromaFormat::Yuv444 => yunhuan_core::quic::CHROMA_IDC_444,
         }
     }
 
@@ -151,24 +151,24 @@ impl ChromaFormat {
 }
 
 impl Codec {
-    /// Map a negotiated `quic` codec bit ([`punktfunk_core::quic::CODEC_H264`] etc.) to the encoder
+    /// Map a negotiated `quic` codec bit ([`yunhuan_core::quic::CODEC_H264`] etc.) to the encoder
     /// [`Codec`]. Unknown / `0` → HEVC (the pre-negotiation default). Inverse of [`Codec::to_wire`].
     pub fn from_wire(bit: u8) -> Codec {
         match bit {
-            punktfunk_core::quic::CODEC_H264 => Codec::H264,
-            punktfunk_core::quic::CODEC_AV1 => Codec::Av1,
-            punktfunk_core::quic::CODEC_PYROWAVE => Codec::PyroWave,
+            yunhuan_core::quic::CODEC_H264 => Codec::H264,
+            yunhuan_core::quic::CODEC_AV1 => Codec::Av1,
+            yunhuan_core::quic::CODEC_PYROWAVE => Codec::PyroWave,
             _ => Codec::H265,
         }
     }
 
-    /// The single `quic` codec bit for this codec (echoed in [`punktfunk_core::quic::Welcome::codec`]).
+    /// The single `quic` codec bit for this codec (echoed in [`yunhuan_core::quic::Welcome::codec`]).
     pub fn to_wire(self) -> u8 {
         match self {
-            Codec::H264 => punktfunk_core::quic::CODEC_H264,
-            Codec::H265 => punktfunk_core::quic::CODEC_HEVC,
-            Codec::Av1 => punktfunk_core::quic::CODEC_AV1,
-            Codec::PyroWave => punktfunk_core::quic::CODEC_PYROWAVE,
+            Codec::H264 => yunhuan_core::quic::CODEC_H264,
+            Codec::H265 => yunhuan_core::quic::CODEC_HEVC,
+            Codec::Av1 => yunhuan_core::quic::CODEC_AV1,
+            Codec::PyroWave => yunhuan_core::quic::CODEC_PYROWAVE,
         }
     }
 
@@ -279,7 +279,7 @@ pub struct EncoderCaps {
     /// re-codes the whole picture over ~0.5 s, no periodic IDR. FEC-unrecoverable loss self-heals as
     /// the band sweeps, so the session glue rate-limits client keyframe requests instead of answering
     /// each with a full IDR (the 20-40× frame-size spike that cascades under loss). Linux NVENC / AMF
-    /// set it when `PUNKTFUNK_INTRA_REFRESH` opened the encoder in that mode; VAAPI/QSV/software never
+    /// set it when `YUNHUAN_INTRA_REFRESH` opened the encoder in that mode; VAAPI/QSV/software never
     /// do. NOTE — the wave carries NO decoder-visible clean-point: FFmpeg never sets `AV_FRAME_FLAG_KEY`
     /// at a recovery point (H.264 flags key only when `recovery_frame_cnt == 0`; HEVC only on IRAP),
     /// and AMF emits no recovery-point SEI at all. So this cap ALONE does not let the client lift its
@@ -287,7 +287,7 @@ pub struct EncoderCaps {
     pub intra_refresh: bool,
     /// The intra-refresh wave is a *validated constrained GDR* — verified on real hardware to fully
     /// heal a lost picture within one wave period with no residual artifacts. Only then does the host
-    /// tag each wave-boundary AU with [`USER_FLAG_RECOVERY_POINT`](punktfunk_core::packet::USER_FLAG_RECOVERY_POINT),
+    /// tag each wave-boundary AU with [`USER_FLAG_RECOVERY_POINT`](yunhuan_core::packet::USER_FLAG_RECOVERY_POINT),
     /// so the client can lift its freeze on the second mark (a proven clean re-anchor) instead of
     /// waiting out its backstop and forcing a full IDR. Default `false` on every backend until on-glass
     /// validation flips it — an un-validated encoder keeps the IDR recovery path, so this is inert and
@@ -356,7 +356,7 @@ pub trait Encoder: Send {
     /// Cheap to call every frame; consumed by Windows direct-NVENC, native AMF, and native QSV.
     /// Every first-party client reads the grade out-of-band (the 0xCE datagram) regardless, so
     /// this is a bonus for stock decoders, never the primary channel.
-    fn set_hdr_meta(&mut self, _meta: Option<punktfunk_core::quic::HdrMeta>) {}
+    fn set_hdr_meta(&mut self, _meta: Option<yunhuan_core::quic::HdrMeta>) {}
     /// Invalidate a contiguous range of previously-encoded reference frames (client frame numbers
     /// — WIRE frame indexes, the domain [`submit_indexed`](Self::submit_indexed) pins the encoder's
     /// bookkeeping to) so the encoder re-references an older still-valid frame instead of emitting
@@ -406,7 +406,7 @@ pub trait Encoder: Send {
     /// (IO-stream binding, sub-frame chunking) — at its next safe point, usually via a session
     /// rebuild whose first frame is an IDR. The return is still "is pipelined retrieve active":
     /// the caller polls until it reads `false`. Backends that never escalate return `false`
-    /// trivially. An operator pin (`PUNKTFUNK_NVENC_ASYNC=1`) refuses the wind-back.
+    /// trivially. An operator pin (`YUNHUAN_NVENC_ASYNC=1`) refuses the wind-back.
     fn set_pipelined(&mut self, _on: bool) -> bool {
         false
     }
@@ -414,7 +414,7 @@ pub trait Encoder: Send {
     fn poll(&mut self) -> Result<Option<EncodedFrame>>;
     /// Whether [`poll_chunk`](Self::poll_chunk) currently emits sub-AU chunks — i.e. the LIVE
     /// session has slice-level readback armed (Linux direct-NVENC with the
-    /// `PUNKTFUNK_NVENC_SLICES` and `PUNKTFUNK_NVENC_SUBFRAME` knobs on a sync depth-1
+    /// `YUNHUAN_NVENC_SLICES` and `YUNHUAN_NVENC_SUBFRAME` knobs on a sync depth-1
     /// retrieve). Dynamic, not static: a pipelined-retrieve escalation or a session rebuild can
     /// turn it off — re-query per AU, never cache across frames. `false` (the default) means
     /// `poll_chunk` degrades to one whole-AU chunk per frame.
@@ -558,7 +558,7 @@ pub const SPLIT_FORCE_PIXEL_RATE: u64 = 950_000_000;
 ///
 /// They live HERE, not in `nvenc_core`, because the split policy below has to be shared with the
 /// **libav** NVENC path — which compiles with the `nvenc` feature OFF (that is the whole
-/// `PUNKTFUNK_NVENC_DIRECT=0` / featureless-package build), where the SDK enum does not exist.
+/// `YUNHUAN_NVENC_DIRECT=0` / featureless-package build), where the SDK enum does not exist.
 /// One policy, no drift, was the point of extracting it; gating it behind the feature would have
 /// left the libav copy free to diverge again, which is exactly what it had already done.
 ///
@@ -592,7 +592,7 @@ pub(crate) const SPLIT_DISABLE: u32 = 15;
 /// Resolved NVENC split-frame encode mode for a session — ONE selector shared by the Windows and
 /// Linux direct-SDK backends (they had drifted into byte-identical duplicates, one of which
 /// logged and one didn't). Precedence:
-/// 1. `PUNKTFUNK_SPLIT_ENCODE` = `0`/`disable` | `1`/`auto` (AUTO_FORCED) | `2` | `3` — operator
+/// 1. `YUNHUAN_SPLIT_ENCODE` = `0`/`disable` | `1`/`auto` (AUTO_FORCED) | `2` | `3` — operator
 ///    override, always wins, except that `2`/`3` are clamped to the GPU's real engine count (see
 ///    [`clamp_to_engines`]; the driver honours an over-ask and silently encodes narrower).
 /// 2. Pixel rate ≥ [`SPLIT_FORCE_PIXEL_RATE`] → force the WIDEST split the GPU can deliver
@@ -610,7 +610,7 @@ pub(crate) const SPLIT_DISABLE: u32 = 15;
 ///    bar and WILL be forced to split — i.e. the exact configuration that measurement came from
 ///    flips behaviour. That is deliberate (the datapoint is one sample, at low bits/frame, and the
 ///    bits/frame hypothesis predicts it should not generalise) but it is **the first thing to
-///    re-measure on Ada**; `PUNKTFUNK_SPLIT_ENCODE=0` is the escape if it regresses.
+///    re-measure on Ada**; `YUNHUAN_SPLIT_ENCODE=0` is the escape if it regresses.
 /// 4. Else AUTO — ⚠ whose behaviour is **conditional on sub-frame**, measured on `.21` at 4K:
 ///    - sub-frame **ON** (the fleet default): AUTO **does not split** — 5023/5157 µs against
 ///      DISABLE's 4979/5000. Split and sub-frame are mutually unsupported for HEVC, so the driver
@@ -636,7 +636,7 @@ pub(crate) fn resolve_split_mode(
     engines: u32,
 ) -> u32 {
     let hw_max = max_forced_split_mode(engines);
-    let mode = match std::env::var("PUNKTFUNK_SPLIT_ENCODE").ok().as_deref() {
+    let mode = match std::env::var("YUNHUAN_SPLIT_ENCODE").ok().as_deref() {
         Some("0") | Some("disable") => SPLIT_DISABLE,
         Some("1") | Some("auto") => SPLIT_AUTO_FORCED,
         Some("3") => clamp_to_engines(SPLIT_THREE_FORCED, hw_max, engines),
@@ -716,7 +716,7 @@ pub(crate) fn forced_split_width(mode: u32) -> Option<u32> {
     }
 }
 
-/// Hold an operator's `PUNKTFUNK_SPLIT_ENCODE=2|3` to what the hardware can deliver, loudly.
+/// Hold an operator's `YUNHUAN_SPLIT_ENCODE=2|3` to what the hardware can deliver, loudly.
 /// Without this the knob silently lies (see [`max_forced_split_mode`]); an override that asks for
 /// more engines than exist is a mistake worth surfacing, not honouring.
 // Split-policy gate — see the constants above.
@@ -730,7 +730,7 @@ pub(crate) fn clamp_to_engines(requested: u32, hw_max: u32, engines: u32) -> u32
             requested,
             engines,
             using = hw_max,
-            "PUNKTFUNK_SPLIT_ENCODE asks for more NVENC engines than this GPU has — clamping. \
+            "YUNHUAN_SPLIT_ENCODE asks for more NVENC engines than this GPU has — clamping. \
              (The driver would ACCEPT the over-ask and silently encode with fewer, so the log \
              would otherwise claim a split width that never happened.)"
         );
@@ -739,13 +739,13 @@ pub(crate) fn clamp_to_engines(requested: u32, hw_max: u32, engines: u32) -> u32
     requested
 }
 
-/// `PUNKTFUNK_VBV_FRAMES` — HRD/VBV size in frame intervals (default 1.0, the strict low-latency
+/// `YUNHUAN_VBV_FRAMES` — HRD/VBV size in frame intervals (default 1.0, the strict low-latency
 /// shape every backend ships: each frame must fit its rate share, keeping frame sizes uniform for
 /// the pacer). The AMF/VAAPI/QSV paths parse the same variable locally; this helper brings the
 /// direct-NVENC paths (which used to hardwire 1 frame) to parity. Larger values let complex
 /// frames borrow bits — better rate utilization at the cost of per-frame size variance.
 pub(crate) fn vbv_frames_env() -> f64 {
-    std::env::var("PUNKTFUNK_VBV_FRAMES")
+    std::env::var("YUNHUAN_VBV_FRAMES")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -776,7 +776,7 @@ pub(crate) fn vbv_frames_env() -> f64 {
 pub(crate) fn vbv_window_ms(fps: u32) -> (u32, u32) {
     let frames = vbv_frames_env();
     let ms = (frames * 1000.0 / fps.max(1) as f64).round();
-    // `f64 as u32` saturates at the bounds in Rust, so an absurd `PUNKTFUNK_VBV_FRAMES` cannot wrap.
+    // `f64 as u32` saturates at the bounds in Rust, so an absurd `YUNHUAN_VBV_FRAMES` cannot wrap.
     let window = (ms as u32).max(1);
     (window, window / 2)
 }
@@ -840,7 +840,7 @@ mod tests {
     /// this helper, and both are edge cases: the window must be non-zero (a high-refresh mode
     /// rounds a sub-1 ms window down to nothing) and the initial fill must be at most the window
     /// (`<=` — `VUID-...-08358` was relaxed in 1.3.299). Env-free so it pins the default shape —
-    /// the scaled cases belong to whoever sets `PUNKTFUNK_VBV_FRAMES`. Carries the helper's own
+    /// the scaled cases belong to whoever sets `YUNHUAN_VBV_FRAMES`. Carries the helper's own
     /// cfg gate (see its note), so it runs on the Linux `vulkan-encode` leg.
     #[cfg(all(target_os = "linux", feature = "vulkan-encode"))]
     #[test]

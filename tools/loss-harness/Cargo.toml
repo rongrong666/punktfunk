@@ -1,6 +1,6 @@
 [package]
 name = "loss-harness"
-description = "FEC loss-resilience sweep over the punktfunk-core loopback (plan §10)"
+description = "FEC loss-resilience sweep over the yunhuan-core loopback (plan §10)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-punktfunk-core = { path = "../../crates/punktfunk-core" }
+yunhuan-core = { path = "../../crates/yunhuan-core" }
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "punktfunk-cli"
+name = "yunhuan-cli"
 description = "punktfunk — the headless client CLI: pair, list and edit hosts, wake, enumerate a library, start a stream, open a punktfunk:// URL"
 version.workspace = true
 edition.workspace = true
@@ -11,7 +11,7 @@ repository.workspace = true
 # The binary is `punktfunk` — the command users and plugins type. The crate name carries the
 # `-cli` suffix only because `punktfunk` is taken by the workspace's own naming.
 [[bin]]
-name = "punktfunk"
+name = "yunhuan"
 path = "src/main.rs"
 
 # Console subsystem, no GUI toolkit: this links `pf-client-core` (the brain) and nothing else
@@ -19,9 +19,14 @@ path = "src/main.rs"
 # Skia along (design/client-architecture-split.md §4).
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 pf-client-core = { path = "../../crates/pf-client-core", default-features = false }
-punktfunk-core = { path = "../../crates/punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../../crates/yunhuan-core", features = ["quic"] }
 serde_json = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [lints]
 workspace = true
+
+# Windows icon/version resources (branded exe in Explorer / Task Manager); same winresource
+# pattern as clients/session and yunhuan-tray. cfg(windows) target-only.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

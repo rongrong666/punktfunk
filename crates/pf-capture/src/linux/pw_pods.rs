@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(
             buffers_data_type(&build_shm_only_buffers().unwrap()),
             MEM_PTR | MEM_FD,
-            "PUNKTFUNK_FORCE_SHM must exclude DmaBuf"
+            "YUNHUAN_FORCE_SHM must exclude DmaBuf"
         );
         assert_eq!(
             buffers_data_type(&build_dmabuf_buffers().unwrap()),

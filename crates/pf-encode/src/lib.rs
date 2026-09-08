@@ -30,7 +30,7 @@ impl Codec {
     /// static superset. An empty probe means the GPU wasn't usable at probe time (GPU-less CI,
     /// wrong-vendor pref), not that it encodes nothing — fall back to the superset so `resolve_codec`
     /// still lands on HEVC for an auto client, exactly the pre-probe behaviour. Fed to
-    /// [`punktfunk_core::quic::resolve_codec`] against the client's advertised codecs.
+    /// [`yunhuan_core::quic::resolve_codec`] against the client's advertised codecs.
     pub fn host_wire_caps() -> u8 {
         // PyroWave rides ON TOP of whatever H.26x set resolves below: feature-gated, Linux-only
         // for now (the Windows host encoder is future work), and inert in negotiation unless the
@@ -48,7 +48,7 @@ impl Codec {
         let backend = linux_resolved_backend();
         #[cfg(all(target_os = "linux", feature = "pyrowave"))]
         let pyro = if backend != LinuxBackend::Software {
-            punktfunk_core::quic::CODEC_PYROWAVE
+            yunhuan_core::quic::CODEC_PYROWAVE
         } else {
             0u8
         };
@@ -60,7 +60,7 @@ impl Codec {
         // (`pyrowave_device_confirm_interop_support`); a failed open renegotiates to HEVC.
         #[cfg(all(target_os = "windows", feature = "pyrowave"))]
         let pyro = if windows_resolved_backend() != WindowsBackend::Software {
-            punktfunk_core::quic::CODEC_PYROWAVE
+            yunhuan_core::quic::CODEC_PYROWAVE
         } else {
             0u8
         };
@@ -69,13 +69,13 @@ impl Codec {
         let base = (|| {
             /// The static GPU superset (H.264 | HEVC | AV1) — mirrors the GameStream
             /// `SERVER_CODEC_MODE_SUPPORT` advertisement for the unprobed backends.
-            const GPU_SUPERSET: u8 = punktfunk_core::quic::CODEC_H264
-                | punktfunk_core::quic::CODEC_HEVC
-                | punktfunk_core::quic::CODEC_AV1;
+            const GPU_SUPERSET: u8 = yunhuan_core::quic::CODEC_H264
+                | yunhuan_core::quic::CODEC_HEVC
+                | yunhuan_core::quic::CODEC_AV1;
             #[cfg(target_os = "linux")]
             {
                 if backend == LinuxBackend::Software {
-                    return punktfunk_core::quic::CODEC_H264;
+                    return yunhuan_core::quic::CODEC_H264;
                 }
                 // A pref that FORCES the raw Vulkan Video backend can only ever serve what that
                 // backend encodes: `open_video_backend`'s `vulkan` arm bails outright for anything
@@ -95,7 +95,7 @@ impl Codec {
                     // advertise-then-die-at-open bug this ceiling exists to prevent.
                     LinuxBackend::Vulkan => {
                         if cfg!(feature = "vulkan-encode") {
-                            punktfunk_core::quic::CODEC_HEVC | punktfunk_core::quic::CODEC_AV1
+                            yunhuan_core::quic::CODEC_HEVC | yunhuan_core::quic::CODEC_AV1
                         } else {
                             0
                         }
@@ -127,7 +127,7 @@ impl Codec {
             #[cfg(target_os = "windows")]
             {
                 if windows_resolved_backend() == WindowsBackend::Software {
-                    return punktfunk_core::quic::CODEC_H264;
+                    return yunhuan_core::quic::CODEC_H264;
                 }
                 if windows_backend_is_probed() {
                     if let Some(m) = windows_codec_support().wire_mask() {
@@ -143,8 +143,8 @@ impl Codec {
             {
                 let _ = GPU_SUPERSET;
                 match pf_host_config::config().encoder_pref.as_str() {
-                    "software" | "sw" | "openh264" => punktfunk_core::quic::CODEC_H264,
-                    _ => punktfunk_core::quic::CODEC_HEVC,
+                    "software" | "sw" | "openh264" => yunhuan_core::quic::CODEC_H264,
+                    _ => yunhuan_core::quic::CODEC_HEVC,
                 }
             }
         })();
@@ -158,7 +158,7 @@ impl Codec {
 /// path; otherwise it takes packed RGB/BGR CPU frames (and, on VAAPI, a future dmabuf payload).
 /// `format`/`bitrate_bps`/`codec`/mode come from session negotiation; the caller derives `cuda`
 /// from the first captured frame's payload. The Linux backend is auto-detected (override:
-/// `PUNKTFUNK_ENCODER=auto|nvenc|vaapi`).
+/// `YUNHUAN_ENCODER=auto|nvenc|vaapi`).
 #[allow(clippy::too_many_arguments)]
 pub fn open_video(
     codec: Codec,
@@ -178,7 +178,7 @@ pub fn open_video(
     // wedge on multi-slice AUs), a Moonlight `videoEncoderSlicesPerFrame` request, or 32 (= no
     // client-side limit) for a `VIDEO_CAP_MULTI_SLICE` punktfunk/1 client. Backends that split
     // frames (Linux direct-NVENC, §7 LN1) clamp their default against it;
-    // `PUNKTFUNK_NVENC_SLICES` stays the explicit operator override in both directions.
+    // `YUNHUAN_NVENC_SLICES` stays the explicit operator override in both directions.
     max_slices: u32,
 ) -> Result<Box<dyn Encoder>> {
     let (inner, backend) = open_video_backend(
@@ -268,7 +268,7 @@ impl Encoder for TrackedEncoder {
     fn request_keyframe(&mut self) {
         self.inner.request_keyframe()
     }
-    fn set_hdr_meta(&mut self, meta: Option<punktfunk_core::quic::HdrMeta>) {
+    fn set_hdr_meta(&mut self, meta: Option<yunhuan_core::quic::HdrMeta>) {
         self.inner.set_hdr_meta(meta)
     }
     fn invalidate_ref_frames(&mut self, first_frame: i64, last_frame: i64) -> bool {
@@ -361,7 +361,7 @@ fn open_video_backend_linux(
     max_slices: u32,
 ) -> Result<(Box<dyn Encoder>, &'static str)> {
     // A NEGOTIATED PyroWave session (client advertised + preferred it, plan §3) routes
-    // straight to that backend — the PUNKTFUNK_ENCODER pref below stays a lab override.
+    // straight to that backend — the YUNHUAN_ENCODER pref below stays a lab override.
     if codec == Codec::PyroWave {
         #[cfg(feature = "pyrowave")]
         {
@@ -385,10 +385,10 @@ fn open_video_backend_linux(
     }
     // Pick the GPU encode backend. NVIDIA → NVENC/CUDA (the original path, unchanged);
     // AMD/Intel → VAAPI (one libavcodec backend for both). Auto-detect by default so a single
-    // Linux binary serves any GPU; `PUNKTFUNK_ENCODER` forces a specific backend (and surfaces
+    // Linux binary serves any GPU; `YUNHUAN_ENCODER` forces a specific backend (and surfaces
     // its errors crisply instead of silently trying the other).
     // AMD/Intel opener. Default = libav VAAPI. With `--features vulkan-encode` +
-    // PUNKTFUNK_VULKAN_ENCODE, an HEVC/AV1 session instead opens the raw Vulkan Video backend
+    // YUNHUAN_VULKAN_ENCODE, an HEVC/AV1 session instead opens the raw Vulkan Video backend
     // (real RFI loss recovery the VAAPI path can't express); a failed open falls back to VAAPI so
     // the stream never dies over the new path. `format`/`bit_depth`/`chroma` only matter to VAAPI
     // — the Vulkan backend imports the dmabuf and does its own CSC.
@@ -423,17 +423,17 @@ fn open_video_backend_linux(
                     tracing::info!(
                         codec = ?codec,
                         "Linux Vulkan Video encode (real RFI via DPB reference slots) — \
-                         set PUNKTFUNK_VULKAN_ENCODE=0 for libav VAAPI"
+                         set YUNHUAN_VULKAN_ENCODE=0 for libav VAAPI"
                     );
                     return Ok((Box::new(e) as Box<dyn Encoder>, "vulkan"));
                 }
-                // Native NV12 (PUNKTFUNK_PIPEWIRE_NV12 capture) has no VAAPI fallback:
+                // Native NV12 (YUNHUAN_PIPEWIRE_NV12 capture) has no VAAPI fallback:
                 // libav's dmabuf lane would import the two-plane buffer as packed RGB
                 // (silent garbage) and its CPU lane bails per frame — die crisply instead.
                 Err(e) if format == PixelFormat::Nv12 => {
                     return Err(e.context(
                         "Vulkan Video open failed on a native-NV12 capture \
-                         — no VAAPI fallback exists; set PUNKTFUNK_PIPEWIRE_NV12=0 to \
+                         — no VAAPI fallback exists; set YUNHUAN_PIPEWIRE_NV12=0 to \
                          restore the packed-RGB negotiation",
                     ));
                 }
@@ -444,12 +444,12 @@ fn open_video_backend_linux(
             }
         }
         // Same rule when the Vulkan backend was never eligible (H264 session,
-        // PUNKTFUNK_VULKAN_ENCODE=0, or a build without the feature).
+        // YUNHUAN_VULKAN_ENCODE=0, or a build without the feature).
         if format == PixelFormat::Nv12 {
             anyhow::bail!(
                 "native NV12 capture requires the Vulkan Video encoder (HEVC/AV1 \
-                 session, --features vulkan-encode, PUNKTFUNK_VULKAN_ENCODE not 0) — this \
-                 session resolved to libav VAAPI; set PUNKTFUNK_PIPEWIRE_NV12=0 to restore \
+                 session, --features vulkan-encode, YUNHUAN_VULKAN_ENCODE not 0) — this \
+                 session resolved to libav VAAPI; set YUNHUAN_PIPEWIRE_NV12=0 to restore \
                  the packed-RGB negotiation"
             );
         }
@@ -511,7 +511,7 @@ fn open_video_backend_linux(
             {
                 let _ = (format, bit_depth, chroma);
                 anyhow::bail!(
-                    "PUNKTFUNK_ENCODER=vulkan requires a build with --features vulkan-encode"
+                    "YUNHUAN_ENCODER=vulkan requires a build with --features vulkan-encode"
                 )
             }
         }
@@ -525,7 +525,7 @@ fn open_video_backend_linux(
             {
                 tracing::warn!(
                     ?codec,
-                    "PUNKTFUNK_ENCODER=pyrowave forces the all-intra wavelet stream \
+                    "YUNHUAN_ENCODER=pyrowave forces the all-intra wavelet stream \
                      regardless of the negotiated codec — only a pyrowave-feature client \
                      that ALSO preferred CODEC_PYROWAVE can display it (lab override; \
                      normal sessions negotiate it instead)"
@@ -547,7 +547,7 @@ fn open_video_backend_linux(
             #[cfg(not(feature = "pyrowave"))]
             {
                 anyhow::bail!(
-                    "PUNKTFUNK_ENCODER=pyrowave requires a build with --features punktfunk-host/pyrowave"
+                    "YUNHUAN_ENCODER=pyrowave requires a build with --features punktfunk-host/pyrowave"
                 )
             }
         }
@@ -575,7 +575,7 @@ fn open_video_backend_linux(
         // The auto arm lives in the resolver now (a CUDA frame can only be consumed by
         // NVENC; else the shared manual-preference/NVIDIA-presence decision).
         None => anyhow::bail!(
-            "unknown PUNKTFUNK_ENCODER={pref:?} — use auto (default), nvenc, vaapi, vulkan, pyrowave, or software"
+            "unknown YUNHUAN_ENCODER={pref:?} — use auto (default), nvenc, vaapi, vulkan, pyrowave, or software"
         ),
     }
 }
@@ -670,7 +670,7 @@ fn open_video_backend(
                       // NVIDIA → NVENC (direct SDK), AMD → AMF, Intel → QSV (both libavcodec), else → software
                       // H.264. `auto` (the default) resolves from the selected render adapter's vendor.
         let backend = windows_resolved_backend();
-        // An explicit PUNKTFUNK_ENCODER pin contradicting the selected GPU's vendor was just
+        // An explicit YUNHUAN_ENCODER pin contradicting the selected GPU's vendor was just
         // overridden by the adapter-derived backend (`resolve_windows_backend`) — honoring it
         // could only fail, and used to feed the reset ladder five futile rebuilds per connect
         // (an unrecoverable session + client reconnect loop on hybrid boxes). Warn per session
@@ -683,7 +683,7 @@ fn open_video_backend(
                     .unwrap_or("?"),
                 pinned = %pf_host_config::config().encoder_pref,
                 using = ?backend,
-                "explicit PUNKTFUNK_ENCODER pin does not match the selected GPU's vendor — the \
+                "explicit YUNHUAN_ENCODER pin does not match the selected GPU's vendor — the \
                  pin is overridden (remove it from host.env, or point the GPU preference at the \
                  pinned vendor's adapter)"
             );
@@ -717,7 +717,7 @@ fn open_video_backend(
             }
             WindowsBackend::Amf => {
                 // AMD: the native AMF SDK encoder, unconditionally (design/native-amf-encoder.md
-                // Phase 3). The libavcodec AMF fallback and the `PUNKTFUNK_AMF_FFMPEG` hatch were
+                // Phase 3). The libavcodec AMF fallback and the `YUNHUAN_AMF_FFMPEG` hatch were
                 // removed once the native path was validated — two permanently-maintained AMF
                 // paths double the driver-matrix burden, and the one kept "for safety" is exactly
                 // the one with the wedge/latency pathology. No build feature: amfrt64.dll resolves
@@ -746,7 +746,7 @@ fn open_video_backend(
                 // Intel: native VPL first (design/native-qsv-encoder.md — supersedes the
                 // native-amf-encoder.md §2 "QSV stays on FFmpeg" decision). During bring-up the
                 // ffmpeg path remains as an automatic open-failure fallback plus the explicit
-                // `PUNKTFUNK_QSV_FFMPEG=1` escape hatch (the AMF §7 pattern); both go away in
+                // `YUNHUAN_QSV_FFMPEG=1` escape hatch (the AMF §7 pattern); both go away in
                 // Phase 4 after the field-silence gate.
                 #[cfg(feature = "qsv")]
                 {
@@ -755,7 +755,7 @@ fn open_video_backend(
                     // kept deliberately — this knob already accepted `TRUE` via
                     // `eq_ignore_ascii_case`, and the bare house `matches!` would have dropped
                     // that spelling; widening to `yes`/`on` only adds accepted values.
-                    let ffmpeg_forced = std::env::var("PUNKTFUNK_QSV_FFMPEG").is_ok_and(|v| {
+                    let ffmpeg_forced = std::env::var("YUNHUAN_QSV_FFMPEG").is_ok_and(|v| {
                         matches!(
                             v.trim().to_ascii_lowercase().as_str(),
                             "1" | "true" | "yes" | "on"
@@ -788,12 +788,12 @@ fn open_video_backend(
                         }
                     } else {
                         tracing::warn!(
-                            "PUNKTFUNK_QSV_FFMPEG=1 — skipping native QSV (bring-up escape hatch)"
+                            "YUNHUAN_QSV_FFMPEG=1 — skipping native QSV (bring-up escape hatch)"
                         );
                     }
                 }
                 // The libavcodec path: the pre-native default, the native open-failure fallback,
-                // and the `PUNKTFUNK_QSV_FFMPEG` hatch (async_depth=1 + low_power VDEnc).
+                // and the `YUNHUAN_QSV_FFMPEG` hatch (async_depth=1 + low_power VDEnc).
                 #[cfg(feature = "amf-qsv")]
                 {
                     ffmpeg_win::FfmpegWinEncoder::open(
@@ -820,7 +820,7 @@ fn open_video_backend(
                 #[cfg(all(not(feature = "amf-qsv"), feature = "qsv"))]
                 {
                     anyhow::bail!(
-                        "native QSV was skipped via PUNKTFUNK_QSV_FFMPEG but this host was built \
+                        "native QSV was skipped via YUNHUAN_QSV_FFMPEG but this host was built \
                          without the ffmpeg fallback (`amf-qsv`)"
                     )
                 }
@@ -888,13 +888,13 @@ fn open_nvenc_probed(
     // Direct-SDK NVENC (design/linux-direct-nvenc.md): the DEFAULT on NVIDIA, and only for a CUDA
     // capture payload (it registers CUDADEVICEPTR inputs — a CPU/dmabuf frame can't feed it, so those
     // keep the libav path; and `cuda` is false on AMD/Intel, so they stay on VAAPI). Set
-    // PUNKTFUNK_NVENC_DIRECT=0 to fall back to libav. It self-clamps the bitrate internally (its own
+    // YUNHUAN_NVENC_DIRECT=0 to fall back to libav. It self-clamps the bitrate internally (its own
     // level-ceiling binary search at session open), so it skips the probe-loop stepping below.
     #[cfg(feature = "nvenc")]
     if cuda && nvenc_direct_enabled() {
         tracing::info!(
             codec = codec.nvenc_name(),
-            "Linux direct-SDK NVENC (real RFI + recovery anchor) — set PUNKTFUNK_NVENC_DIRECT=0 for libav"
+            "Linux direct-SDK NVENC (real RFI + recovery anchor) — set YUNHUAN_NVENC_DIRECT=0 for libav"
         );
         return Ok(Box::new(nvenc_cuda::NvencCudaEncoder::open(
             codec,
@@ -914,10 +914,10 @@ fn open_nvenc_probed(
     // path OUT, and a CUDA session quietly loses real RFI + the no-IDR bitrate reconfigure
     // with nothing in the logs. This bit the Linux packagers once (fixed e89b2f60) and an
     // ad-hoc host deploy again on 2026-07-14 — say it loudly instead. (Skipped when the
-    // operator explicitly chose libav via PUNKTFUNK_NVENC_DIRECT=0.)
+    // operator explicitly chose libav via YUNHUAN_NVENC_DIRECT=0.)
     #[cfg(not(feature = "nvenc"))]
     if cuda
-        && !std::env::var("PUNKTFUNK_NVENC_DIRECT")
+        && !std::env::var("YUNHUAN_NVENC_DIRECT")
             .map(|v| matches!(v.trim(), "0" | "false" | "no" | "off"))
             .unwrap_or(false)
     {
@@ -987,13 +987,13 @@ fn nvenc_open_einval(e: &anyhow::Error) -> bool {
 
 /// Whether the direct-SDK NVENC path is active. **Default ON** — on-glass validated 2026-07-12:
 /// real RFI landed 73/73 as clean P-frame recovery anchors (never IDR) on an RTX host with a real
-/// Steam Deck client (design/linux-direct-nvenc.md §9). `PUNKTFUNK_NVENC_DIRECT=0` (also `false`/
+/// Steam Deck client (design/linux-direct-nvenc.md §9). `YUNHUAN_NVENC_DIRECT=0` (also `false`/
 /// `no`/`off`) is the libav escape hatch. Only consulted for a CUDA capture payload on an NVIDIA
 /// host — the `cuda` gate in `open_nvenc_probed` keeps AMD/Intel on VAAPI regardless — and only
 /// with `--features nvenc`.
 #[cfg(all(target_os = "linux", feature = "nvenc"))]
 fn nvenc_direct_enabled() -> bool {
-    std::env::var("PUNKTFUNK_NVENC_DIRECT")
+    std::env::var("YUNHUAN_NVENC_DIRECT")
         .map(|v| !matches!(v.trim(), "0" | "false" | "no" | "off"))
         .unwrap_or(true)
 }
@@ -1002,14 +1002,14 @@ fn nvenc_direct_enabled() -> bool {
 /// on-glass validated 2026-07-12 on an AMD RADV 780M with a real Deck-class client: the pipelined
 /// encoder ran a rock-solid 1080p@240 HEVC session and healed loss with clean P-frame recovery
 /// anchors (never IDR) via explicit DPB reference slots — real reference-frame invalidation the
-/// libavcodec VAAPI path can't express (design/linux-vulkan-video-encode.md). `PUNKTFUNK_VULKAN_ENCODE=0`
+/// libavcodec VAAPI path can't express (design/linux-vulkan-video-encode.md). `YUNHUAN_VULKAN_ENCODE=0`
 /// (also `false`/`no`/`off`) is the libav-VAAPI escape hatch. Only consulted with
 /// `--features vulkan-encode`, and a failed open falls back to VAAPI, so an unsupported device
 /// (e.g. a Mesa without h265 encode, or an untested Intel/ANV where the path misbehaves at open)
 /// degrades gracefully to the old backend rather than breaking the stream.
 #[cfg(all(target_os = "linux", feature = "vulkan-encode"))]
 fn vulkan_encode_enabled() -> bool {
-    std::env::var("PUNKTFUNK_VULKAN_ENCODE")
+    std::env::var("YUNHUAN_VULKAN_ENCODE")
         .map(|v| !matches!(v.trim(), "0" | "false" | "no" | "off"))
         .unwrap_or(true)
 }
@@ -1019,7 +1019,7 @@ fn vulkan_encode_enabled() -> bool {
 /// [`open_video`] refuses the combination), so the session's codec must be one it encodes and
 /// the backend must be eligible to open. The host facade threads the verdict into the capture
 /// negotiation (`OutputFormat::nv12_native` → `ZeroCopyPolicy::native_nv12_session`), which
-/// then PREFERS gamescope's producer-side NV12 pod (default-on; `PUNKTFUNK_PIPEWIRE_NV12=0`
+/// then PREFERS gamescope's producer-side NV12 pod (default-on; `YUNHUAN_PIPEWIRE_NV12=0`
 /// escapes at the capture gate).
 ///
 /// This verdict is load-bearing in a way the other capability helpers are not: once the producer
@@ -1061,7 +1061,7 @@ pub fn linux_native_nv12_ok(codec: Codec) -> bool {
 /// surface and does the BT.2020 CSC in the encoder itself. The libav fallback cannot — its HDR
 /// route builds a **P010** hardware frames context and swscales the RGB into it, so handing it a
 /// packed-10-bit CUDA buffer would copy 2:10:10:10 words into a P010 surface and stream garbage.
-/// So when the direct path is compiled out or vetoed (`PUNKTFUNK_NVENC_DIRECT=0`), the capturer
+/// So when the direct path is compiled out or vetoed (`YUNHUAN_NVENC_DIRECT=0`), the capturer
 /// must NOT build the importer for an HDR session and the frames take the CPU path instead — the
 /// same route HDR took before the direct path learned 10-bit.
 ///
@@ -1238,7 +1238,7 @@ fn vulkan_encode_caps(codec: Codec) -> vulkan_video::VulkanEncodeCaps {
 /// Cheap, side-effect-free NVIDIA-presence probe for the `auto` backend selector: the NVIDIA
 /// kernel driver exposes these device nodes, AMD/Intel boxes have neither. Deliberately does NOT
 /// create a CUDA context (that would allocate GPU state on every host that merely *might* be
-/// NVIDIA). `PUNKTFUNK_ENCODER` overrides this entirely.
+/// NVIDIA). `YUNHUAN_ENCODER` overrides this entirely.
 #[cfg(target_os = "linux")]
 fn nvidia_present() -> bool {
     std::path::Path::new("/dev/nvidiactl").exists() || std::path::Path::new("/dev/nvidia0").exists()
@@ -1382,13 +1382,13 @@ impl CodecSupport {
     pub fn wire_mask(self) -> Option<u8> {
         let mut m = 0u8;
         if self.h264 {
-            m |= punktfunk_core::quic::CODEC_H264;
+            m |= yunhuan_core::quic::CODEC_H264;
         }
         if self.h265 {
-            m |= punktfunk_core::quic::CODEC_HEVC;
+            m |= yunhuan_core::quic::CODEC_HEVC;
         }
         if self.av1 {
-            m |= punktfunk_core::quic::CODEC_AV1;
+            m |= yunhuan_core::quic::CODEC_AV1;
         }
         (m != 0).then_some(m)
     }
@@ -1481,7 +1481,7 @@ pub fn can_encode_444(codec: Codec) -> bool {
                 // open-probe: one ffmpeg `hevc_nvenc` FREXT open in a direct-SDK process is the
                 // LOG-3 field bug — it wedged every later NVENC open process-wide
                 // (`NV_ENC_ERR_INVALID_VERSION`) until a host restart. Only a host that will
-                // really serve the session over libav (PUNKTFUNK_NVENC_DIRECT=0, or a build
+                // really serve the session over libav (YUNHUAN_NVENC_DIRECT=0, or a build
                 // without `--features nvenc`) keeps the ffmpeg probe — there it validates the
                 // actual session path, and ffmpeg's NVENC client runs in that process anyway.
                 #[cfg(feature = "nvenc")]
@@ -1544,7 +1544,7 @@ pub fn can_encode_444(_codec: Codec) -> bool {
 /// (HEVC Main10 / AV1 10-bit). Resolved (and cached per selected GPU) *before* the Welcome so the
 /// negotiated bit depth — and the HDR/SDR colour label derived from it — matches what the encoder
 /// will really emit: the honest-downgrade channel, exactly like [`can_encode_444`]. Without this
-/// gate a default-on `PUNKTFUNK_10BIT` would negotiate 10-bit on a GPU/backend that then silently
+/// gate a default-on `YUNHUAN_10BIT` would negotiate 10-bit on a GPU/backend that then silently
 /// falls back to 8-bit post-Welcome (label HDR / stream SDR).
 ///
 /// Backend truth: Windows **NVENC** queries the per-codec `NV_ENC_CAPS_SUPPORT_10BIT_ENCODE` cap;
@@ -1623,7 +1623,7 @@ pub fn can_encode_10bit(codec: Codec) -> bool {
                 // process the same HDR session streams clean.
                 //
                 // Only a host that will REALLY serve the session over libav keeps the ffmpeg probe
-                // (PUNKTFUNK_NVENC_DIRECT=0, or a build without `--features nvenc`): there it
+                // (YUNHUAN_NVENC_DIRECT=0, or a build without `--features nvenc`): there it
                 // validates the actual path, and ffmpeg's NVENC client runs in that process anyway.
                 #[cfg(feature = "nvenc")]
                 {
@@ -1743,7 +1743,7 @@ pub fn windows_backend_vendor_id(backend: WindowsBackend) -> Option<u32> {
     }
 }
 
-/// Pure half of [`windows_resolved_backend`]: reconcile an explicit `PUNKTFUNK_ENCODER` pin with
+/// Pure half of [`windows_resolved_backend`]: reconcile an explicit `YUNHUAN_ENCODER` pin with
 /// the selected render adapter. A hardware pin whose vendor contradicts the selected GPU is
 /// OVERRIDDEN by the adapter-derived backend (`derived`, evaluated lazily) — honoring it can only
 /// produce a deterministically-failing session, observed on a hybrid box as a stale `qsv` pin vs.
@@ -1767,11 +1767,11 @@ pub fn resolve_windows_backend(
     }
 }
 
-/// The explicit `PUNKTFUNK_ENCODER` pin as a backend — `None` for `auto`, unset, and unknown
+/// The explicit `YUNHUAN_ENCODER` pin as a backend — `None` for `auto`, unset, and unknown
 /// spellings (which all mean "derive from the selected adapter's vendor").
 #[cfg(target_os = "windows")]
 fn windows_pinned_backend() -> Option<WindowsBackend> {
-    // Resolved ONCE in HostConfig (Goal-1) — was re-read from PUNKTFUNK_ENCODER on every call.
+    // Resolved ONCE in HostConfig (Goal-1) — was re-read from YUNHUAN_ENCODER on every call.
     match pf_host_config::config().encoder_pref.as_str() {
         "nvenc" | "hw" | "nvidia" | "cuda" => Some(WindowsBackend::Nvenc),
         "amf" | "amd" => Some(WindowsBackend::Amf),
@@ -1781,7 +1781,7 @@ fn windows_pinned_backend() -> Option<WindowsBackend> {
     }
 }
 
-/// Resolve the active Windows encode backend from `PUNKTFUNK_ENCODER` (`auto` → the selected
+/// Resolve the active Windows encode backend from `YUNHUAN_ENCODER` (`auto` → the selected
 /// render adapter's vendor; an explicit pin contradicting that vendor is overridden — see
 /// [`resolve_windows_backend`]). Shared by [`open_video`] and the GameStream codec advertisement
 /// so both agree.
@@ -1864,7 +1864,7 @@ pub fn windows_backend_is_probed() -> bool {
 }
 
 /// Detect the encode-GPU vendor from the **selected render adapter** ([`pf_gpu::selected_gpu`]:
-/// web-console preference > `PUNKTFUNK_RENDER_ADAPTER` > max VRAM) — the same adapter the capture
+/// web-console preference > `YUNHUAN_RENDER_ADAPTER` > max VRAM) — the same adapter the capture
 /// ring and the IddCx render pin sit on, so the encoder backend can never disagree with where the
 /// captured frames live. The old first-DXGI-adapter scan did exactly that on hybrid boxes: adapter
 /// 0 is often the iGPU (e.g. Intel Arc) while capture/encode pin the dGPU — resolving QSV for a
@@ -2005,7 +2005,7 @@ mod linux;
 mod qsv;
 // Direct-SDK NVENC on Linux (CUDA input; design/linux-direct-nvenc.md) — real RFI + recovery anchor
 // + reset() lever the libavcodec `linux::NvencEncoder` can't express. Opt-in behind
-// `PUNKTFUNK_NVENC_DIRECT` until on-glass validated; the `.so` resolves at runtime like the Windows
+// `YUNHUAN_NVENC_DIRECT` until on-glass validated; the `.so` resolves at runtime like the Windows
 // path, so `--features nvenc` stays safe on a driver-less/AMD Linux box.
 #[cfg(all(target_os = "windows", feature = "nvenc"))]
 #[path = "enc/windows/nvenc.rs"]
@@ -2056,7 +2056,7 @@ mod vaapi;
 // Raw Vulkan Video HEVC encode on Linux (AMD/Intel; design/linux-vulkan-video-encode.md) — real RFI
 // via explicit DPB reference slots (the app owns the DPB), the open-stack twin of the direct-NVENC
 // path. Does an on-GPU RGB→NV12 compute CSC since capture delivers packed-RGB dmabufs. Opt-in behind
-// `PUNKTFUNK_VULKAN_ENCODE` until on-glass validated; needs `--features vulkan-encode`.
+// `YUNHUAN_VULKAN_ENCODE` until on-glass validated; needs `--features vulkan-encode`.
 #[cfg(all(target_os = "linux", feature = "vulkan-encode"))]
 #[path = "enc/linux/vulkan_video.rs"]
 mod vulkan_video;
@@ -2083,7 +2083,7 @@ mod vk_valve_rgb;
 mod vk_util;
 // PyroWave — the opt-in wired-LAN intra-only wavelet codec (design/pyrowave-codec-plan.md §4.3):
 // pure Vulkan compute via the vendored `pyrowave-sys`, sub-ms encode, every frame a keyframe.
-// Explicit-only behind PUNKTFUNK_ENCODER=pyrowave; EXPERIMENTAL until CODEC_PYROWAVE lands.
+// Explicit-only behind YUNHUAN_ENCODER=pyrowave; EXPERIMENTAL until CODEC_PYROWAVE lands.
 #[cfg(all(target_os = "linux", feature = "pyrowave"))]
 #[path = "enc/linux/pyrowave.rs"]
 mod pyrowave;
@@ -2128,7 +2128,7 @@ mod tests {
     use super::*;
 
     /// The pin-vs-adapter reconciliation table (`resolve_windows_backend`): an explicit
-    /// `PUNKTFUNK_ENCODER` pin whose vendor contradicts the selected GPU must be overridden by
+    /// `YUNHUAN_ENCODER` pin whose vendor contradicts the selected GPU must be overridden by
     /// the adapter-derived backend — never "pin + proceed", which fed the reset ladder a
     /// deterministic failure (the hybrid-box `qsv` pin × console NVIDIA preference loop).
     #[test]
@@ -2188,7 +2188,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn codec_support_wire_mask() {
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
         let all = CodecSupport {
             h264: true,
             h265: true,
@@ -2233,7 +2233,7 @@ mod tests {
         );
         assert!(
             !cursor_blend_capable_for(Some(Nvenc), true, false, false),
-            "PUNKTFUNK_NVENC_DIRECT=0 (or a build without the feature) is the libav path"
+            "YUNHUAN_NVENC_DIRECT=0 (or a build without the feature) is the libav path"
         );
         // AMD/Intel: the Vulkan Video compute-CSC arm blends — at 8 AND 10 bits, since its CSC
         // has a BT.2020 Main10 variant. VAAPI never does. The depth term lives in `vulkan_csc`
@@ -2242,7 +2242,7 @@ mod tests {
         assert!(cursor_blend_capable_for(Some(AmdIntel), false, false, true));
         assert!(
             !cursor_blend_capable_for(Some(AmdIntel), false, false, false),
-            "no eligible Vulkan CSC arm (H.264, PUNKTFUNK_VULKAN_ENCODE=0, unsupported \
+            "no eligible Vulkan CSC arm (H.264, YUNHUAN_VULKAN_ENCODE=0, unsupported \
              device) resolves to libav VAAPI, which cannot blend"
         );
         assert!(cursor_blend_capable_for(Some(Vulkan), false, false, true));
@@ -2387,7 +2387,7 @@ mod tests {
     /// WP7.6: the REAL dispatch through the resolver, GPU-free via the software arm (openh264 is
     /// vendored + CPU-only; its own tests already run on every leg). This is the only in-CI
     /// execution of the Linux dispatch — before this test it had zero test call sites. The pref
-    /// is INJECTED through `open_video_backend_linux` — the first draft mutated `PUNKTFUNK_ENCODER`
+    /// is INJECTED through `open_video_backend_linux` — the first draft mutated `YUNHUAN_ENCODER`
     /// via `set_var`, the binary's first non-ignored env mutation, racing `getenv` in the sw/codec/
     /// nvenc_core tests (diff-critic catch); the seam removes the race and the config-latch
     /// coupling outright.

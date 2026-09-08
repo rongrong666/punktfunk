@@ -372,7 +372,7 @@
           "host"
         ],
         "summary": "Available compositor backends",
-        "description": "Lists every backend the host knows how to drive, flags which are usable right now, and marks\nthe one an unspecified (`Auto`) client request resolves to. Clients pass an `id` to their\n`--compositor` flag (or `PUNKTFUNK_COMPOSITOR_*` over the C ABI) to request it.",
+        "description": "Lists every backend the host knows how to drive, flags which are usable right now, and marks\nthe one an unspecified (`Auto`) client request resolves to. Clients pass an `id` to their\n`--compositor` flag (or `YUNHUAN_COMPOSITOR_*` over the C ABI) to request it.",
         "operationId": "listCompositors",
         "responses": {
           "200": {
@@ -523,7 +523,7 @@
           "display"
         ],
         "summary": "Physical monitors",
-        "description": "The heads this host actually has — for pinning capture at one (`PUNKTFUNK_CAPTURE_MONITOR`) and\nfor rendering a picker. Read-only: this never creates, moves or disables anything. Note these\nare *not* the managed virtual displays — those are `/display/state`. See\n`design/per-monitor-portal-capture.md` §5.1.",
+        "description": "The heads this host actually has — for pinning capture at one (`YUNHUAN_CAPTURE_MONITOR`) and\nfor rendering a picker. Read-only: this never creates, moves or disables anything. Note these\nare *not* the managed virtual displays — those are `/display/state`. See\n`design/per-monitor-portal-capture.md` §5.1.",
         "operationId": "getDisplayMonitors",
         "responses": {
           "200": {
@@ -1114,7 +1114,7 @@
           "gpu"
         ],
         "summary": "Set the GPU preference",
-        "description": "`auto` restores automatic selection (`PUNKTFUNK_RENDER_ADAPTER` pin, else max dedicated VRAM);\n`manual` pins capture + encode to the given GPU. Persisted across restarts; applies to the\n**next** session (a running session keeps its GPU). If the preferred GPU is absent at session\nstart the host falls back to automatic selection rather than failing.",
+        "description": "`auto` restores automatic selection (`YUNHUAN_RENDER_ADAPTER` pin, else max dedicated VRAM);\n`manual` pins capture + encode to the given GPU. Persisted across restarts; applies to the\n**next** session (a running session keeps its GPU). If the preferred GPU is absent at session\nstart the host falls back to automatic selection rather than failing.",
         "operationId": "setGpuPreference",
         "requestBody": {
           "content": {
@@ -4098,7 +4098,7 @@
             }
           },
           "409": {
-            "description": "Refused: unsupported install kind, apply disabled (PUNKTFUNK_UPDATE_APPLY=0), a job already running, an active streaming session without `force`, or nothing newer to apply",
+            "description": "Refused: unsupported install kind, apply disabled (YUNHUAN_UPDATE_APPLY=0), a job already running, an active streaming session without `force`, or nothing newer to apply",
             "content": {
               "application/json": {
                 "schema": {
@@ -4457,7 +4457,7 @@
         "properties": {
           "connector": {
             "type": "string",
-            "description": "Connector name (`DP-1`, `HDMI-A-2`) — the value `PUNKTFUNK_CAPTURE_MONITOR` takes."
+            "description": "Connector name (`DP-1`, `HDMI-A-2`) — the value `YUNHUAN_CAPTURE_MONITOR` takes."
           },
           "description": {
             "type": "string",
@@ -4486,7 +4486,7 @@
           },
           "selected": {
             "type": "boolean",
-            "description": "True when `PUNKTFUNK_CAPTURE_MONITOR` currently names this monitor."
+            "description": "True when `YUNHUAN_CAPTURE_MONITOR` currently names this monitor."
           },
           "x": {
             "type": "integer",
@@ -4517,7 +4517,7 @@
           },
           "source": {
             "type": "string",
-            "description": "Why this GPU was selected: `preference` (the manual choice), `env`\n(`PUNKTFUNK_RENDER_ADAPTER`), `auto` (max dedicated VRAM / platform default), or\n`preference_missing` (a manual choice is set but that GPU is absent — auto-selected\ninstead so the host keeps streaming)."
+            "description": "Why this GPU was selected: `preference` (the manual choice), `env`\n(`YUNHUAN_RENDER_ADAPTER`), `auto` (max dedicated VRAM / platform default), or\n`preference_missing` (a manual choice is set but that GPU is absent — auto-selected\ninstead so the host keeps streaming)."
           },
           "vendor": {
             "type": "string",
@@ -5367,7 +5367,7 @@
               "string",
               "null"
             ],
-            "description": "**Mirror a physical monitor instead of creating a virtual display**: the connector name\n(`DP-1`, `HDMI-A-2`) sessions should stream, or `None` for the normal virtual-display path.\n\nOrthogonal to `preset`/lifecycle (like `game_session`): a preset change never clears it, and\n`#[serde(default)]` leaves existing `display-settings.json` files untouched. It is a\n**host-wide** setting, not per-client — the host-pinned decision of record in\n`design/per-monitor-portal-capture.md` §5.3. `PUNKTFUNK_CAPTURE_MONITOR` overrides it (see\n[`capture_monitor`]), so an appliance can pin in `host.env` without the console fighting it."
+            "description": "**Mirror a physical monitor instead of creating a virtual display**: the connector name\n(`DP-1`, `HDMI-A-2`) sessions should stream, or `None` for the normal virtual-display path.\n\nOrthogonal to `preset`/lifecycle (like `game_session`): a preset change never clears it, and\n`#[serde(default)]` leaves existing `display-settings.json` files untouched. It is a\n**host-wide** setting, not per-client — the host-pinned decision of record in\n`design/per-monitor-portal-capture.md` §5.3. `YUNHUAN_CAPTURE_MONITOR` overrides it (see\n[`capture_monitor`]), so an appliance can pin in `host.env` without the console fighting it."
           },
           "ddc_power_off": {
             "type": "boolean",
@@ -6288,14 +6288,14 @@
               "string",
               "null"
             ],
-            "description": "`PUNKTFUNK_ENCODER` (the host.env encoder pin), when set to something other than `auto`\n(e.g. `qsv`, `nvenc`, `amf`, `software`). A pin whose vendor contradicts the selected\nGPU is overridden at session open — the adapter wins — so the console can warn that the\npin is stale rather than letting the selection look broken."
+            "description": "`YUNHUAN_ENCODER` (the host.env encoder pin), when set to something other than `auto`\n(e.g. `qsv`, `nvenc`, `amf`, `software`). A pin whose vendor contradicts the selected\nGPU is overridden at session open — the adapter wins — so the console can warn that the\npin is stale rather than letting the selection look broken."
           },
           "env_override": {
             "type": [
               "string",
               "null"
             ],
-            "description": "`PUNKTFUNK_RENDER_ADAPTER` (the host.env pin), when set — it applies while `mode` is\n`auto`; a manual preference overrides it."
+            "description": "`YUNHUAN_RENDER_ADAPTER` (the host.env pin), when set — it applies while `mode` is\n`auto`; a manual preference overrides it."
           },
           "gpus": {
             "type": "array",
@@ -7184,7 +7184,7 @@
               "string",
               "null"
             ],
-            "description": "The configured `PUNKTFUNK_CAPTURE_MONITOR`, if any — reported even when it matches nothing,\nso the console can show \"pinned to DP-2, which this host doesn't have\"."
+            "description": "The configured `YUNHUAN_CAPTURE_MONITOR`, if any — reported even when it matches nothing,\nso the console can show \"pinned to DP-2, which this host doesn't have\"."
           }
         }
       },
@@ -8775,7 +8775,7 @@
           },
           "check_disabled": {
             "type": "boolean",
-            "description": "Update checks are disabled on this host (`PUNKTFUNK_UPDATE_CHECK=0`)."
+            "description": "Update checks are disabled on this host (`YUNHUAN_UPDATE_CHECK=0`)."
           },
           "current_version": {
             "type": "string",

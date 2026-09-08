@@ -30,13 +30,13 @@
   IgnorableNamespaces="uap uap5 rescap">
 
   <Identity
-    Name="unom.Punktfunk"
+    Name="unom.Yunhuan"
     Publisher="{PUBLISHER}"
     Version="{VERSION}"
     ProcessorArchitecture="{ARCH}" />
 
   <Properties>
-    <DisplayName>Punktfunk</DisplayName>
+    <DisplayName>云环云电脑</DisplayName>
     <PublisherDisplayName>unom</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -54,9 +54,9 @@
   </Resources>
 
   <Applications>
-    <Application Id="Punktfunk" Executable="punktfunk-client.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="Yunhuan" Executable="yunhuan-client.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Punktfunk"
+        DisplayName="云环云电脑"
         Description="Low-latency desktop and game streaming client"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -74,8 +74,8 @@
           installed app, which is the origin friction this design wants and does not duplicate.
         -->
         <uap:Extension Category="windows.protocol">
-          <uap:Protocol Name="punktfunk">
-            <uap:DisplayName>Punktfunk stream link</uap:DisplayName>
+          <uap:Protocol Name="yunhuan">
+            <uap:DisplayName>云环云电脑 stream link</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
         <!--
@@ -85,14 +85,14 @@
         -->
         <uap5:Extension Category="windows.appExecutionAlias">
           <uap5:AppExecutionAlias>
-            <uap5:ExecutionAlias Alias="punktfunk-client.exe" />
+            <uap5:ExecutionAlias Alias="yunhuan-client.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>
       </Extensions>
     </Application>
     <!--
       Second entry point: the couch/console UI, for an HTPC or a TV-attached box where the
-      desktop shell is the wrong first screen. Its own executable (punktfunk-console.exe)
+      desktop shell is the wrong first screen. Its own executable (yunhuan-console.exe)
       because an MSIX Application entry cannot pass arguments to a full-trust exe; it hands
       straight off to the session binary's controller-driven browse mode (host list,
       pairing, settings, library) fullscreen.
@@ -101,10 +101,10 @@
       makepri rejects the whole manifest ("Appx manifest not found or is invalid") — which
       is exactly how the console flag spelled out here broke the v0.15.0 MSIX build.
     -->
-    <Application Id="PunktfunkConsole" Executable="punktfunk-console.exe"
+    <Application Id="YunhuanConsole" Executable="yunhuan-console.exe"
                  EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Punktfunk Console"
+        DisplayName="云环云电脑 Console"
         Description="Controller-driven couch interface for TVs and HTPCs"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -117,18 +117,18 @@
       out of the Start menu: it is a command, not a tile. Its alias is what a plugin or a
       script types, and what the Playnite importer shells to for `punktfunk library`.
     -->
-    <Application Id="PunktfunkCli" Executable="punktfunk.exe"
+    <Application Id="YunhuanCli" Executable="yunhuan.exe"
                  EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements AppListEntry="none"
-        DisplayName="Punktfunk CLI"
-        Description="Headless Punktfunk client commands"
+        DisplayName="云环云电脑 CLI"
+        Description="Headless yunhuan client commands"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
         <uap5:Extension Category="windows.appExecutionAlias">
           <uap5:AppExecutionAlias>
-            <uap5:ExecutionAlias Alias="punktfunk.exe" />
+            <uap5:ExecutionAlias Alias="yunhuan.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>
       </Extensions>

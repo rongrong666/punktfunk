@@ -1,5 +1,5 @@
 //! OS-clipboard bridge for the spawned session client (`design/clipboard-and-file-transfer.md`
-//! §5). The protocol half already exists in `punktfunk_core::clipboard` — the per-session task
+//! §5). The protocol half already exists in `yunhuan_core::clipboard` — the per-session task
 //! that runs fetch streams — and `NativeClient` exposes it as `clip_control` / `clip_offer` /
 //! `clip_fetch` / `clip_serve` / `next_clip`. What was missing on Windows is exactly what §5.2
 //! writes in Swift for macOS: the code that talks to the actual pasteboard. This is that half.
@@ -28,9 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::clipboard::ClipEventCore;
-use punktfunk_core::quic::{ClipKind, CLIP_FILE_INDEX_NONE, HOST_CAP_CLIPBOARD};
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::clipboard::ClipEventCore;
+use yunhuan_core::quic::{ClipKind, CLIP_FILE_INDEX_NONE, HOST_CAP_CLIPBOARD};
 
 /// Wire mime for UTF-8 text — the one format every peer must handle (§3.5).
 const MIME_TEXT: &str = "text/plain;charset=utf-8";
@@ -81,7 +81,7 @@ pub fn run(client: Arc<NativeClient>, stop: Arc<AtomicBool>) {
         // and the session teardown is already on its way.
         match client.next_clip(EVENT_WAIT) {
             Ok(ev) => handle_event(&client, &mut state, ev),
-            Err(punktfunk_core::error::PunktfunkError::NoFrame) => {}
+            Err(yunhuan_core::error::PunktfunkError::NoFrame) => {}
             Err(_) => break,
         }
         // The local clipboard is polled on its OWN cadence, not once per inbound wait: the

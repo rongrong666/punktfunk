@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// DNS-SD service type punktfunk hosts advertise (host side: `punktfunk_host::discovery`).
+/// DNS-SD service type punktfunk hosts advertise (host side: `yunhuan_host::discovery`).
 const SERVICE_TYPE: &str = "_punktfunk._udp.local.";
 
 #[derive(Clone, Debug)]

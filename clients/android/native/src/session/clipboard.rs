@@ -1,5 +1,5 @@
 //! Shared-clipboard plane (text-only v1): Kotlin drives the Android `ClipboardManager`, these
-//! shims drive [`punktfunk_core::client::NativeClient`]'s clipboard surface.
+//! shims drive [`yunhuan_core::client::NativeClient`]'s clipboard surface.
 //!
 //! Model (mirrors the desktop clients): opt-in via `nativeClipControl(true)`; local copies are
 //! announced lazily as format-list offers (`nativeClipOfferText`) and the bytes cross only when
@@ -19,9 +19,9 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::EnvUnowned;
-use punktfunk_core::clipboard::ClipEventCore;
-use punktfunk_core::error::PunktfunkError;
-use punktfunk_core::quic::{ClipKind, CLIP_FILE_INDEX_NONE, HOST_CAP_CLIPBOARD};
+use yunhuan_core::clipboard::ClipEventCore;
+use yunhuan_core::error::PunktfunkError;
+use yunhuan_core::quic::{ClipKind, CLIP_FILE_INDEX_NONE, HOST_CAP_CLIPBOARD};
 
 use super::SessionHandle;
 

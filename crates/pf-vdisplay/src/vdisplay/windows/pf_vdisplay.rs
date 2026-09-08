@@ -771,7 +771,7 @@ impl VdisplayDriver for PfVdisplayDriver {
         mode: Mode,
         render_luid: Option<LUID>,
         preferred_monitor_id: u32,
-        client_hdr: Option<punktfunk_core::quic::HdrMeta>,
+        client_hdr: Option<yunhuan_core::quic::HdrMeta>,
         hw_cursor: bool,
     ) -> Result<AddedMonitor> {
         let session_id = next_session_id();
@@ -1034,7 +1034,7 @@ pub struct PfVdisplayDisplay {
     /// defaults). Set by [`set_client_hdr`](VirtualDisplay::set_client_hdr) before `create`; a
     /// freshly created monitor's EDID advertises this volume so host apps tone-map to the client's
     /// real panel.
-    client_hdr: Option<punktfunk_core::quic::HdrMeta>,
+    client_hdr: Option<yunhuan_core::quic::HdrMeta>,
     /// Declare an IddCx hardware cursor on the created monitor (the M2c cursor channel). Set by
     /// [`set_hw_cursor`](VirtualDisplay::set_hw_cursor) before `create`; only honored when the
     /// driver handshake reported proto >= 5.
@@ -1066,7 +1066,7 @@ impl VirtualDisplay for PfVdisplayDisplay {
         self.client_fp = fingerprint;
     }
 
-    fn set_client_hdr(&mut self, hdr: Option<punktfunk_core::quic::HdrMeta>) {
+    fn set_client_hdr(&mut self, hdr: Option<yunhuan_core::quic::HdrMeta>) {
         self.client_hdr = hdr;
     }
 
@@ -1523,7 +1523,7 @@ mod tests {
     ///
     /// ⚠️ Two members means two SLOTS, which is what `slot_id_for(client_fp, …)` keys on — hence the
     /// two distinct client fingerprints. Needs `Topology::Exclusive`, which is the default when no
-    /// policy is configured and `PUNKTFUNK_NO_ISOLATE` is unset; the test asserts an isolate really
+    /// policy is configured and `YUNHUAN_NO_ISOLATE` is unset; the test asserts an isolate really
     /// happened rather than trusting that.
     ///
     /// ⚠️ If this test leaves the desk dark, recover from the CONSOLE session with
@@ -1537,8 +1537,8 @@ mod tests {
         // on-glass run could see the panel stay dark but not say WHICH link broke.
         init_test_tracing();
         assert!(
-            std::env::var("PUNKTFUNK_NO_ISOLATE").is_err(),
-            "PUNKTFUNK_NO_ISOLATE forces Topology::Extend — this case needs Exclusive"
+            std::env::var("YUNHUAN_NO_ISOLATE").is_err(),
+            "YUNHUAN_NO_ISOLATE forces Topology::Extend — this case needs Exclusive"
         );
         let _topology = ExclusiveTopology::force();
         let physicals_before = active_physicals();

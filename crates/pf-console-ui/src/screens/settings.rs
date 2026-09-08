@@ -270,7 +270,7 @@ const RESOLUTIONS: [(u32, u32); 6] = [
     (3840, 2160),
 ];
 const REFRESH: [u32; 5] = [0, 30, 60, 90, 120];
-/// Mirrors [`punktfunk_core::render_scale::PRESETS`] (and the desktop pickers).
+/// Mirrors [`yunhuan_core::render_scale::PRESETS`] (and the desktop pickers).
 const RENDER_SCALES: [f64; 9] = [0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 const BITRATES: [u32; 7] = [0, 5_000, 10_000, 20_000, 30_000, 50_000, 80_000];
 const COMPOSITORS: [(&str, &str); 5] = [

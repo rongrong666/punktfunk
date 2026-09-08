@@ -56,7 +56,7 @@ pub(crate) fn video_decode_gate(
 #[derive(Debug, Clone)]
 pub struct AdapterDecode {
     /// The device's position in the RAW `vkEnumeratePhysicalDevices` order — and
-    /// therefore the value `PUNKTFUNK_VK_DEVICE` takes, because `pick_device` indexes the
+    /// therefore the value `YUNHUAN_VK_DEVICE` takes, because `pick_device` indexes the
     /// unsorted list (`devices.get(i)`) before any ranking runs.
     ///
     /// ⚠ NOT the display position. This list is sorted discrete-first for readability,
@@ -65,7 +65,7 @@ pub struct AdapterDecode {
     /// position as if it were the env value would hand a hybrid-laptop reporter the
     /// number for the other GPU.
     pub index: usize,
-    /// Marketing name — also the `PUNKTFUNK_VK_ADAPTER` match key. Not necessarily
+    /// Marketing name — also the `YUNHUAN_VK_ADAPTER` match key. Not necessarily
     /// unique: a hybrid can expose the same iGPU twice, and a name match then resolves to
     /// whichever enumerates first.
     pub name: String,
@@ -151,7 +151,7 @@ impl Presenter {
         // the value being built here.
         let entry = unsafe { ash::Entry::load() }.context("libvulkan not loadable")?;
 
-        let app_name = CString::new("punktfunk-session").unwrap();
+        let app_name = CString::new("yunhuan-session").unwrap();
         // 1.3: Vulkan Video decode and PyroWave's compute kernels both need a 1.3
         // device, and the instance version caps what the device can report (any current
         // loader accepts 1.3 regardless of device support; device-level gating is below).
@@ -741,14 +741,14 @@ impl Presenter {
 /// the device Vulkan Video decodes on, because the decoder shares the presenter's device
 /// by design. On a hybrid laptop those two facts together are usually the whole answer:
 /// pinning the decoder does not move the presenter, so probing the iGPU's capability
-/// while the dGPU is presenting reports on the wrong GPU. `PUNKTFUNK_VK_DEVICE=<index>`
+/// while the dGPU is presenting reports on the wrong GPU. `YUNHUAN_VK_DEVICE=<index>`
 /// is the knob that moves it.
 pub fn probe_decode() -> Result<Vec<AdapterDecode>> {
     // SAFETY: per the Vulkan contract above - a create/allocate call on the live device, over
     // builder structs that are locals outliving the call; the handle it returns is owned by the
     // value being built here.
     let entry = unsafe { ash::Entry::load() }.context("libvulkan not loadable")?;
-    let app_name = CString::new("punktfunk-session").unwrap();
+    let app_name = CString::new("yunhuan-session").unwrap();
     let app_info = vk::ApplicationInfo::default()
         .application_name(&app_name)
         .api_version(super::INSTANCE_API_VERSION);
@@ -768,7 +768,7 @@ pub fn probe_decode() -> Result<Vec<AdapterDecode>> {
     let devices = unsafe { instance.enumerate_physical_devices() }?;
     let mut out: Vec<(u8, AdapterDecode)> = Vec::with_capacity(devices.len());
     // `enumerate()` BEFORE any filtering or sorting: this index is what
-    // `PUNKTFUNK_VK_DEVICE` selects, so it has to survive both.
+    // `YUNHUAN_VK_DEVICE` selects, so it has to survive both.
     for (raw_index, pdev) in devices.into_iter().enumerate() {
         // SAFETY: per the Vulkan contract above - a read-only query on the live
         // instance/device, filling locals returned by value.
@@ -894,14 +894,14 @@ pub fn probe_decode() -> Result<Vec<AdapterDecode>> {
 /// The physical devices' marketing names — the shells' GPU-picker source
 /// (`punktfunk-session --list-adapters`). No surface and no logical device; discrete
 /// GPUs first (mirroring `pick_device`'s tie-break), duplicates collapsed (the name is
-/// the whole `PUNKTFUNK_VK_ADAPTER` match key, so a second identical card adds nothing).
+/// the whole `YUNHUAN_VK_ADAPTER` match key, so a second identical card adds nothing).
 /// Same 1.3 instance the presenter creates, so the list matches what streaming sees.
 pub fn list_adapters() -> Result<Vec<String>> {
     // SAFETY: per the Vulkan contract above - a create/allocate call on the live device, over
     // builder structs that are locals outliving the call; the handle it returns is owned by the
     // value being built here.
     let entry = unsafe { ash::Entry::load() }.context("libvulkan not loadable")?;
-    let app_name = CString::new("punktfunk-session").unwrap();
+    let app_name = CString::new("yunhuan-session").unwrap();
     let app_info = vk::ApplicationInfo::default()
         .application_name(&app_name)
         .api_version(super::INSTANCE_API_VERSION);
@@ -951,7 +951,7 @@ pub fn list_adapters() -> Result<Vec<String>> {
 }
 
 /// First physical device with a queue family that does graphics + present here;
-/// `PUNKTFUNK_VK_DEVICE=<index>` overrides on multi-GPU boxes.
+/// `YUNHUAN_VK_DEVICE=<index>` overrides on multi-GPU boxes.
 fn pick_device(
     instance: &ash::Instance,
     surface_i: &ash::khr::surface::Instance,
@@ -960,7 +960,7 @@ fn pick_device(
     // SAFETY: per the Vulkan contract above - a read-only query on the live instance/device,
     // filling locals returned by value.
     let devices = unsafe { instance.enumerate_physical_devices() }?;
-    let forced: Option<usize> = std::env::var("PUNKTFUNK_VK_DEVICE")
+    let forced: Option<usize> = std::env::var("YUNHUAN_VK_DEVICE")
         .ok()
         .and_then(|v| v.parse().ok());
     let mut candidates: Vec<vk::PhysicalDevice> = match forced {
@@ -968,7 +968,7 @@ fn pick_device(
         None => devices,
     };
     // Rank the candidates (stable sort; the index override wins outright):
-    // 1. The Settings GPU pick — `PUNKTFUNK_VK_ADAPTER` carries the adapter's marketing
+    // 1. The Settings GPU pick — `YUNHUAN_VK_ADAPTER` carries the adapter's marketing
     //    name (the WinUI shell's picker stores DXGI's, which matches Vulkan's for the
     //    same GPU): exact match, then substring, plain order when nothing matches
     //    (eGPU unplugged, stale setting).
@@ -976,7 +976,7 @@ fn pick_device(
     //    hybrids (observed: Ryzen iGPU ahead of an RTX dGPU), and the iGPU's video
     //    engine is the far weaker decoder — first-enumerated was a silent footgun.
     if forced.is_none() {
-        let want = std::env::var("PUNKTFUNK_VK_ADAPTER")
+        let want = std::env::var("YUNHUAN_VK_ADAPTER")
             .ok()
             .map(|w| w.trim().to_lowercase())
             .filter(|w| !w.is_empty());
@@ -1032,14 +1032,14 @@ pub(super) fn pick_formats(
     surface: vk::SurfaceKHR,
     colorspace_ext: bool,
 ) -> Result<(vk::SurfaceFormatKHR, Option<vk::SurfaceFormatKHR>)> {
-    // `PUNKTFUNK_HDR10=0` (explicit-off grammar) refuses the HDR10/ST.2084 swapchain outright,
+    // `YUNHUAN_HDR10=0` (explicit-off grammar) refuses the HDR10/ST.2084 swapchain outright,
     // pinning PQ streams to the shader tonemap on an SDR surface. Two reasons this exists:
     // desktop compositors newly offer HDR10 even on SDR desktops (GNOME 48 / Plasma 6 with
     // Mesa ≥ 25.1 — a lane that otherwise engages silently), and it is the A/B lever that
     // splits "HDR10 passthrough composes wrong" from "the decoded planes are wrong" in the
     // field without rebuilding anything.
     let colorspace_ext = colorspace_ext
-        && !std::env::var("PUNKTFUNK_HDR10")
+        && !std::env::var("YUNHUAN_HDR10")
             .is_ok_and(|v| matches!(v.as_str(), "0" | "false" | "off" | "no"));
     // SAFETY: per the Vulkan contract above - a read-only query on the live instance/device,
     // filling locals returned by value.
@@ -1083,7 +1083,7 @@ pub struct PresentPref {
     pub vsync: bool,
     /// Let a variable-refresh display follow the stream cadence (`allow_vrr`, default on).
     pub allow_vrr: bool,
-    /// Opt-in for the VRR FIFO-first ladder (`PUNKTFUNK_VRR_FIFO=1`). Off by default on
+    /// Opt-in for the VRR FIFO-first ladder (`YUNHUAN_VRR_FIFO=1`). Off by default on
     /// measured evidence — see [`present_mode_chain`].
     pub vrr_fifo_opt_in: bool,
     /// `VK_EXT_present_mode_fifo_latest_ready` is enabled on the device, so the mode may
@@ -1102,7 +1102,7 @@ pub struct PresentPref {
 /// * **V-Sync off** — IMMEDIATE (tears, no wait at all), then FIFO_RELAXED (tears only on
 ///   a late frame), then the tear-free modes. Asking for tearing and silently getting
 ///   vsync is a lie the stats line now exposes, but the ladder still degrades safely.
-/// * **V-Sync on + VRR allowed + fullscreen + `PUNKTFUNK_VRR_FIFO=1`** — FIFO first. On a
+/// * **V-Sync on + VRR allowed + fullscreen + `YUNHUAN_VRR_FIFO=1`** — FIFO first. On a
 ///   variable-refresh panel with direct scanout the FIFO present IS the flip, so the panel
 ///   follows the stream's cadence; MAILBOX would decouple presents from scanout and
 ///   re-quantize to the compositor's clock.
@@ -1119,7 +1119,7 @@ pub struct PresentPref {
 ///   0.6 ms over MAILBOX instead of 27. So where the device offers it, following the panel
 ///   is cheap enough to be the default again; where it does not, the ladder would fall
 ///   back to plain FIFO and the regression returns, so it stays behind
-///   `PUNKTFUNK_VRR_FIFO=1` there. The win on a genuine VRR panel is still UNMEASURED —
+///   `YUNHUAN_VRR_FIFO=1` there. The win on a genuine VRR panel is still UNMEASURED —
 ///   no VRR display was available — but the cost of trying is now small and bounded.
 /// * **Otherwise** — MAILBOX, then FIFO: the shipped default. MAILBOX never queues more
 ///   than the newest frame, so an arrival-paced presenter doesn't block in the present
@@ -1160,14 +1160,14 @@ fn present_mode_chain(pref: PresentPref) -> Vec<vk::PresentModeKHR> {
     chain
 }
 
-/// `PUNKTFUNK_VRR_FIFO=1` — opt into the FIFO-first ladder for variable-refresh panels.
+/// `YUNHUAN_VRR_FIFO=1` — opt into the FIFO-first ladder for variable-refresh panels.
 /// See [`present_mode_chain`] for the measurement that made this opt-in rather than
 /// default.
 fn vrr_fifo_opt_in() -> bool {
-    std::env::var("PUNKTFUNK_VRR_FIFO").is_ok_and(|v| v != "0")
+    std::env::var("YUNHUAN_VRR_FIFO").is_ok_and(|v| v != "0")
 }
 
-/// Resolve the present mode: `PUNKTFUNK_PRESENT_MODE` pins one outright (the debug lever,
+/// Resolve the present mode: `YUNHUAN_PRESENT_MODE` pins one outright (the debug lever,
 /// unchanged), otherwise the first entry of [`present_mode_chain`] the surface offers.
 fn pick_present_mode(
     surface_i: &ash::khr::surface::Instance,
@@ -1178,7 +1178,7 @@ fn pick_present_mode(
     // SAFETY: per the Vulkan contract above - a read-only query on the live instance/device,
     // filling locals returned by value.
     let modes = unsafe { surface_i.get_physical_device_surface_present_modes(pdev, surface) }?;
-    let pinned = match std::env::var("PUNKTFUNK_PRESENT_MODE").ok().as_deref() {
+    let pinned = match std::env::var("YUNHUAN_PRESENT_MODE").ok().as_deref() {
         Some("fifo") => Some(vk::PresentModeKHR::FIFO),
         Some("immediate") => Some(vk::PresentModeKHR::IMMEDIATE),
         Some("fifo_relaxed") => Some(vk::PresentModeKHR::FIFO_RELAXED),
@@ -1187,7 +1187,7 @@ fn pick_present_mode(
         Some(other) => {
             tracing::warn!(
                 value = other,
-                "unknown PUNKTFUNK_PRESENT_MODE (expected fifo|mailbox|immediate|fifo_relaxed) — following the settings"
+                "unknown YUNHUAN_PRESENT_MODE (expected fifo|mailbox|immediate|fifo_relaxed) — following the settings"
             );
             None
         }
@@ -1198,7 +1198,7 @@ fn pick_present_mode(
         }
         tracing::warn!(
             ?want,
-            "PUNKTFUNK_PRESENT_MODE not offered by this surface — falling back"
+            "YUNHUAN_PRESENT_MODE not offered by this surface — falling back"
         );
     }
     // What the surface ACTUALLY offers, logged unconditionally. "AMD's Windows driver

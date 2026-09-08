@@ -13,7 +13,7 @@
 //! oversight is argued at the `stride` in the process callback.
 
 use anyhow::{Context, Result};
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
@@ -145,8 +145,8 @@ pub struct AudioPlayer {
     quit_tx: pipewire::channel::Sender<Terminate>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// A/V sync hand-off with the PipeWire callback: it publishes the ring depth, the decode
-    /// thread posts the depth the sync loop wants. See [`punktfunk_core::audio::AudioSyncCell`].
-    sync: Arc<punktfunk_core::audio::AudioSyncCell>,
+    /// thread posts the depth the sync loop wants. See [`yunhuan_core::audio::AudioSyncCell`].
+    sync: Arc<yunhuan_core::audio::AudioSyncCell>,
     /// The callback's vitals, published as atomics and logged by the decode thread — the
     /// callback runs on the graph's realtime loop and formats nothing (see [`crate::audio_vitals`]).
     vitals: Arc<crate::audio_vitals::PlaybackVitals>,
@@ -167,7 +167,7 @@ impl AudioPlayer {
         // as the data channel; a full pool just drops the Vec (plain deallocation).
         let (recycle_tx, recycle_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);
         let (quit_tx, quit_rx) = pipewire::channel::channel::<Terminate>();
-        let sync: Arc<punktfunk_core::audio::AudioSyncCell> = Arc::default();
+        let sync: Arc<yunhuan_core::audio::AudioSyncCell> = Arc::default();
         let sync_cb = sync.clone();
         let vitals: Arc<crate::audio_vitals::PlaybackVitals> = Arc::default();
         let vitals_cb = vitals.clone();
@@ -191,7 +191,7 @@ impl AudioPlayer {
 
     /// The A/V sync hand-off cell — the decode thread reads the ring depth from it and posts the
     /// depth the sync loop wants back through it.
-    pub fn sync_cell(&self) -> Arc<punktfunk_core::audio::AudioSyncCell> {
+    pub fn sync_cell(&self) -> Arc<yunhuan_core::audio::AudioSyncCell> {
         self.sync.clone()
     }
 
@@ -228,8 +228,8 @@ impl Drop for AudioPlayer {
 /// This backend's de-jitter tuning. Named once so the decode thread can read the same numbers the
 /// callback runs on — its drought concealment is bounded by this preset's de-prime fuse, and the
 /// two drifting apart is exactly how one platform quietly ends up with a third of another's slack.
-pub(crate) const TUNING: punktfunk_core::audio::JitterTuning =
-    punktfunk_core::audio::JitterTuning::PIPEWIRE;
+pub(crate) const TUNING: yunhuan_core::audio::JitterTuning =
+    yunhuan_core::audio::JitterTuning::PIPEWIRE;
 
 /// Can this client render a `rate_hz` stream? — the gate on advertising `CLIENT_CAP_AUDIO_HIRES`,
 /// which means *capable **and** the user turned it on* (`design/hi-res-audio.md` §7).
@@ -260,7 +260,7 @@ struct PlayerData {
     /// hysteresis. Replaces the old `3 × quantum` target, which meant 15 ms at a 5 ms graph
     /// quantum and a silent 64 ms at a 20 ms one, and the `if ring.is_empty()` re-prime, where
     /// one transient drain manufactured a whole target's worth of fresh silence.
-    policy: punktfunk_core::audio::JitterPolicy,
+    policy: yunhuan_core::audio::JitterPolicy,
     /// Interleaved channel count this stream was opened with (2/6/8).
     channels: usize,
     /// The format this stream was opened at, so the callback can report its quantum in
@@ -270,7 +270,7 @@ struct PlayerData {
     /// not logged as a format change — the host's virtual sink learned the same lesson.
     negotiated: Option<(u32, u32)>,
     /// A/V sync hand-off with the decode thread (depth out, target in).
-    sync: Arc<punktfunk_core::audio::AudioSyncCell>,
+    sync: Arc<yunhuan_core::audio::AudioSyncCell>,
     /// Diagnostics (WP0.3): the audio plane used to be entirely silent in a client log, so a
     /// latency or dropout report had nothing to go on. Published from the callback as atomics
     /// and LOGGED by the decode thread — see [`crate::audio_vitals`] for why the callback itself
@@ -283,7 +283,7 @@ fn pw_thread(
     recycle_tx: SyncSender<Vec<f32>>,
     quit_rx: pipewire::channel::Receiver<Terminate>,
     fmt: PlaybackFormat,
-    sync: Arc<punktfunk_core::audio::AudioSyncCell>,
+    sync: Arc<yunhuan_core::audio::AudioSyncCell>,
     vitals: Arc<crate::audio_vitals::PlaybackVitals>,
 ) -> Result<()> {
     use pipewire as pw;
@@ -325,7 +325,7 @@ fn pw_thread(
     props.insert(*pw::keys::NODE_LATENCY, node_latency.as_str());
     // The Settings speaker pick (session main maps `Settings::speaker_device` here);
     // unset/empty = PipeWire's default routing.
-    if let Ok(target) = std::env::var("PUNKTFUNK_AUDIO_SINK") {
+    if let Ok(target) = std::env::var("YUNHUAN_AUDIO_SINK") {
         if !target.is_empty() {
             // Raw key: the `keys::TARGET_OBJECT` constant is feature-gated on a newer
             // libpipewire than we require; the wire name is stable.
@@ -343,7 +343,7 @@ fn pw_thread(
     // 7.1 lossless session reserves what it needs and a stereo Opus one does not over-reserve.
     let ring_capacity = {
         let per_ms = fmt.rate_hz as usize * channels / 1000;
-        let frame = punktfunk_core::audio::pcm::samples_per_frame(
+        let frame = yunhuan_core::audio::pcm::samples_per_frame(
             fmt.rate_hz,
             fmt.frame_us,
             fmt.channels as u8,
@@ -361,7 +361,7 @@ fn pw_thread(
             // decisions (the floor under the effective target, and the one-frame smooth shed) how
             // long a frame is here. Left at the defaults, a 96 kHz session would shed 2.5 frames
             // at a time and crossfade across a whole one.
-            let mut p = punktfunk_core::audio::JitterPolicy::new_at_rate(
+            let mut p = yunhuan_core::audio::JitterPolicy::new_at_rate(
                 TUNING,
                 fmt.channels as u8,
                 fmt.rate_hz,
@@ -497,7 +497,7 @@ fn pw_thread(
                 // and a hard cap as the backstop.
                 let step = ud.policy.step(ud.ring.len(), want);
                 if step.drop_front > 0 {
-                    punktfunk_core::audio::crossfade_drop(
+                    yunhuan_core::audio::crossfade_drop(
                         &mut ud.ring,
                         step.drop_front,
                         step.crossfade,
@@ -508,7 +508,7 @@ fn pw_thread(
                 // on this realtime loop: the ring is reserved for the hard cap plus slack and
                 // the policy only inserts below its target.
                 if step.insert_front > 0 {
-                    punktfunk_core::audio::crossfade_insert(
+                    yunhuan_core::audio::crossfade_insert(
                         &mut ud.ring,
                         step.insert_front,
                         step.crossfade,
@@ -562,7 +562,7 @@ fn pw_thread(
     info.set_channels(channels as u32);
     // Channel positions in canonical wire order (FL FR FC LFE RL RR SL SR) so PipeWire routes each
     // slot to the matching speaker (and downmixes when the sink has fewer). Identity, no permute.
-    let order = punktfunk_core::audio::spa_positions(channels as u8);
+    let order = yunhuan_core::audio::spa_positions(channels as u8);
     let mut positions = [0u32; 64];
     positions[..order.len()].copy_from_slice(order);
     info.set_position(positions);
@@ -613,7 +613,7 @@ impl MicStreamer {
     /// STOPPING the stream was rejected — it re-primes the device buffers and re-runs the
     /// source selection below on every unmute, so the first second back is glitchy.
     ///
-    /// `echo_cancel` is the Settings toggle; `PUNKTFUNK_NO_AEC=1` overrides it off.
+    /// `echo_cancel` is the Settings toggle; `YUNHUAN_NO_AEC=1` overrides it off.
     pub fn spawn(
         connector: Arc<NativeClient>,
         muted: Arc<std::sync::atomic::AtomicBool>,
@@ -660,16 +660,16 @@ struct MicData {
 }
 
 /// Whether the mic echo-cancellation hooks run this session: the `echo_cancel` setting, with
-/// `PUNKTFUNK_NO_AEC=1` as a one-way override OFF. The env var wins — it is the escape hatch
+/// `YUNHUAN_NO_AEC=1` as a one-way override OFF. The env var wins — it is the escape hatch
 /// for a box whose canceller misbehaves, and it predates the setting; nothing turns AEC back
 /// on once it is set. Here the hook is the echo-cancelled-source preference below; the WASAPI
 /// twin gates its Communications stream category the same way.
 fn aec_enabled(echo_cancel: bool) -> bool {
-    echo_cancel && !std::env::var("PUNKTFUNK_NO_AEC").is_ok_and(|v| !v.is_empty() && v != "0")
+    echo_cancel && !std::env::var("YUNHUAN_NO_AEC").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
 /// The capture stream's `target.object`, in preference order: the Settings microphone pick
-/// (`Settings::mic_device` via session main's `PUNKTFUNK_AUDIO_SOURCE`) verbatim, else — so a
+/// (`Settings::mic_device` via session main's `YUNHUAN_AUDIO_SOURCE`) verbatim, else — so a
 /// desktop that already runs `module-echo-cancel` stops feeding its own downlink audio back
 /// into the host's virtual mic — the first echo-cancelled source in the graph. `None` = the
 /// user picked nothing and no such source exists: PipeWire's default routing, as before.
@@ -678,7 +678,7 @@ fn aec_enabled(echo_cancel: bool) -> bool {
 /// `pw_context_load_module`, which the pipewire crate (0.9) doesn't expose safely — until it
 /// does, we only ever target processing the user (or their session) already set up.
 fn mic_capture_target(echo_cancel: bool) -> Option<String> {
-    if let Ok(target) = std::env::var("PUNKTFUNK_AUDIO_SOURCE") {
+    if let Ok(target) = std::env::var("YUNHUAN_AUDIO_SOURCE") {
         if !target.is_empty() {
             return Some(target);
         }
@@ -690,7 +690,7 @@ fn mic_capture_target(echo_cancel: bool) -> Option<String> {
     tracing::info!(
         source = %name,
         "mic capture targets the echo-cancelled source (Echo cancellation off, or \
-         PUNKTFUNK_NO_AEC=1, disables this)"
+         YUNHUAN_NO_AEC=1, disables this)"
     );
     Some(name)
 }

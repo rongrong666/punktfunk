@@ -6,7 +6,7 @@
 //! drivable either way.
 
 use crate::theme::{fg, fill, stroke, Fonts, W};
-use punktfunk_core::config::GamepadPref;
+use yunhuan_core::config::GamepadPref;
 use skia_safe::{Canvas, PathBuilder, Point, RRect, Rect};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

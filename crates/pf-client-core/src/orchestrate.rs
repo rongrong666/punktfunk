@@ -738,9 +738,9 @@ pub fn session_binary() -> std::path::PathBuf {
 }
 
 #[cfg(windows)]
-const SESSION_BIN: &str = "punktfunk-session.exe";
+const SESSION_BIN: &str = "yunhuan-session.exe";
 #[cfg(not(windows))]
-const SESSION_BIN: &str = "punktfunk-session";
+const SESSION_BIN: &str = "yunhuan-session";
 
 /// Kills the spawned session child — the Cancel button of a parked request-access connect,
 /// and the CLI's Ctrl-C path. Safe any time; a child that already exited is a no-op.

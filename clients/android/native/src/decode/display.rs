@@ -285,8 +285,8 @@ pub(super) fn hdr_dataspace(codec: &MediaCodec) -> Option<DataSpace> {
 /// limited-range black (16) as gray — the elevated-blacks bug.
 // ponytail: full-range SDR would need hand-composed dataspace bits (no named constant); the host
 // only encodes limited-range SDR today (ColorInfo::SDR_BT709), so BT709 covers every SDR session.
-pub(super) fn color_dataspace(color: &punktfunk_core::quic::ColorInfo) -> i32 {
-    use punktfunk_core::quic::ColorInfo;
+pub(super) fn color_dataspace(color: &yunhuan_core::quic::ColorInfo) -> i32 {
+    use yunhuan_core::quic::ColorInfo;
     let full = color.full_range != 0;
     let ds = match color.transfer {
         ColorInfo::TRC_PQ if full => DataSpace::Bt2020Pq,

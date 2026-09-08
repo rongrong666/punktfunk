@@ -629,10 +629,10 @@ pub fn ensure_modules() {
 /// Whether to prefer the USB-gadget Deck over the UHID `SteamDeckPad` — the only transport Steam Input
 /// promotes (validated glass-to-glass on a Deck). Defaults **on for SteamOS** hosts (which ship the
 /// gadget modules + run Steam Input); off elsewhere, where the universal UHID path stays the default.
-/// `PUNKTFUNK_STEAM_GADGET=1`/`0` forces it on/off. A Deck-as-host with a *physical* Deck never reaches
+/// `YUNHUAN_STEAM_GADGET=1`/`0` forces it on/off. A Deck-as-host with a *physical* Deck never reaches
 /// here: `resolve_gamepad`'s conflict gate degrades `SteamDeck` → DualSense before the manager is built.
 pub fn gadget_preferred() -> bool {
-    if let Ok(v) = std::env::var("PUNKTFUNK_STEAM_GADGET") {
+    if let Ok(v) = std::env::var("YUNHUAN_STEAM_GADGET") {
         return v == "1" || v.eq_ignore_ascii_case("true");
     }
     is_steamos()

@@ -1,6 +1,6 @@
 //! JNI seam for the reachability probe: a bounded, trust-agnostic QUIC handshake to a saved host
-//! (`punktfunk_core::client::NativeClient::probe`). Like [`crate::wol`] it takes no session handle
-//! and links into the host workspace build (pure `jni` + `punktfunk_core`). Kotlin calls it
+//! (`yunhuan_core::client::NativeClient::probe`). Like [`crate::wol`] it takes no session handle
+//! and links into the host workspace build (pure `jni` + `yunhuan_core`). Kotlin calls it
 //! periodically, on a background dispatcher, to light the "online" pip for saved hosts that never
 //! advertise on mDNS (reached over Tailscale / VPN / another subnet) — the display-side companion
 //! to the dial-first connect fix.
@@ -9,7 +9,7 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jint};
 use jni::EnvUnowned;
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 use std::time::Duration;
 
 /// `NativeBridge.nativeProbe(host, port, timeoutMs): Boolean` — true if `host:port` completed a

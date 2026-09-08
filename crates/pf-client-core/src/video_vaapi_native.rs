@@ -143,7 +143,7 @@ use crate::video::DrmFrameGuard;
 use crate::video::StreamFormat;
 use crate::video_color::ColorDesc;
 
-/// `PUNKTFUNK_DECODER=native-vaapi` — the pin that selects this rung.
+/// `YUNHUAN_DECODER=native-vaapi` — the pin that selects this rung.
 ///
 /// ⚠ This rung has decoded nothing on any hardware (`video::native_evidence`). Since M10
 /// deleted libavcodec's VAAPI hwaccel it is the only VAAPI there is, so `auto` reaches it
@@ -409,7 +409,7 @@ unsafe impl Send for Display {}
 impl Display {
     /// Open a render node and initialise libva on it.
     ///
-    /// `PUNKTFUNK_VAAPI_DEVICE` pins a node explicitly. Otherwise nodes are tried in
+    /// `YUNHUAN_VAAPI_DEVICE` pins a node explicitly. Otherwise nodes are tried in
     /// name order and the first that initialises wins — the rule libavcodec's VAAPI
     /// device creation uses when given no device string, so a box that got hardware
     /// decode from the libavcodec rung this replaced gets the same GPU here.
@@ -419,10 +419,10 @@ impl Display {
     /// copies. The libavcodec rung had the same property; the env pin is the
     /// escape hatch, and the chosen node is logged so a field report can name it.
     fn open(va: Libva) -> Result<Display> {
-        if let Some(pin) = std::env::var_os("PUNKTFUNK_VAAPI_DEVICE") {
+        if let Some(pin) = std::env::var_os("YUNHUAN_VAAPI_DEVICE") {
             let path = pin.to_string_lossy().into_owned();
             let (display, node, version) = Display::probe(&va, &path)
-                .with_context(|| format!("PUNKTFUNK_VAAPI_DEVICE={path}"))?;
+                .with_context(|| format!("YUNHUAN_VAAPI_DEVICE={path}"))?;
             return Ok(Display {
                 va,
                 display,
@@ -4189,7 +4189,7 @@ mod parity {
     //! cargo test -p pf-client-core --lib video_vaapi_native -- --include-ignored --nocapture
     //! ```
     //!
-    //! and pin a GPU on a multi-GPU box with `PUNKTFUNK_VAAPI_DEVICE=/dev/dri/renderD…`
+    //! and pin a GPU on a multi-GPU box with `YUNHUAN_VAAPI_DEVICE=/dev/dri/renderD…`
     //! (the same pin the rung itself honours).
     //!
     //! # What it proves, and against what

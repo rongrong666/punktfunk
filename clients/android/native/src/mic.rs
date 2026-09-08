@@ -18,7 +18,7 @@ use ndk::audio::{
     AudioCallbackResult, AudioDirection, AudioFormat, AudioInputPreset, AudioPerformanceMode,
     AudioSharingMode, AudioStream, AudioStreamBuilder, SessionId,
 };
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

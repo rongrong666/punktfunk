@@ -82,7 +82,7 @@ const RESOLUTIONS: &[(u32, u32)] = &[
 ];
 /// `0` = the monitor's native refresh, resolved at connect.
 const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
-/// Render-scale multipliers (persisted as f64; mirrors [`punktfunk_core::render_scale::PRESETS`]).
+/// Render-scale multipliers (persisted as f64; mirrors [`yunhuan_core::render_scale::PRESETS`]).
 /// `1.0` = Native. Applied at connect and each match-window resize.
 const RENDER_SCALES: &[f64] = &[0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
@@ -1287,7 +1287,7 @@ pub fn show_scoped(
         &["Automatic", "Vulkan Video", "VAAPI", "Software"],
     );
     // GPU picker (multi-GPU boxes): the adapter name feeds the session's device pick
-    // via `Settings::adapter` → PUNKTFUNK_VK_ADAPTER. Hidden when there's nothing to
+    // via `Settings::adapter` → YUNHUAN_VK_ADAPTER. Hidden when there's nothing to
     // pick; a saved adapter that's gone (eGPU unplugged) keeps a revertable entry.
     let saved_adapter = seed.adapter.clone();
     let mut gpu_names = vec!["Automatic".to_string()];

@@ -111,8 +111,8 @@ pub fn import(
     frame: &D3d11Frame,
 ) -> Result<HwFrame> {
     // The demotion test hook — same contract as the dmabuf path's.
-    if std::env::var_os("PUNKTFUNK_HW_FAULT").is_some_and(|v| v == "import") {
-        bail!("injected import failure (PUNKTFUNK_HW_FAULT=import)");
+    if std::env::var_os("YUNHUAN_HW_FAULT").is_some_and(|v| v == "import") {
+        bail!("injected import failure (YUNHUAN_HW_FAULT=import)");
     }
     // DXGI R10G10B10A2 and Vulkan A2B10G10R10_PACK32 are the same bit layout (R in the
     // low bits) — the standard interop pairing, same as BGRA8 ↔ B8G8R8A8.

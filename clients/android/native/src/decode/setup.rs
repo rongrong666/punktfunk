@@ -11,8 +11,8 @@ use std::ffi::c_void;
 /// emitted HEVC).
 pub(crate) fn codec_mime(codec: u8) -> &'static str {
     match codec {
-        punktfunk_core::quic::CODEC_H264 => "video/avc",
-        punktfunk_core::quic::CODEC_AV1 => "video/av01",
+        yunhuan_core::quic::CODEC_H264 => "video/avc",
+        yunhuan_core::quic::CODEC_AV1 => "video/av01",
         _ => "video/hevc",
     }
 }
@@ -23,9 +23,9 @@ pub(crate) fn codec_mime(codec: u8) -> &'static str {
 /// beside [`codec_mime`] because the MIME collapses PyroWave onto `video/hevc` and so can't name it.
 pub(crate) fn codec_label(codec: u8) -> &'static str {
     match codec {
-        punktfunk_core::quic::CODEC_H264 => "H.264",
-        punktfunk_core::quic::CODEC_AV1 => "AV1",
-        punktfunk_core::quic::CODEC_PYROWAVE => "PyroWave",
+        yunhuan_core::quic::CODEC_H264 => "H.264",
+        yunhuan_core::quic::CODEC_AV1 => "AV1",
+        yunhuan_core::quic::CODEC_PYROWAVE => "PyroWave",
         _ => "HEVC",
     }
 }
@@ -229,14 +229,14 @@ pub(super) fn try_set_frame_rate(window: &NativeWindow, frame_rate: f32, is_tv: 
     }
 }
 
-/// Serialize [`HdrMeta`](punktfunk_core::quic::HdrMeta) into Android's `KEY_HDR_STATIC_INFO`
+/// Serialize [`HdrMeta`](yunhuan_core::quic::HdrMeta) into Android's `KEY_HDR_STATIC_INFO`
 /// (`hdr-static-info`) layout: a 25-byte CTA-861.3 / `HDRStaticInfo.Type1` blob — descriptor id 0,
 /// then primaries in **R, G, B** order, white point, max/min display luminance, MaxCLL, MaxFALL, all
 /// **little-endian** `u16`. Two conversions vs our wire form: HdrMeta stores primaries in ST.2086
 /// **G, B, R** order (reorder to R, G, B), and `max_display_mastering_luminance` is in 0.0001-cd/m²
 /// units while Android wants **whole nits** (min stays 0.0001-nit). Chromaticities (1/50000) and
 /// MaxCLL/MaxFALL (nits) match 1:1.
-pub(super) fn android_hdr_static_info(m: &punktfunk_core::quic::HdrMeta) -> [u8; 25] {
+pub(super) fn android_hdr_static_info(m: &yunhuan_core::quic::HdrMeta) -> [u8; 25] {
     let [g, b_, r] = m.display_primaries; // ST.2086 G, B, R
     let max_nits = (m.max_display_mastering_luminance / 10_000).min(u16::MAX as u32) as u16;
     let min_units = m.min_display_mastering_luminance.min(u16::MAX as u32) as u16;

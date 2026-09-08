@@ -31,7 +31,7 @@ use pf_console_ui::{
     ConsoleEntry, ConsoleOptions, HostRow, Insets, Key, LibraryGame, LibraryPhase, PairPhase,
     Platform, SnapshotStore, Stale, WakeStatus,
 };
-use punktfunk_core::config::GamepadPref;
+use yunhuan_core::config::GamepadPref;
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -158,7 +158,7 @@ fn nvenc_input(format: PixelFormat) -> (Pixel, bool) {
         PixelFormat::Rgb => (Pixel::RGBZ, true), // RGB -> rgb0
         PixelFormat::Bgr => (Pixel::BGRZ, true), // BGR -> bgr0
         // NV12 is native YUV: NVENC encodes it with NO internal RGB→YUV CSC (the Tier 2A win). On
-        // Linux it's produced by the GPU convert on the zero-copy tiled path (`PUNKTFUNK_NV12`); on
+        // Linux it's produced by the GPU convert on the zero-copy tiled path (`YUNHUAN_NV12`); on
         // Windows by the D3D11 video processor.
         PixelFormat::Nv12 => (Pixel::NV12, false),
         // Planar YUV444 from the zero-copy worker's GPU convert (a 4:4:4 session) — native
@@ -224,7 +224,7 @@ pub struct NvencEncoder {
     /// rate-limits forced IDRs — the wave heals loss without them).
     intra_refresh: bool,
     /// Resolved wave length in frames when [`intra_refresh`](Self::intra_refresh), else 0. Cached at
-    /// open so the pump's per-AU `caps()` doesn't re-read `PUNKTFUNK_IR_PERIOD_FRAMES`; the pump marks
+    /// open so the pump's per-AU `caps()` doesn't re-read `YUNHUAN_IR_PERIOD_FRAMES`; the pump marks
     /// every Nth AU with `USER_FLAG_RECOVERY_POINT` for the client's clean re-anchor.
     intra_refresh_period: u32,
     /// The open arguments, for the in-place [`reset`](Encoder::reset) rebuild.
@@ -250,13 +250,13 @@ unsafe impl Send for NvencEncoder {}
 static IR_UNSUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether this open should run the NVENC **intra-refresh** loss-recovery mode
-/// (`PUNKTFUNK_INTRA_REFRESH` truthy, opt-in until on-glass validated): a moving intra band +
+/// (`YUNHUAN_INTRA_REFRESH` truthy, opt-in until on-glass validated): a moving intra band +
 /// recovery-point SEI refreshes the whole picture every [`intra_refresh_period`] frames, so
 /// FEC-unrecoverable loss heals without the 20-40× full-IDR spike (which under loss causes more
 /// loss — the cascade). The session glue then rate-limits client keyframe requests
 /// ([`EncoderCaps::intra_refresh`](super::EncoderCaps)).
 fn intra_refresh_requested() -> bool {
-    std::env::var("PUNKTFUNK_INTRA_REFRESH")
+    std::env::var("YUNHUAN_INTRA_REFRESH")
         .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
         && !IR_UNSUPPORTED.load(std::sync::atomic::Ordering::Relaxed)
@@ -265,9 +265,9 @@ fn intra_refresh_requested() -> bool {
 /// The intra-refresh wave length in frames — ffmpeg derives `intraRefreshPeriod`/`Cnt` from
 /// `gop_size` before forcing the real GOP infinite, so this is what `gop_size` is set to in IR
 /// mode. Default = half a second of frames (heals fast, spreads the intra cost to ~2-3% per
-/// frame); `PUNKTFUNK_IR_PERIOD_FRAMES` overrides.
+/// frame); `YUNHUAN_IR_PERIOD_FRAMES` overrides.
 fn intra_refresh_period(fps: u32) -> i32 {
-    std::env::var("PUNKTFUNK_IR_PERIOD_FRAMES")
+    std::env::var("YUNHUAN_IR_PERIOD_FRAMES")
         .ok()
         .and_then(|s| s.parse::<i32>().ok())
         .filter(|v| *v >= 2)
@@ -314,7 +314,7 @@ impl NvencEncoder {
         // *input* frame — feeding RGB always subsamples to 4:2:0 regardless of profile (verified on
         // the RTX 5070 Ti). Two ways to produce that input: the zero-copy worker's GPU convert
         // (planar-YUV444 CUDA frames — `cuda` true), or the CPU path's swscale RGB→YUV444P. Both
-        // feed `profile=rext`; the range follows `PUNKTFUNK_444_FULLRANGE` in both.
+        // feed `profile=rext`; the range follows `YUNHUAN_444_FULLRANGE` in both.
         let want_444 = chroma.is_444() && codec == Codec::H265;
         if want_444 && want_hdr10 {
             // The handshake resolves 4:4:4∧10-bit down to 8-bit on Linux, so this can't happen —
@@ -322,7 +322,7 @@ impl NvencEncoder {
             bail!("4:4:4 + 10-bit HDR is not a supported Linux NVENC combination");
         }
         ffmpeg::init().context("ffmpeg init")?;
-        if std::env::var_os("PUNKTFUNK_FFMPEG_DEBUG").is_some() {
+        if std::env::var_os("YUNHUAN_FFMPEG_DEBUG").is_some() {
             // SAFETY: `av_log_set_level` sets libav's global integer log level; `48` (= AV_LOG_DEBUG)
             // is a valid level with no pointer args, and libav was just initialized by `ffmpeg::init()`
             // above — always sound.
@@ -389,15 +389,15 @@ impl NvencEncoder {
         // those unconditionally. This only makes the libav sibling consistent with them.
         //
         // Reachable whenever the direct-SDK path is not: a CPU/dmabuf (non-CUDA) capture, a build
-        // without `--features nvenc`, or PUNKTFUNK_NVENC_DIRECT=0.
+        // without `--features nvenc`, or YUNHUAN_NVENC_DIRECT=0.
         //
-        // PUNKTFUNK_444_FULLRANGE=1 (experimental, 4:4:4-only): convert AND signal FULL range —
+        // YUNHUAN_444_FULLRANGE=1 (experimental, 4:4:4-only): convert AND signal FULL range —
         // recovers the ~12% of code space limited-range quantization gives up, for the exact
         // text/UI chroma 4:4:4 exists for. Every punktfunk client honors the signaled range
         // (csc_rows / the Apple rows port); ship as default only if the on-glass A/B shows a
         // visible win. Linux-only: the Windows path's NVENC-internal CSC range is unmeasured.
         let full_range_444 =
-            want_444 && std::env::var("PUNKTFUNK_444_FULLRANGE").is_ok_and(|v| v.trim() == "1");
+            want_444 && std::env::var("YUNHUAN_444_FULLRANGE").is_ok_and(|v| v.trim() == "1");
         if want_hdr10 {
             // HDR10: BT.2020 primaries + SMPTE-2084 (PQ) transfer, limited range — matches the
             // swscale BT.2020 CSC below and the Windows paths' signalling. The client decoder
@@ -500,7 +500,7 @@ impl NvencEncoder {
         // [`max_forced_split_mode`] maps unknown to 2-way, preserving what this site always did.
         // A 3-NVENC part gets the wider split only on the direct-SDK path.
         let pix_rate = width as u64 * height as u64 * fps as u64;
-        let split = std::env::var("PUNKTFUNK_SPLIT_ENCODE").ok();
+        let split = std::env::var("YUNHUAN_SPLIT_ENCODE").ok();
         match split.as_deref() {
             // The operator arm gains the codec gate the auto arm always had (Phase 8): split
             // "is not applicable to H264" per nvEncodeAPI.h, and h264_nvenc has no such AVOption
@@ -510,7 +510,7 @@ impl NvencEncoder {
             }
             Some(_) => tracing::warn!(
                 codec = codec.nvenc_name(),
-                "PUNKTFUNK_SPLIT_ENCODE ignored — split encoding is not applicable to H.264 \
+                "YUNHUAN_SPLIT_ENCODE ignored — split encoding is not applicable to H.264 \
                  (nvEncodeAPI.h)"
             ),
             None if matches!(codec, Codec::H265 | Codec::Av1) => {
@@ -591,7 +591,7 @@ impl NvencEncoder {
                 // libav's own message for this failure was suppressed on purpose (see above), so
                 // say so — otherwise the next person debugging an NVENC open wonders why the
                 // journal has our error and none of FFmpeg's. There is no env switch to get it
-                // back (the guard is unconditional, and it outranks PUNKTFUNK_FFMPEG_DEBUG for the
+                // back (the guard is unconditional, and it outranks YUNHUAN_FFMPEG_DEBUG for the
                 // duration of the call): to read libav's text, drop the guard in a local build.
                 // What it costs is one line of the shape
                 //   [hevc_nvenc @ ..] cuInit(0) failed -> CUDA_ERROR_NO_DEVICE: no CUDA-capable ..
@@ -674,7 +674,7 @@ impl NvencEncoder {
                 // HDR — matching the VUI written above) are process-lifetime libswscale statics,
                 // reused for src+dst matrices; `sws_setColorspaceDetails` only reads them and writes
                 // scalar CSC settings into `sws` (dstRange matches the VUI: 0 = limited, 1 = the
-                // PUNKTFUNK_444_FULLRANGE experiment; HDR is always limited). No Rust memory is passed.
+                // YUNHUAN_444_FULLRANGE experiment; HDR is always limited). No Rust memory is passed.
                 unsafe {
                     let cs = ffi::sws_getCoefficients(if want_hdr10 {
                         super::libav::SWS_CS_BT2020
@@ -750,7 +750,7 @@ impl Encoder for NvencEncoder {
             // NVENC intra-refresh is purpose-built GDR loss recovery (moving band + recovery-point
             // SEI): the wave heals a lost picture within one period, so mark the boundary AUs and let
             // the client re-anchor on them instead of forcing a full IDR. Tied to `intra_refresh`
-            // (already the `PUNKTFUNK_INTRA_REFRESH` opt-in), unlike AMF/QSV which stay unvalidated.
+            // (already the `YUNHUAN_INTRA_REFRESH` opt-in), unlike AMF/QSV which stay unvalidated.
             intra_refresh_recovery: self.intra_refresh,
             intra_refresh_period: self.intra_refresh_period,
             ..super::EncoderCaps::default()
@@ -975,7 +975,7 @@ impl NvencEncoder {
             } else if self.want_444 {
                 bail!(
                     "4:4:4 session but the zero-copy frame is not YUV444 (LINEAR/gamescope \
-                     capture has no GPU 4:4:4 convert) — unset PUNKTFUNK_ZEROCOPY to use the \
+                     capture has no GPU 4:4:4 convert) — unset YUNHUAN_ZEROCOPY to use the \
                      CPU 4:4:4 path on this compositor"
                 );
             } else if buf.is_nv12() {
@@ -1067,7 +1067,7 @@ impl Drop for QuietLibavLog {
 /// by the caller ([`crate::can_encode_444`]). A GPU/driver/ffmpeg without RExt 4:4:4 fails
 /// the open here, so the host resolves the session to 4:2:0 before the Welcome (honest downgrade).
 ///
-/// ⚠️ Only consulted when libav will really serve the session (`PUNKTFUNK_NVENC_DIRECT=0`, or a
+/// ⚠️ Only consulted when libav will really serve the session (`YUNHUAN_NVENC_DIRECT=0`, or a
 /// build without `--features nvenc`). A direct-SDK host answers from the driver's caps bit instead
 /// (`nvenc_cuda::probe_support`) — running THIS probe there mixes ffmpeg's NVENC client into a
 /// direct-SDK process, which is the LOG-3 field bug: one successful `hevc_nvenc` FREXT open+close

@@ -19,13 +19,13 @@
 //!     (NVENC rejects a null-`buf[0]` frame; the captured buffer is worker-owned CUDA-IPC memory
 //!     recycled on drop, so registering it directly needs a contiguous worker-pool layout + a
 //!     registration↔IPC-mapping lifetime tie — the true zero-copy follow-up, plan §7 LN2 v2).
-//!     **Stream-ordered submit** (default, `PUNKTFUNK_NVENC_STREAM_ORDERED=0` reverts): the
+//!     **Stream-ordered submit** (default, `YUNHUAN_NVENC_STREAM_ORDERED=0` reverts): the
 //!     session's IO streams are bound to the encode thread's copy stream
 //!     (`NvEncSetIOCudaStreams`), so in sync-retrieve depth-1 use the copy + cursor blend enqueue
 //!     with NO per-frame `cuStreamSynchronize` and the encode orders after them on the stream —
 //!     the submit path's CPU stalls are gone even though the copy itself remains.
 //!
-//! **Two-thread retrieve** (`PUNKTFUNK_NVENC_ASYNC`: `1` = always, `0` = never, unset =
+//! **Two-thread retrieve** (`YUNHUAN_NVENC_ASYNC`: `1` = always, `0` = never, unset =
 //! **adaptive** — engaged by the session loop's contention escalation via
 //! [`Encoder::set_pipelined`] when depth-1 can't hold cadence; at depth-1 it costs ~one loop
 //! tick of latency, which is why it is not simply on. gpu-contention plan §5.B, latency plan
@@ -38,7 +38,7 @@
 //! GPU-saturating game completed frames queue instead of serializing capture on the scheduler
 //! wait. All input-resource calls (register/map/unmap) and every other session call stay on the
 //! encode thread. Backpressure: `submit` blocks on the oldest completion at
-//! `PUNKTFUNK_NVENC_ASYNC_DEPTH` (default 4) in-flight encodes. Without the flag, `poll` does
+//! `YUNHUAN_NVENC_ASYNC_DEPTH` (default 4) in-flight encodes. Without the flag, `poll` does
 //! the blocking `lock_bitstream` on the encode thread, exactly like the libav path (unchanged
 //! default). Caveat shared with the sync path: a driver wedge that hangs `lock_bitstream` hangs
 //! the retrieve thread the same way it would hang the encode thread today (Linux has no
@@ -46,7 +46,7 @@
 //!
 //! **Sub-frame chunked poll** (latency plan §7 LN1 — **default-on since Phase 3**: 4 slices +
 //! sub-frame readback on every session whose GPU advertises `SUBFRAME_READBACK`; escapes are
-//! `PUNKTFUNK_NVENC_SLICES=1` and `PUNKTFUNK_NVENC_SUBFRAME=0`): on a sync depth-1 session,
+//! `YUNHUAN_NVENC_SLICES=1` and `YUNHUAN_NVENC_SUBFRAME=0`): on a sync depth-1 session,
 //! [`Encoder::poll_chunk`] hands the in-flight AU out as slice-boundary chunks read through
 //! `doNotWait` sub-frame locks while the tail is still encoding; one final blocking lock closes
 //! the AU (the completion authority — `numSlices` alone is not trusted across driver branches).
@@ -438,7 +438,7 @@ fn load_api() -> std::result::Result<EncodeApi, String> {
 /// bitstream/ring slot is never reused mid-encode.
 const POOL: usize = 8;
 
-/// The operator's `PUNKTFUNK_NVENC_ASYNC` intent (the SAME knob as the Windows backend):
+/// The operator's `YUNHUAN_NVENC_ASYNC` intent (the SAME knob as the Windows backend):
 /// `Some(true)` = force the two-thread retrieve from session open — note that at the Linux
 /// default pipeline depth of 1 this adds ~one loop tick of latency (the non-blocking poll's AU
 /// rides the next tick), so it only pays under GPU contention; `Some(false)` = never (also
@@ -447,7 +447,7 @@ const POOL: usize = 8;
 /// Unlike Windows this changes NO session parameter (Linux stays sync mode; only the blocking
 /// lock moves off the encode thread), so there is no async-rejecting config to fail the open.
 fn async_retrieve_env() -> Option<bool> {
-    match std::env::var("PUNKTFUNK_NVENC_ASYNC") {
+    match std::env::var("YUNHUAN_NVENC_ASYNC") {
         Ok(v) if matches!(v.trim(), "1" | "true" | "yes" | "on") => Some(true),
         Ok(v) if matches!(v.trim(), "0" | "false" | "no" | "off") => Some(false),
         _ => None,
@@ -459,7 +459,7 @@ fn async_retrieve_requested() -> bool {
     async_retrieve_env() == Some(true)
 }
 
-/// Max encodes in flight in two-thread mode (`PUNKTFUNK_NVENC_ASYNC_DEPTH`, default 4, clamped
+/// Max encodes in flight in two-thread mode (`YUNHUAN_NVENC_ASYNC_DEPTH`, default 4, clamped
 /// `2..=POOL-1` — a bitstream must never be reused mid-encode, and the input ring is the same
 /// depth). Mirrors the Windows knob exactly, memoization included: this is the backpressure
 /// **loop condition** in `submit`, so an engaged two-thread session re-read the environment once
@@ -468,7 +468,7 @@ fn async_retrieve_requested() -> bool {
 fn async_inflight_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("PUNKTFUNK_NVENC_ASYNC_DEPTH")
+        std::env::var("YUNHUAN_NVENC_ASYNC_DEPTH")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(4)
@@ -476,14 +476,14 @@ fn async_inflight_cap() -> usize {
     })
 }
 
-/// Stream-ordered submit (`PUNKTFUNK_NVENC_STREAM_ORDERED`, default ON; `0` = the pre-existing
+/// Stream-ordered submit (`YUNHUAN_NVENC_STREAM_ORDERED`, default ON; `0` = the pre-existing
 /// blocking copies). With the session's IO streams bound to the encode thread's copy stream
 /// (`NvEncSetIOCudaStreams`), the input copy + cursor blend enqueue with NO CPU sync and
 /// `encode_picture` orders after them on the stream — deleting the 1–3 per-frame
 /// `cuStreamSynchronize` stalls from the submit path (latency plan §7 LN2). Sync-retrieve mode
 /// only, and only while nothing is in flight (see the gate in [`Encoder::submit`]).
 fn stream_ordered_requested() -> bool {
-    std::env::var("PUNKTFUNK_NVENC_STREAM_ORDERED")
+    std::env::var("YUNHUAN_NVENC_STREAM_ORDERED")
         .map(|v| v.trim() != "0")
         .unwrap_or(true)
 }
@@ -549,7 +549,7 @@ fn retrieve_loop(
     while let Ok(job) = work_rx.recv() {
         // In two-thread mode the host loop's `wait_us` wraps a non-blocking poll, so the real
         // encode wait (scheduling + ASIC) is measured by NO timer there — sample it here instead
-        // (same PUNKTFUNK_PERF cadence as the submit split).
+        // (same YUNHUAN_PERF cadence as the submit split).
         let sample = pf_host_config::config().perf && jobs % 120 == 0;
         jobs += 1;
         let t0 = std::time::Instant::now();
@@ -763,13 +763,13 @@ pub struct NvencCudaEncoder {
     /// HDR (BT.2020 PQ 10-bit). Always `false` on Linux today (no 10-bit input); the VUI/SEI/Main10
     /// plumbing is ported for Phase 5.1 readiness.
     hdr: bool,
-    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_meta: Option<yunhuan_core::quic::HdrMeta>,
     /// The encoder-owned input-surface ring (allocated + registered at session init, round-robin per
     /// submit). Empty until the session is initialized.
     ring: Vec<RingSlot>,
     next: usize,
     /// Frames submitted over the encoder's lifetime (never reset, unlike `next`) — drives the
-    /// sampled `PUNKTFUNK_PERF` submit-split log cadence, mirroring the VAAPI backend's counter.
+    /// sampled `YUNHUAN_PERF` submit-split log cadence, mirroring the VAAPI backend's counter.
     frames: u64,
     bitstreams: Vec<nv::NV_ENC_OUTPUT_PTR>,
     /// (bitstream, mapped input resource to unmap after retrieval, pts_ns, recovery-anchor,
@@ -822,7 +822,7 @@ pub struct NvencCudaEncoder {
     /// One-shot latch for [`diagnose_failed_open`](Self::diagnose_failed_open) so a rebuild-retry
     /// burst (the session loop's bounded encoder resets) logs the diagnosis once, not per attempt.
     diagnosed: bool,
-    /// The two-thread retrieve runtime (`PUNKTFUNK_NVENC_ASYNC`) — `None` in the default
+    /// The two-thread retrieve runtime (`YUNHUAN_NVENC_ASYNC`) — `None` in the default
     /// single-thread mode and between sessions. Exists only `init_session`→`teardown`.
     async_rt: Option<AsyncRetrieve>,
     /// The session loop escalated into pipelined retrieve ([`Encoder::set_pipelined`], the
@@ -833,7 +833,7 @@ pub struct NvencCudaEncoder {
     /// A de-escalation request ([`Encoder::set_pipelined(false)`]) waiting for its safe point:
     /// the next drained moment tears the session down and lazily re-inits SYNC (IO-stream
     /// binding and sub-frame chunking re-arm at that re-init). Distinct from `!want_async` —
-    /// an operator-forced async session (`PUNKTFUNK_NVENC_ASYNC=1`) also has `want_async`
+    /// an operator-forced async session (`YUNHUAN_NVENC_ASYNC=1`) also has `want_async`
     /// false, and a de-escalation must never tear THAT down.
     want_sync: bool,
     /// Boxed `CUstream` the session's IO-stream binding points at (`NvEncSetIOCudaStreams` takes
@@ -854,17 +854,17 @@ pub struct NvencCudaEncoder {
     /// negotiation: `VIDEO_CAP_MULTI_SLICE`, or GameStream's `videoEncoderSlicesPerFrame`).
     /// 1 = single-slice only — the safe shape toward decoders that never asked (Amlogic TV
     /// SoCs wedge on multi-slice AUs). Clamps the Phase-3 default; the explicit
-    /// `PUNKTFUNK_NVENC_SLICES` env override still wins in both directions.
+    /// `YUNHUAN_NVENC_SLICES` env override still wins in both directions.
     max_slices: u32,
     /// `NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK` from the caps probe — gates the DEFAULT-on
     /// sub-frame arming (an unsupported GPU must not have `enableSubFrameWrite` forced into its
-    /// init params, which could fail the session open). `PUNKTFUNK_NVENC_SUBFRAME=1` overrides.
+    /// init params, which could fail the session open). `YUNHUAN_NVENC_SUBFRAME=1` overrides.
     subframe_cap: bool,
     /// Sub-frame readback resolved for the live session ([`resolve_subframe`] over
     /// [`subframe_cap`](Self::subframe_cap)); consumed by every `build_init_params` call so the
     /// open and the in-place reconfigure present identical init params.
     subframe_on: bool,
-    /// Whether `PUNKTFUNK_NVENC_SUBFRAME=1` was EXPLICITLY forced — latched with `subframe_on`
+    /// Whether `YUNHUAN_NVENC_SUBFRAME=1` was EXPLICITLY forced — latched with `subframe_on`
     /// (same invariant: open and reconfigure must present identical init params, so no env
     /// re-reads after `query_caps`). Only consumed by [`resolve_split_subframe`]'s log severity.
     subframe_forced: bool,
@@ -1188,7 +1188,7 @@ impl NvencCudaEncoder {
         // `videoEncoderSlicesPerFrame`): a client that never asked for multi-slice AUs gets
         // single-slice frames, because TV-SoC decoders (Amlogic — Chromecast with Google TV)
         // wedge the whole device on frames carrying several slice NALs (the 0.17.0 field
-        // regression). PUNKTFUNK_NVENC_SLICES / PUNKTFUNK_NVENC_SUBFRAME stay the explicit
+        // regression). YUNHUAN_NVENC_SLICES / YUNHUAN_NVENC_SUBFRAME stay the explicit
         // operator overrides in both directions.
         self.slices = resolve_slices(self.codec, 4.min(self.max_slices));
         self.subframe_on = resolve_subframe(self.subframe_cap);
@@ -1419,7 +1419,7 @@ impl NvencCudaEncoder {
             // rule — that is the whole point of arbitrating, and it lets later sessions skip the
             // ~1 s experiment. An operator pin still beats both (checked inside `resolve_split_mode`,
             // so only consult the cache when the knob is unset).
-            if std::env::var_os("PUNKTFUNK_SPLIT_ENCODE").is_none() {
+            if std::env::var_os("YUNHUAN_SPLIT_ENCODE").is_none() {
                 if let Some(known) = cached_split_verdict(&self.split_key()) {
                     if known != split_mode {
                         tracing::info!(
@@ -1761,10 +1761,10 @@ impl NvencCudaEncoder {
 
     /// Decide whether this session may run a live split experiment, and arm it if so.
     ///
-    /// Opt-in (`PUNKTFUNK_NVENC_SPLIT_ARBITRATE=1`) while it earns trust. Every other gate is a
+    /// Opt-in (`YUNHUAN_NVENC_SPLIT_ARBITRATE=1`) while it earns trust. Every other gate is a
     /// correctness condition, not a preference:
     ///
-    /// - **Operator pin wins.** `PUNKTFUNK_SPLIT_ENCODE` set ⇒ never arbitrate; a pinned mode is an
+    /// - **Operator pin wins.** `YUNHUAN_SPLIT_ENCODE` set ⇒ never arbitrate; a pinned mode is an
     ///   instruction, and an A/B that overrides it would make the knob useless for exactly the
     ///   debugging it exists for.
     /// - **Already decided.** A cached verdict for this config was applied at open; re-running the
@@ -1780,12 +1780,12 @@ impl NvencCudaEncoder {
     ///   Pricing that trade needs the host's send cost and is the next work package.
     fn arm_split_arbiter(&mut self) {
         if !matches!(
-            std::env::var("PUNKTFUNK_NVENC_SPLIT_ARBITRATE").as_deref(),
+            std::env::var("YUNHUAN_NVENC_SPLIT_ARBITRATE").as_deref(),
             Ok("1")
         ) {
             return;
         }
-        if std::env::var_os("PUNKTFUNK_SPLIT_ENCODE").is_some()
+        if std::env::var_os("YUNHUAN_SPLIT_ENCODE").is_some()
             || cached_split_verdict(&self.split_key()).is_some()
             || self.async_rt.is_some()
             || self.encoder_engines < 2
@@ -2080,7 +2080,7 @@ impl Encoder for NvencCudaEncoder {
         let slot = self.next % POOL;
         self.next += 1;
 
-        // Sampled breakdown of the submit hot path under PUNKTFUNK_PERF (~1 line per 2 s at
+        // Sampled breakdown of the submit hot path under YUNHUAN_PERF (~1 line per 2 s at
         // 60 fps, the VAAPI submit-split convention): copy = the per-frame device→device input
         // copy (the zero-copy-registration target), blend = cursor overlay kernel (0 without a
         // cursor), map/pic = the NVENC map_input_resource / encode_picture launches. The host
@@ -2351,7 +2351,7 @@ impl Encoder for NvencCudaEncoder {
             return self.want_async || self.async_rt.is_some();
         }
         if async_retrieve_env() == Some(false) {
-            return false; // operator veto: PUNKTFUNK_NVENC_ASYNC=0 means NEVER
+            return false; // operator veto: YUNHUAN_NVENC_ASYNC=0 means NEVER
         }
         self.want_sync = false; // latest intent wins — cancel a pending wind-back
         if !self.want_async && self.async_rt.is_none() {
@@ -2373,7 +2373,7 @@ impl Encoder for NvencCudaEncoder {
         }
     }
 
-    fn set_hdr_meta(&mut self, meta: Option<punktfunk_core::quic::HdrMeta>) {
+    fn set_hdr_meta(&mut self, meta: Option<yunhuan_core::quic::HdrMeta>) {
         self.hdr_meta = meta;
     }
 
@@ -3329,8 +3329,8 @@ mod tests {
 
         // Isolate the split variable: sub-frame off, and open explicitly split-DISABLED so the
         // switch below is a real change rather than a no-op.
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "0");
-        set_env("PUNKTFUNK_SPLIT_ENCODE", "0");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "0");
+        set_env("YUNHUAN_SPLIT_ENCODE", "0");
 
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         let mut enc = NvencCudaEncoder::open(
@@ -3442,8 +3442,8 @@ mod tests {
         }
 
         enc.flush().ok();
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
     }
 
     /// ON-HARDWARE — **spike S1b**, the other half of S1: an in-place `splitEncodeMode` change that
@@ -3482,7 +3482,7 @@ mod tests {
         const SETTLE: u32 = 16;
         let two = M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32;
 
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "0");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "0");
 
         // Separate buffers rotated per frame, so identical content can't let the encoder
         // skip-code everything and erase the difference we are trying to measure.
@@ -3496,7 +3496,7 @@ mod tests {
 
         // Returns (early-half p50 µs, late-half p50 µs, median bytes/AU).
         let run_leg = |open_split: &str, switch_to: Option<u32>| -> (u128, u128, usize) {
-            set_env("PUNKTFUNK_SPLIT_ENCODE", open_split);
+            set_env("YUNHUAN_SPLIT_ENCODE", open_split);
             let mut enc = NvencCudaEncoder::open(
                 Codec::H265,
                 PixelFormat::Nv12,
@@ -3603,8 +3603,8 @@ mod tests {
             }
         );
 
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
         let _ = (a_bytes, b_bytes, c_bytes);
     }
 
@@ -3638,8 +3638,8 @@ mod tests {
 
         // Open split-DISABLED, and leave sub-frame at its Linux default (ON where the GPU
         // advertises SUBFRAME_READBACK) — that is the fleet shape the arbitration starts from.
-        set_env("PUNKTFUNK_SPLIT_ENCODE", "0");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        set_env("YUNHUAN_SPLIT_ENCODE", "0");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
 
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         let mut enc = NvencCudaEncoder::open(
@@ -3684,7 +3684,7 @@ mod tests {
                 "S1c SKIPPED: sub-frame is off at open on this GPU/driver, so there is no pair to \
                  flip — the arbitration reduces to S1a's plain split switch here."
             );
-            remove_env("PUNKTFUNK_SPLIT_ENCODE");
+            remove_env("YUNHUAN_SPLIT_ENCODE");
             return;
         }
 
@@ -3735,7 +3735,7 @@ mod tests {
         }
 
         enc.flush().ok();
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
     }
 
     /// ON-HARDWARE — **the D5 confirm** (design §2 defect D5), the one claim in that list that was
@@ -3775,12 +3775,12 @@ mod tests {
         // produced a spurious "D5 REFUTED" on the first run of this test.
         let run = |split: Option<&str>, subframe: Option<&str>| -> (u128, bool) {
             match split {
-                Some(v) => set_env("PUNKTFUNK_SPLIT_ENCODE", v),
-                None => remove_env("PUNKTFUNK_SPLIT_ENCODE"),
+                Some(v) => set_env("YUNHUAN_SPLIT_ENCODE", v),
+                None => remove_env("YUNHUAN_SPLIT_ENCODE"),
             }
             match subframe {
-                Some(v) => set_env("PUNKTFUNK_NVENC_SUBFRAME", v),
-                None => remove_env("PUNKTFUNK_NVENC_SUBFRAME"),
+                Some(v) => set_env("YUNHUAN_NVENC_SUBFRAME", v),
+                None => remove_env("YUNHUAN_NVENC_SUBFRAME"),
             }
             let mut enc = NvencCudaEncoder::open(
                 Codec::H265,
@@ -3861,8 +3861,8 @@ mod tests {
             }
         );
 
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
     }
 
     /// ON-HARDWARE — **what is the real split ceiling on this GPU?** Feeds WP1.1: we want to use
@@ -3890,13 +3890,13 @@ mod tests {
         const WARMUP: u32 = 8;
         const MEASURED: u32 = 24;
 
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "0");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "0");
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         let frames: Vec<CapturedFrame> = (0..4).map(|i| nv12_frame(W, H, i)).collect();
 
         // → (requested mode, mode actually opened, p50 µs, engines the driver reports)
         let run = |split: &str| -> (u32, u128, i32) {
-            set_env("PUNKTFUNK_SPLIT_ENCODE", split);
+            set_env("YUNHUAN_SPLIT_ENCODE", split);
             let mut enc = NvencCudaEncoder::open(
                 Codec::H265,
                 PixelFormat::Nv12,
@@ -3968,8 +3968,8 @@ mod tests {
              HONOURED but no faster than DISABLE was accepted and did nothing."
         );
 
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
     }
 
     /// ON-HARDWARE — the live split arbitration end to end (WP3). Opens a 4K session that the
@@ -3991,9 +3991,9 @@ mod tests {
         const H: u32 = 2160;
         let disable = nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_DISABLE_MODE as u32;
 
-        set_env("PUNKTFUNK_NVENC_SPLIT_ARBITRATE", "1");
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "0");
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
+        set_env("YUNHUAN_NVENC_SPLIT_ARBITRATE", "1");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "0");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
 
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         let frames: Vec<CapturedFrame> = (0..4).map(|i| nv12_frame(W, H, i)).collect();
@@ -4061,8 +4061,8 @@ mod tests {
             max_forced_split_mode(enc_engines)
         );
 
-        remove_env("PUNKTFUNK_NVENC_SPLIT_ARBITRATE");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_NVENC_SPLIT_ARBITRATE");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
         // The verdict cache is process-global: leaving this session's result in it would steer
         // every later test that opens the same config with the split env unset (the D5 legs do
         // exactly that).
@@ -4102,14 +4102,14 @@ mod tests {
             })
             .unwrap_or((3840, 2160, 60));
 
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "0");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "0");
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         // 10-bit input: the packed 2:10:10:10 PQ path is how a Main10 session is actually fed here
         // (`bit_depth`/`hdr` are DERIVED from the input format, never trusted from the args).
         let frames: Vec<CapturedFrame> = (0..4).map(|i| rgb10_frame(w, h, i)).collect();
 
         let run = |split: &str| -> (u128, u8, usize) {
-            set_env("PUNKTFUNK_SPLIT_ENCODE", split);
+            set_env("YUNHUAN_SPLIT_ENCODE", split);
             let mut enc = NvencCudaEncoder::open(
                 Codec::H265,
                 PixelFormat::X2Rgb10,
@@ -4173,8 +4173,8 @@ mod tests {
             }
         );
 
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
     }
 
     /// ON-HARDWARE — **THE BITS/FRAME CURVE**, the measurement this whole programme has been blind
@@ -4206,7 +4206,7 @@ mod tests {
             })
             .unwrap_or((3840, 2160, 60));
 
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "0");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "0");
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         // Sweep CONTENT DETAIL, not nominal bitrate. Pure noise is incompressible, so a low
         // bitrate target simply overshoots (measured: 719 KB/AU against a 104 KB quota) and every
@@ -4223,7 +4223,7 @@ mod tests {
             let frames: Vec<CapturedFrame> =
                 (0..4).map(|i| noise_nv12_frame(w, h, i, block)).collect();
             let run = |split: &str| -> (u128, usize) {
-                set_env("PUNKTFUNK_SPLIT_ENCODE", split);
+                set_env("YUNHUAN_SPLIT_ENCODE", split);
                 let mut enc = NvencCudaEncoder::open(
                     Codec::H265,
                     PixelFormat::Nv12,
@@ -4266,8 +4266,8 @@ mod tests {
             );
         }
 
-        remove_env("PUNKTFUNK_SPLIT_ENCODE");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_SPLIT_ENCODE");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
     }
 
     /// A pre-session RFI request and nonsense ranges all correctly decline (→ caller forces IDR).
@@ -4599,7 +4599,7 @@ mod tests {
         const H: u32 = 720;
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         if async_retrieve_env() == Some(false) {
-            println!("skipped: PUNKTFUNK_NVENC_ASYNC=0 vetoes the escalation");
+            println!("skipped: YUNHUAN_NVENC_ASYNC=0 vetoes the escalation");
             return;
         }
         let mut enc = NvencCudaEncoder::open(
@@ -4659,8 +4659,8 @@ mod tests {
     }
 
     /// ON-HARDWARE (RTX box `.21`), MEASUREMENT probe for latency plan §7 LN1 — answers the
-    /// go/no-go question for sub-frame slice output: with `PUNKTFUNK_NVENC_SLICES=4` +
-    /// `PUNKTFUNK_NVENC_SUBFRAME=1`, do slices become READABLE incrementally while the frame is
+    /// go/no-go question for sub-frame slice output: with `YUNHUAN_NVENC_SLICES=4` +
+    /// `YUNHUAN_NVENC_SUBFRAME=1`, do slices become READABLE incrementally while the frame is
     /// still encoding (and with what spacing), or does the driver only publish them at frame
     /// completion? Spins `lock_bitstream(doNotWait)` against the in-flight bitstream and prints a
     /// `(t_us, numSlices, bytes)` timeline. Asserts only the config half (4 slices materialize);
@@ -4674,12 +4674,12 @@ mod tests {
         struct EnvGuard;
         impl Drop for EnvGuard {
             fn drop(&mut self) {
-                remove_env("PUNKTFUNK_NVENC_SLICES");
-                remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+                remove_env("YUNHUAN_NVENC_SLICES");
+                remove_env("YUNHUAN_NVENC_SUBFRAME");
             }
         }
-        set_env("PUNKTFUNK_NVENC_SLICES", "4");
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "1");
+        set_env("YUNHUAN_NVENC_SLICES", "4");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "1");
         let _guard = EnvGuard;
 
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
@@ -4758,7 +4758,7 @@ mod tests {
         let last = timeline.last().expect("at least one sample");
         assert_eq!(
             last.2, 4,
-            "4 slices must materialize (PUNKTFUNK_NVENC_SLICES=4 + subframe readback armed)"
+            "4 slices must materialize (YUNHUAN_NVENC_SLICES=4 + subframe readback armed)"
         );
         // One more frame end-to-end for session health.
         let frame = nv12_frame(W, H, 2);
@@ -4786,8 +4786,8 @@ mod tests {
         const W: u32 = 1920;
         const H: u32 = 1080;
         // Defaults under test — make sure another test's knobs aren't leaking in.
-        remove_env("PUNKTFUNK_NVENC_SLICES");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_NVENC_SLICES");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
 
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         let mut enc = NvencCudaEncoder::open(
@@ -4882,8 +4882,8 @@ mod tests {
         const W: u32 = 1920;
         const H: u32 = 1080;
         // The ceiling under test is the negotiated one, not the operator override.
-        remove_env("PUNKTFUNK_NVENC_SLICES");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        remove_env("YUNHUAN_NVENC_SLICES");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
         let mut enc = NvencCudaEncoder::open(
             Codec::H265,
@@ -4915,7 +4915,7 @@ mod tests {
         }
     }
 
-    /// ON-HARDWARE (RTX box `.21`): the Phase-3 default-on ESCAPES — `PUNKTFUNK_NVENC_SLICES=1`
+    /// ON-HARDWARE (RTX box `.21`): the Phase-3 default-on ESCAPES — `YUNHUAN_NVENC_SLICES=1`
     /// must fully disarm chunked poll (and `poll_chunk` degrades
     /// to exactly one self-closing whole-AU chunk (the default-path contract every non-chunked
     /// session shares). Run with `--test-threads=1` (env vars are process-global).
@@ -4927,22 +4927,22 @@ mod tests {
         struct EnvGuard;
         impl Drop for EnvGuard {
             fn drop(&mut self) {
-                remove_env("PUNKTFUNK_NVENC_SLICES");
-                remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+                remove_env("YUNHUAN_NVENC_SLICES");
+                remove_env("YUNHUAN_NVENC_SUBFRAME");
             }
         }
         let _guard = EnvGuard;
         pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
 
         // Escape 1: explicit single slice — no boundaries to cut, chunked poll disarmed.
-        set_env("PUNKTFUNK_NVENC_SLICES", "1");
-        remove_env("PUNKTFUNK_NVENC_SUBFRAME");
+        set_env("YUNHUAN_NVENC_SLICES", "1");
+        remove_env("YUNHUAN_NVENC_SUBFRAME");
         let mut enc = open_h265();
         let frame = nv12_frame(W, H, 0);
         enc.submit_indexed(&frame, 0).expect("submit");
         assert!(
             !enc.supports_chunked_poll(),
-            "PUNKTFUNK_NVENC_SLICES=1 → chunked poll must not arm"
+            "YUNHUAN_NVENC_SLICES=1 → chunked poll must not arm"
         );
         let c = enc
             .poll_chunk()
@@ -4959,14 +4959,14 @@ mod tests {
 
         // Escape 2: sub-frame readback vetoed — slices stay (default 4) but chunked poll
         // disarms and the plain poll path carries the session.
-        remove_env("PUNKTFUNK_NVENC_SLICES");
-        set_env("PUNKTFUNK_NVENC_SUBFRAME", "0");
+        remove_env("YUNHUAN_NVENC_SLICES");
+        set_env("YUNHUAN_NVENC_SUBFRAME", "0");
         let mut enc = open_h265();
         let frame = nv12_frame(W, H, 0);
         enc.submit_indexed(&frame, 0).expect("submit");
         assert!(
             !enc.supports_chunked_poll(),
-            "PUNKTFUNK_NVENC_SUBFRAME=0 → chunked poll must not arm"
+            "YUNHUAN_NVENC_SUBFRAME=0 → chunked poll must not arm"
         );
         let au = enc.poll().expect("poll").expect("AU");
         assert!(au.keyframe && !au.data.is_empty());

@@ -14,7 +14,7 @@
 //! **What is deliberately NOT here (and must stay a live `env::var` read):**
 //! - **Runtime-mutated session vars.** On Linux, `crate::vdisplay::apply_session_env` rewrites the process
 //!   env on *every connect* so one host follows a Bazzite box across Gaming↔Desktop: `WAYLAND_DISPLAY`,
-//!   `XDG_CURRENT_DESKTOP`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, and the *derived* `PUNKTFUNK_*`
+//!   `XDG_CURRENT_DESKTOP`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, and the *derived* `YUNHUAN_*`
 //!   vars `INPUT_BACKEND`, `GAMESCOPE_SESSION`/`GAMESCOPE_NODE`, `KWIN_VIRTUAL_PRIMARY`,
 //!   `MUTTER_VIRTUAL_PRIMARY`, `FORCE_SHM` (+ `GAMESCOPE_APP` on the launch path). Parsing these once would
 //!   freeze them at startup and silently break session-following — they are NOT constant.
@@ -23,9 +23,9 @@
 //!   punktfunk/1 `Option`/clamp-90), `VIDEO_DROP`, `VBV_FRAMES`, `SPLIT_ENCODE`, `PACE_BURST_KB`, the
 //!   `capture/dxgi.rs` timing knobs, the `*_LIVE` test gates.
 //! - **Path / genuinely-dynamic reads**: the config-dir resolution, `PATH` executable search, the
-//!   env-forward-to-child loop, `PUNKTFUNK_MGMT_TOKEN`, `PUNKTFUNK_HOST_CMD`, `PUNKTFUNK_RENDER_NODE`.
+//!   env-forward-to-child loop, `YUNHUAN_MGMT_TOKEN`, `YUNHUAN_HOST_CMD`, `YUNHUAN_RENDER_NODE`.
 //!
-//! `PUNKTFUNK_ZEROCOPY` note: this field is a **tri-state override** (`None` = unset). Unset defers to
+//! `YUNHUAN_ZEROCOPY` note: this field is a **tri-state override** (`None` = unset). Unset defers to
 //! the per-vendor default in `encode/ffmpeg_win.rs::zerocopy_enabled` (AMF on — on-glass validated
 //! 2026-07-06; QSV off until validated on Intel glass); an explicit value forces it (`0|false|off|no`
 //! = off, anything else = on, so the old presence-style `=1` keeps working). The Linux `zerocopy`
@@ -33,7 +33,7 @@
 //! share a name; do NOT conflate them.
 #![forbid(unsafe_code)]
 
-/// Which keyboard LAYOUT the box is configured for. Not a `PUNKTFUNK_*` knob — it is read from
+/// Which keyboard LAYOUT the box is configured for. Not a `YUNHUAN_*` knob — it is read from
 /// what `localectl` recorded — but it is host configuration every input path needs (the injector
 /// compiles its keymap from it; the gamescope backend hands it to the session it launches), and it
 /// lives here so both can reach it without either crate depending on the other.
@@ -41,7 +41,7 @@ pub mod layout;
 
 use std::sync::OnceLock;
 
-/// Whether a `PUNKTFUNK_*` env var reads as ON, or `None` when it is unset — the host's
+/// Whether a `YUNHUAN_*` env var reads as ON, or `None` when it is unset — the host's
 /// **explicit-off** grammar: `0` / `false` / `off` / `no` (trimmed, case-insensitive) are off and ANY
 /// other value is on, so a presence-style `=1` keeps working. Every "default ON" knob below shares
 /// it.
@@ -49,7 +49,7 @@ use std::sync::OnceLock;
 /// Exported because callers in other crates need the SAME grammar. A hand-rolled
 /// `var(k).as_deref() != Ok("0")` accepts `"0 "` (trailing space, trivially produced by a systemd
 /// drop-in or a shell heredoc) and `"false"` as ON — the bug class of ed525c4c, and the reason
-/// `PUNKTFUNK_PIPEWIRE_NV12` in pf-capture now routes through here.
+/// `YUNHUAN_PIPEWIRE_NV12` in pf-capture now routes through here.
 ///
 /// Note this is deliberately NOT the grammar `pf-zerocopy` uses for its own flags (truthy:
 /// `1|true|yes|on`, everything else off) — see the module docs: independent features that share a
@@ -65,8 +65,8 @@ pub fn env_on(name: &str) -> Option<bool> {
 
 /// Where desktop audio should be audible — which decides the render endpoint the loopback captures.
 ///
-/// Supersedes the two env-only knobs that used to encode this (`PUNKTFUNK_HOST_AUDIO`,
-/// `PUNKTFUNK_KEEP_DEFAULT`), which stay honoured as back-compat spellings so nobody's `host.env`
+/// Supersedes the two env-only knobs that used to encode this (`YUNHUAN_HOST_AUDIO`,
+/// `YUNHUAN_KEEP_DEFAULT`), which stay honoured as back-compat spellings so nobody's `host.env`
 /// breaks. Named modes exist because "which endpoint do we capture" is a routing decision an
 /// operator has to be able to make deliberately — the 2026-08-03 field report is what happens when
 /// the only way to express it is an undocumented environment variable.
@@ -78,19 +78,19 @@ pub enum AudioOutputMode {
     #[default]
     ClientOnly,
     /// Prefer real hardware: audio plays on the host as well as the client. The old
-    /// `PUNKTFUNK_HOST_AUDIO=1`.
+    /// `YUNHUAN_HOST_AUDIO=1`.
     HostAndClient,
     /// Touch nothing — capture whatever the operator's own default playback device is, and never
-    /// write the default-device policy. The old `PUNKTFUNK_KEEP_DEFAULT=1`.
+    /// write the default-device policy. The old `YUNHUAN_KEEP_DEFAULT=1`.
     FollowDefault,
 }
 
 impl AudioOutputMode {
-    /// `PUNKTFUNK_AUDIO_OUTPUT_MODE` wins; otherwise fall back to the legacy flags, `follow_default`
+    /// `YUNHUAN_AUDIO_OUTPUT_MODE` wins; otherwise fall back to the legacy flags, `follow_default`
     /// first (it is the more restrictive promise — "do not touch my devices" must not be overridden
-    /// by a stale `PUNKTFUNK_HOST_AUDIO` in the same `host.env`).
+    /// by a stale `YUNHUAN_HOST_AUDIO` in the same `host.env`).
     fn from_env() -> AudioOutputMode {
-        if let Ok(raw) = std::env::var("PUNKTFUNK_AUDIO_OUTPUT_MODE")
+        if let Ok(raw) = std::env::var("YUNHUAN_AUDIO_OUTPUT_MODE")
             && !raw.trim().is_empty()
         {
             if let Some(m) = AudioOutputMode::parse(&raw) {
@@ -98,14 +98,14 @@ impl AudioOutputMode {
             }
             // Never silently fall through to a different routing than the operator asked for.
             eprintln!(
-                "punktfunk: PUNKTFUNK_AUDIO_OUTPUT_MODE={raw:?} is not one of \
+                "punktfunk: YUNHUAN_AUDIO_OUTPUT_MODE={raw:?} is not one of \
                  client_only/host_and_client/follow_default — using client_only"
             );
         }
-        if std::env::var_os("PUNKTFUNK_KEEP_DEFAULT").is_some() {
+        if std::env::var_os("YUNHUAN_KEEP_DEFAULT").is_some() {
             return AudioOutputMode::FollowDefault;
         }
-        if std::env::var_os("PUNKTFUNK_HOST_AUDIO").is_some() {
+        if std::env::var_os("YUNHUAN_HOST_AUDIO").is_some() {
             return AudioOutputMode::HostAndClient;
         }
         AudioOutputMode::ClientOnly
@@ -144,13 +144,13 @@ impl AudioOutputMode {
 /// derived `Debug` impl, so the parser can stay a single platform-neutral function.
 #[derive(Debug, Clone, Default)]
 pub struct HostConfig {
-    /// `PUNKTFUNK_HOST_NAME` — the name this host shows up under in Moonlight (the serverinfo
+    /// `YUNHUAN_HOST_NAME` — the name this host shows up under in Moonlight (the serverinfo
     /// `<hostname>` element) and in Punktfunk's own clients (the mDNS service *instance* name both
     /// adverts carry). Unset/blank = the machine's own hostname, which is what it always was. Free
     /// text ("Living Room PC"); the DNS-level `<label>.local.` target keeps using a sanitized
     /// machine-safe label, so a spacey display name can't produce an invalid mDNS record.
     pub host_name: Option<String>,
-    /// `PUNKTFUNK_MGMT_BIND` — the management API's listen address (`IP:PORT`), equivalent to the
+    /// `YUNHUAN_MGMT_BIND` — the management API's listen address (`IP:PORT`), equivalent to the
     /// `--mgmt-bind` CLI flag, which still wins when both are given. Unset = `0.0.0.0:47990`.
     ///
     /// This exists so moving the port SURVIVES: `--mgmt-bind` lives in a unit file / service
@@ -163,7 +163,7 @@ pub struct HostConfig {
     /// parse-once-from-env layer, and `main.rs` owns turning a bad value into the same
     /// `bad --mgmt-bind (want IP:PORT)` error the flag produces, from one place.
     pub mgmt_bind: Option<String>,
-    /// `PUNKTFUNK_NATIVE_PORT` — the native punktfunk/1 (QUIC) control port, equivalent to the
+    /// `YUNHUAN_NATIVE_PORT` — the native punktfunk/1 (QUIC) control port, equivalent to the
     /// `--native-port` CLI flag, which still wins. Unset = 9777.
     ///
     /// Same survives-an-upgrade argument as [`Self::mgmt_bind`]: `--native-port` lives in an
@@ -174,45 +174,45 @@ pub struct HostConfig {
     /// Raw string, parsed in `main.rs`, for the same reason as `mgmt_bind`: a typo'd port must be a
     /// startup ERROR, not a silent fall back to 9777 while the operator believes they moved it.
     pub native_port: Option<String>,
-    /// `PUNKTFUNK_GAMESTREAM` — enable the GameStream/Moonlight-compat planes (nvhttp pairing,
+    /// `YUNHUAN_GAMESTREAM` — enable the GameStream/Moonlight-compat planes (nvhttp pairing,
     /// RTSP, ENet control, `_nvstream` mDNS) from `host.env`, equivalent to the `--gamestream`
     /// CLI flag (either source turns it on). **Default OFF** — the secure native-only host: the
     /// compat planes carry plain-HTTP pairing + the legacy GCM-nonce path (security-review
     /// #5/#9), so stock-Moonlight support is opt-in on every route, and the packaged units ship
     /// without the flag so this knob is how a package user opts in.
     pub gamestream: bool,
-    /// `PUNKTFUNK_ENCODER` — explicit encoder-backend override (lowercased; empty = auto-detect by GPU vendor).
+    /// `YUNHUAN_ENCODER` — explicit encoder-backend override (lowercased; empty = auto-detect by GPU vendor).
     pub encoder_pref: String,
-    /// `PUNKTFUNK_RENDER_ADAPTER` — discrete render-GPU pin by description substring (`Some` even when empty:
+    /// `YUNHUAN_RENDER_ADAPTER` — discrete render-GPU pin by description substring (`Some` even when empty:
     /// the empty string still counts as "set" for the presence checks, and the value reader filters it).
     pub render_adapter: Option<String>,
-    /// `PUNKTFUNK_IDD_DEPTH` — IDD-push pipeline depth override (default 2; the call site clamps to its `OUT_RING`).
+    /// `YUNHUAN_IDD_DEPTH` — IDD-push pipeline depth override (default 2; the call site clamps to its `OUT_RING`).
     pub idd_depth: usize,
-    /// `PUNKTFUNK_ZEROCOPY` — Windows D3D11 zero-copy encode input override. `None` (unset) defers to
+    /// `YUNHUAN_ZEROCOPY` — Windows D3D11 zero-copy encode input override. `None` (unset) defers to
     /// the per-vendor default (AMF on, QSV off — see module docs and `encode/ffmpeg_win.rs`).
     pub zerocopy: Option<bool>,
-    /// `PUNKTFUNK_10BIT` — host policy gate for 10-bit encode (HEVC Main10 / AV1 10-bit).
+    /// `YUNHUAN_10BIT` — host policy gate for 10-bit encode (HEVC Main10 / AV1 10-bit).
     /// **Default ON** (since 10-bit went probe-gated end-to-end, 2026-07-16): the host merely
     /// *allows* 10-bit — a session only becomes 10-bit when the client advertised `VIDEO_CAP_10BIT`
     /// (behind its HDR setting + display-capability gate), the codec supports it (HEVC/AV1), and
     /// the GPU/backend passed the encode probe (`can_encode_10bit`) — otherwise 8-bit SDR.
-    /// `PUNKTFUNK_10BIT=0`/`false`/`off`/`no` disables. Independent of `four_four_four` (depth vs chroma).
+    /// `YUNHUAN_10BIT=0`/`false`/`off`/`no` disables. Independent of `four_four_four` (depth vs chroma).
     pub ten_bit: bool,
-    /// `PUNKTFUNK_444` — host policy gate for full-chroma HEVC 4:4:4 (Range Extensions).
+    /// `YUNHUAN_444` — host policy gate for full-chroma HEVC 4:4:4 (Range Extensions).
     /// **Default ON** (since the pipeline went zero-copy + honest end-to-end, 2026-07-10): the
     /// host merely *allows* 4:4:4 — a session only becomes 4:4:4 when the client explicitly
     /// advertised it (a client-side setting, default OFF), the codec is HEVC, the capture can
     /// deliver full chroma, and the GPU/driver passed the encode probe — otherwise 4:2:0.
-    /// `PUNKTFUNK_444=0`/`false`/`off`/`no` disables. Independent of `ten_bit` (chroma vs depth).
+    /// `YUNHUAN_444=0`/`false`/`off`/`no` disables. Independent of `ten_bit` (chroma vs depth).
     pub four_four_four: bool,
-    /// `PUNKTFUNK_CHACHA20` — host policy gate for the negotiated ChaCha20-Poly1305 session
+    /// `YUNHUAN_CHACHA20` — host policy gate for the negotiated ChaCha20-Poly1305 session
     /// cipher (design/chacha20-session-cipher.md). **Default ON** (pure rollout safety — perf-only,
     /// both AEADs are full-strength): the host merely *allows* it — a session only seals with
     /// ChaCha when the client advertised `VIDEO_CAP_CHACHA20` (set by soft-AES armv7 clients,
     /// e.g. webOS TVs, whose GCM decrypt caps at ~100 Mbps); everyone else stays AES-128-GCM.
-    /// `PUNKTFUNK_CHACHA20=0`/`false`/`off`/`no` disables.
+    /// `YUNHUAN_CHACHA20=0`/`false`/`off`/`no` disables.
     pub chacha20: bool,
-    /// `PUNKTFUNK_AUDIO_OUTPUT_MODE` — where desktop audio should be audible, and therefore which
+    /// `YUNHUAN_AUDIO_OUTPUT_MODE` — where desktop audio should be audible, and therefore which
     /// render endpoint the loopback captures (`client_only` / `host_and_client` / `follow_default`).
     ///
     /// A first-class setting because the 2026-08-03 field report needed one: the default
@@ -220,26 +220,26 @@ pub struct HostConfig {
     /// endpoint for 25 sessions, and the only way to change it was an undocumented environment
     /// variable. See [`AudioOutputMode`].
     pub audio_output_mode: AudioOutputMode,
-    /// `PUNKTFUNK_AUDIO_QUALITY` — desktop-audio encode tier (`low` / `standard` / `high`; default
+    /// `YUNHUAN_AUDIO_QUALITY` — desktop-audio encode tier (`low` / `standard` / `high`; default
     /// `high`). Kept as the raw string here because the tier table lives in `punktfunk-core`, and
     /// this crate is deliberately dependency-free (see the crate doc). The audio thread resolves it
-    /// via `punktfunk_core::audio::AudioTier::parse` and warns on an unknown spelling rather than
+    /// via `yunhuan_core::audio::AudioTier::parse` and warns on an unknown spelling rather than
     /// silently downgrading someone's audio.
     pub audio_quality: Option<String>,
-    /// `PUNKTFUNK_AUDIO_REDUNDANCY` — force the redundant `0xD2` audio plane on or off. `None`
+    /// `YUNHUAN_AUDIO_REDUNDANCY` — force the redundant `0xD2` audio plane on or off. `None`
     /// (the default) = automatic: sent only to a client that asked for it, and only while the link
     /// is actually losing packets.
     pub audio_redundancy: Option<bool>,
-    /// `PUNKTFUNK_AUDIO_HIRES` — host policy gate for the lossless `0xD3` audio plane
+    /// `YUNHUAN_AUDIO_HIRES` — host policy gate for the lossless `0xD3` audio plane
     /// (44.1/48/88.2/96/176.4 kHz, 16/24-bit PCM, stereo through 7.1;
     /// `design/hi-res-audio.md` §10). The rate set lives in
-    /// [`punktfunk_core::audio::pcm::rate_is_supported`] and the channel count is decided by
+    /// [`yunhuan_core::audio::pcm::rate_is_supported`] and the channel count is decided by
     /// whether a frame fits a datagram, not by a list — so neither is restated here.
     ///
     /// **Default ON** (2026-08-17), explicit-off grammar — the same shape as `four_four_four`,
     /// `chacha20` and `ten_bit` above, and for the same reason: the host merely *allows* the plane,
     /// and the switch that decides any actual session is the CLIENT's, which is still default OFF.
-    /// `PUNKTFUNK_AUDIO_HIRES=0`/`false`/`off`/`no` disables.
+    /// `YUNHUAN_AUDIO_HIRES=0`/`false`/`off`/`no` disables.
     ///
     /// It used to be default OFF, on the argument that the plane costs **1.4–8.5 Mbps in stereo,
     /// up to 33.9 in 7.1**, rides QUIC datagrams OUTSIDE the ABR loop (§4.6) and is therefore
@@ -267,13 +267,13 @@ pub struct HostConfig {
     /// reversed with the default. It used to be "did anyone remember to turn this on"; it is now
     /// "did anyone turn it off".
     pub audio_hires: bool,
-    /// `PUNKTFUNK_PERF` — per-stage timing instrumentation.
+    /// `YUNHUAN_PERF` — per-stage timing instrumentation.
     pub perf: bool,
-    /// `PUNKTFUNK_VIDEO_SOURCE` — GameStream video source select. `virtual` (the default — a
+    /// `YUNHUAN_VIDEO_SOURCE` — GameStream video source select. `virtual` (the default — a
     /// per-client virtual output at the client's own mode) / `portal` (capture an existing
     /// monitor); anything else, including the literal `synthetic`, gets the test pattern.
     pub video_source: Option<String>,
-    /// `PUNKTFUNK_CAPTURE_MONITOR` — pin capture at a NAMED physical monitor (`DP-1`, `HDMI-A-2`),
+    /// `YUNHUAN_CAPTURE_MONITOR` — pin capture at a NAMED physical monitor (`DP-1`, `HDMI-A-2`),
     /// instead of creating a virtual display or taking whichever head the portal hands back. The
     /// point of the knob is an unattended host: a background `systemd --user` service has nobody to
     /// answer a chooser dialog, so the monitor has to be config, not a prompt. A name that matches
@@ -281,7 +281,7 @@ pub struct HostConfig {
     /// showing the wrong monitor is worse than showing none). Linux-only today; see
     /// `design/per-monitor-portal-capture.md`.
     pub capture_monitor: Option<String>,
-    /// `PUNKTFUNK_PORTAL_CURSOR_MODE` — `auto` (default) · `hidden` · `embedded` · `metadata`.
+    /// `YUNHUAN_PORTAL_CURSOR_MODE` — `auto` (default) · `hidden` · `embedded` · `metadata`.
     /// Pin the ScreenCast cursor mode the Linux portal backends PREFER, instead of the one the
     /// session negotiates (`metadata` when the client draws the pointer itself, `embedded`
     /// otherwise). The pin is a preference, not a command: it still runs through
@@ -290,16 +290,16 @@ pub struct HostConfig {
     /// sits next to. Exists for the backend that advertises a mode it implements badly, where
     /// negotiation has nothing to go on; `embedded` is the safe answer there.
     pub portal_cursor_mode: Option<String>,
-    /// `PUNKTFUNK_COMPOSITOR` — explicit compositor override (operator/CI/test). NOT the runtime-detected
+    /// `YUNHUAN_COMPOSITOR` — explicit compositor override (operator/CI/test). NOT the runtime-detected
     /// session — this one is a constant operator knob; `apply_session_env` never writes it.
     pub compositor: Option<String>,
-    /// `PUNKTFUNK_GAMEPAD` — client/operator virtual-pad backend preference (fed to `pick_gamepad`).
+    /// `YUNHUAN_GAMEPAD` — client/operator virtual-pad backend preference (fed to `pick_gamepad`).
     pub gamepad: Option<String>,
-    /// `PUNKTFUNK_VDISPLAY` — Windows virtual-display backend. The pf-vdisplay IddCx driver is now the only
+    /// `YUNHUAN_VDISPLAY` — Windows virtual-display backend. The pf-vdisplay IddCx driver is now the only
     /// backend (the legacy SudoVDA backend was removed), so this is currently informational — kept for the
     /// shipped `host.env` and as a forward seam if a second backend is ever added.
     pub vdisplay: Option<String>,
-    /// `PUNKTFUNK_STALL_PROBES` — run the Windows IDD-push capture's micro-probe engine (per-GPU
+    /// `YUNHUAN_STALL_PROBES` — run the Windows IDD-push capture's micro-probe engine (per-GPU
     /// fence probes, DWM tick/flush watchdogs, scanline + CPU sentinels — `idd_push/probes.rs`),
     /// the corroborating evidence legs on every stall report. Default ON while the
     /// interval-stutter field program runs; explicit-off grammar for perf-sensitive boxes — the
@@ -307,17 +307,17 @@ pub struct HostConfig {
     /// a 5 ms-cadence CPU sentinel). Off, stall lines still carry the driver telemetry + the ETW
     /// present/queue discriminator (cheap, session-filtered); only the probe legs read absent.
     pub stall_probes: bool,
-    /// `PUNKTFUNK_GAMESCOPE_STEAM` — force the bare headless gamescope spawn into its Steam
+    /// `YUNHUAN_GAMESCOPE_STEAM` — force the bare headless gamescope spawn into its Steam
     /// integration mode (`--steam`) for EVERY launch. A Steam title auto-enables `--steam` on its
     /// own regardless of this knob; it exists to force it on for non-Steam launches too. Managed
     /// gamescope-session-plus/SteamOS sessions own their own flags and do not consult this.
     pub gamescope_steam: bool,
-    /// `PUNKTFUNK_GAMESCOPE_GRAB_CURSOR` — add `--force-grab-cursor` to the bare headless gamescope
+    /// `YUNHUAN_GAMESCOPE_GRAB_CURSOR` — add `--force-grab-cursor` to the bare headless gamescope
     /// spawn for an actual game launch, forcing relative-mouse capture so FPS mouselook works over the
     /// injected pointer. Default OFF: it forces relative mode, which breaks absolute-pointer titles
     /// and menus, so it's opt-in per host until validated on-glass.
     pub gamescope_grab_cursor: bool,
-    /// `PUNKTFUNK_GAMESCOPE_SPLASH` — run the host's built-in splash client inside every bare
+    /// `YUNHUAN_GAMESCOPE_SPLASH` — run the host's built-in splash client inside every bare
     /// headless gamescope spawn. gamescope only composites (and only then pushes a PipeWire capture
     /// buffer) when a client paints, and a dedicated Steam launch paints NOTHING
     /// for the whole Steam bootstrap — so without the splash a fresh spawn's capture starves: format
@@ -325,19 +325,19 @@ pub struct HostConfig {
     /// starts over (the "fresh gamescope output never delivers frames" field failure). Default ON;
     /// explicit-off grammar (`=0` disables, the on-glass A/B + emergency escape hatch).
     pub gamescope_splash: bool,
-    /// `PUNKTFUNK_GAMESCOPE_HDR` — allow HDR (10-bit BT.2020 PQ) sessions on the gamescope
+    /// `YUNHUAN_GAMESCOPE_HDR` — allow HDR (10-bit BT.2020 PQ) sessions on the gamescope
     /// backend. Needs the punktfunk gamescope build (`packaging/gamescope`), which teaches
     /// gamescope's PipeWire node the 10-bit PQ capture formats; the host probes for it and stays
     /// SDR when it isn't installed, so this knob only decides whether HDR is *attempted*.
     ///
-    /// Default ON (explicit-off grammar, matching `PUNKTFUNK_10BIT`) since the post-0.22.3 flip:
+    /// Default ON (explicit-off grammar, matching `YUNHUAN_10BIT`) since the post-0.22.3 flip:
     /// the capability chain behind it (the `+pfhdr` banner probe, managed spawn, the client's
     /// 10-bit cap, the per-source downgrade latch) keeps a stock-gamescope box on today's 8-bit
     /// path, so the knob's remaining job is the emergency escape hatch — an operator who hits a
     /// bad interaction sets `=0` and the gamescope backend is exactly the old SDR path again,
     /// spawn flags included.
     pub gamescope_hdr: bool,
-    /// `PUNKTFUNK_GAMESCOPE_SDR_NITS` — the luminance SDR content is mapped to inside the PQ
+    /// `YUNHUAN_GAMESCOPE_SDR_NITS` — the luminance SDR content is mapped to inside the PQ
     /// container of an HDR gamescope session (gamescope's `--hdr-sdr-content-nits`).
     /// An HDR stream carries the desktop, the Steam overlay and any SDR game through the same PQ
     /// encode, so this is the knob that decides how bright "white" looks on the client's panel.
@@ -345,7 +345,7 @@ pub struct HostConfig {
     /// NOT gamescope's own default of 400, which sits nearly a stop above it. See `pf-vdisplay`'s
     /// `SDR_REFERENCE_WHITE_NITS` for why the host pins this rather than letting it float.
     pub gamescope_sdr_nits: Option<u32>,
-    /// `PUNKTFUNK_GAMESCOPE_BIND` — may the host bind the patched gamescope over
+    /// `YUNHUAN_GAMESCOPE_BIND` — may the host bind the patched gamescope over
     /// `/usr/bin/gamescope` inside the session unit's mount namespace? That redirect is the ONLY
     /// lever left on a distro whose `gamescope-session-plus` hardcodes that absolute path and
     /// reads `GAMESCOPE_BIN` nowhere (Nobara) — see `pf-vdisplay`'s `gamescope.rs`.
@@ -366,7 +366,7 @@ pub struct HostConfig {
     ///   `sessions.d` fragment presetting `GAMESCOPECMD`). It does NOT override the runtime
     ///   backstop: a session that fails with the redirect armed still disarms it.
     pub gamescope_bind: Option<bool>,
-    /// `PUNKTFUNK_GAMESCOPE_REFRESH_RATES` — extra refresh rates (Hz, comma-separated) a gamescope
+    /// `YUNHUAN_GAMESCOPE_REFRESH_RATES` — extra refresh rates (Hz, comma-separated) a gamescope
     /// session offers its clients on top of the one it runs at, e.g. `60,90,120`.
     ///
     /// A headless gamescope has no EDID, so it cannot work out what else its display could run at:
@@ -378,22 +378,22 @@ pub struct HostConfig {
     /// Empty (the default) = advertise only the negotiated rate. Ignored on a stock gamescope,
     /// which has no flag to take it.
     pub gamescope_refresh_rates: Vec<u32>,
-    /// `PUNKTFUNK_RECOVER_SESSION_CMD` — operator hook fired (debounced) when a client connects while NO
+    /// `YUNHUAN_RECOVER_SESSION_CMD` — operator hook fired (debounced) when a client connects while NO
     /// graphical session is live for this uid: the state a compositor crash leaves behind (gnome-shell
     /// SIGSEGV → GDM greeter, whose auto-login is once-per-boot, so the box would otherwise need a walk-up
     /// or reboot). Typically `sudo -n systemctl restart gdm` with a matching NOPASSWD sudoers rule, or
     /// `systemctl restart display-manager` under a polkit rule — with auto-login enabled the restart brings
     /// the desktop back and the client's retry lands in it. Unset/empty = disabled (the default).
     pub recover_session_cmd: Option<String>,
-    /// `PUNKTFUNK_ON_CONNECT_CMD` — zero-config mirror of a `client.connected` hook
+    /// `YUNHUAN_ON_CONNECT_CMD` — zero-config mirror of a `client.connected` hook
     /// (`crate::hooks`): fired detached with the event JSON on stdin + `PF_EVENT_*` env when a
     /// client connects, on either plane. The full hook surface (filters, webhooks, debounce)
     /// lives in `hooks.json`. Unset/empty = disabled (the default).
     pub on_connect_cmd: Option<String>,
-    /// `PUNKTFUNK_ON_DISCONNECT_CMD` — the `client.disconnected` sibling of
+    /// `YUNHUAN_ON_DISCONNECT_CMD` — the `client.disconnected` sibling of
     /// [`Self::on_connect_cmd`].
     pub on_disconnect_cmd: Option<String>,
-    /// `PUNKTFUNK_MAX_FPS` — frame limiter for the GAME. `None` (unset, `0`, or unparseable) =
+    /// `YUNHUAN_MAX_FPS` — frame limiter for the GAME. `None` (unset, `0`, or unparseable) =
     /// no limit, the default and what every existing host does.
     ///
     /// This caps how fast the compositor lets the game render; it does **not** touch the session.
@@ -411,7 +411,7 @@ pub struct HostConfig {
     /// output's rate, so everything gamescope composites moves at it, not the game alone — under
     /// gamescope there is only the one output. Values are clamped into 1..=240.
     pub max_fps: Option<u32>,
-    /// `PUNKTFUNK_VDISPLAY_HZ_MULT` — run the VIRTUAL DISPLAY at this multiple of the session's
+    /// `YUNHUAN_VDISPLAY_HZ_MULT` — run the VIRTUAL DISPLAY at this multiple of the session's
     /// frame rate while the stream stays paced at the session rate. Default 1 (off); 2 is the
     /// interesting one, hence the name this shipped under.
     ///
@@ -435,77 +435,77 @@ impl HostConfig {
         // String value: `var(k).ok()` — `Some` (possibly empty) when set with valid UTF-8, else `None`.
         let val = |k: &str| std::env::var(k).ok();
         Self {
-            // (`PUNKTFUNK_IDD_PUSH` was removed: IDD-push is the sole Windows capture path, so the knob
+            // (`YUNHUAN_IDD_PUSH` was removed: IDD-push is the sole Windows capture path, so the knob
             // only split dispatch — capture ignored it while the vdisplay manager obeyed it, and `=0`
             // produced dead-swap-chain reuse on reconnect. A stale setting in an old host.env is ignored.)
-            host_name: val("PUNKTFUNK_HOST_NAME")
+            host_name: val("YUNHUAN_HOST_NAME")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             // Blank-is-unset, like `host_name` above: an operator who comments a value out by
-            // emptying it (`PUNKTFUNK_MGMT_BIND=`) means "default", not "parse the empty string".
-            mgmt_bind: val("PUNKTFUNK_MGMT_BIND")
+            // emptying it (`YUNHUAN_MGMT_BIND=`) means "default", not "parse the empty string".
+            mgmt_bind: val("YUNHUAN_MGMT_BIND")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            native_port: val("PUNKTFUNK_NATIVE_PORT")
+            native_port: val("YUNHUAN_NATIVE_PORT")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             // Default OFF, explicit-on grammar: the Moonlight-compat planes are opt-in
             // everywhere (see the field doc); `--gamestream` on the CLI also turns them on.
-            gamestream: env_on("PUNKTFUNK_GAMESTREAM").unwrap_or(false),
-            encoder_pref: std::env::var("PUNKTFUNK_ENCODER")
+            gamestream: env_on("YUNHUAN_GAMESTREAM").unwrap_or(false),
+            encoder_pref: std::env::var("YUNHUAN_ENCODER")
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
-            render_adapter: val("PUNKTFUNK_RENDER_ADAPTER"),
-            idd_depth: val("PUNKTFUNK_IDD_DEPTH")
+            render_adapter: val("YUNHUAN_RENDER_ADAPTER"),
+            idd_depth: val("YUNHUAN_IDD_DEPTH")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(2),
-            zerocopy: env_on("PUNKTFUNK_ZEROCOPY"),
+            zerocopy: env_on("YUNHUAN_ZEROCOPY"),
             // Default ON, explicit-off grammar (mirrors `four_four_four`: the client's HDR setting
             // is the real per-session switch; the encode probe keeps incapable GPUs honest at 8-bit).
-            ten_bit: env_on("PUNKTFUNK_10BIT").unwrap_or(true),
+            ten_bit: env_on("YUNHUAN_10BIT").unwrap_or(true),
             // Default ON, explicit-off grammar (the client's own 4:4:4 setting — default OFF —
             // is the real switch; see the field doc).
-            four_four_four: env_on("PUNKTFUNK_444").unwrap_or(true),
+            four_four_four: env_on("YUNHUAN_444").unwrap_or(true),
             // Default ON, explicit-off grammar (the client's VIDEO_CAP_CHACHA20 bit is the real
             // per-session switch; see the field doc).
-            chacha20: env_on("PUNKTFUNK_CHACHA20").unwrap_or(true),
+            chacha20: env_on("YUNHUAN_CHACHA20").unwrap_or(true),
             audio_output_mode: AudioOutputMode::from_env(),
-            audio_quality: val("PUNKTFUNK_AUDIO_QUALITY").map(|s| s.trim().to_lowercase()),
-            audio_redundancy: env_on("PUNKTFUNK_AUDIO_REDUNDANCY"),
+            audio_quality: val("YUNHUAN_AUDIO_QUALITY").map(|s| s.trim().to_lowercase()),
+            audio_redundancy: env_on("YUNHUAN_AUDIO_REDUNDANCY"),
             // Default ON, explicit-off grammar (the client's CLIENT_CAP_AUDIO_HIRES bit — and the
             // audio-format row its user picked — is the real per-session switch; the §8.4 gate's
             // capture, bandwidth and datagram conditions are what keep a modest link safe, not
             // this. See the field doc for why it stopped being opt-in).
-            audio_hires: env_on("PUNKTFUNK_AUDIO_HIRES").unwrap_or(true),
-            perf: flag("PUNKTFUNK_PERF"),
+            audio_hires: env_on("YUNHUAN_AUDIO_HIRES").unwrap_or(true),
+            perf: flag("YUNHUAN_PERF"),
             // Default ON while the interval-stutter field program runs (see the field doc).
-            stall_probes: env_on("PUNKTFUNK_STALL_PROBES").unwrap_or(true),
+            stall_probes: env_on("YUNHUAN_STALL_PROBES").unwrap_or(true),
             // Defaults to `virtual` — the flagship per-client virtual output. It used to be unset,
             // which fell through to the synthetic test pattern: fine for a dev box that always has
             // a host.env, wrong for a packaged install, whose unit no longer requires that file at
             // all. `synthetic` is still reachable by naming it (any unrecognised value lands there).
-            video_source: val("PUNKTFUNK_VIDEO_SOURCE").or_else(|| Some("virtual".to_string())),
-            // Trimmed + emptied-to-None: `PUNKTFUNK_CAPTURE_MONITOR=` in a host.env means "not
+            video_source: val("YUNHUAN_VIDEO_SOURCE").or_else(|| Some("virtual".to_string())),
+            // Trimmed + emptied-to-None: `YUNHUAN_CAPTURE_MONITOR=` in a host.env means "not
             // set", not "match the monitor named empty string".
-            capture_monitor: val("PUNKTFUNK_CAPTURE_MONITOR")
+            capture_monitor: val("YUNHUAN_CAPTURE_MONITOR")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            // Same emptied-to-None rule: a bare `PUNKTFUNK_PORTAL_CURSOR_MODE=` left in a host.env
+            // Same emptied-to-None rule: a bare `YUNHUAN_PORTAL_CURSOR_MODE=` left in a host.env
             // means "not set", not an unrecognised value to warn about. The spellings are parsed
             // (and warned about) at the use site, `pf-vdisplay`'s `portal_cursor::want`.
-            portal_cursor_mode: val("PUNKTFUNK_PORTAL_CURSOR_MODE")
+            portal_cursor_mode: val("YUNHUAN_PORTAL_CURSOR_MODE")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            compositor: val("PUNKTFUNK_COMPOSITOR"),
-            gamepad: val("PUNKTFUNK_GAMEPAD"),
-            vdisplay: val("PUNKTFUNK_VDISPLAY"),
-            gamescope_steam: val("PUNKTFUNK_GAMESCOPE_STEAM").is_some_and(|s| {
+            compositor: val("YUNHUAN_COMPOSITOR"),
+            gamepad: val("YUNHUAN_GAMEPAD"),
+            vdisplay: val("YUNHUAN_VDISPLAY"),
+            gamescope_steam: val("YUNHUAN_GAMESCOPE_STEAM").is_some_and(|s| {
                 matches!(
                     s.trim().to_ascii_lowercase().as_str(),
                     "1" | "true" | "yes" | "on"
                 )
             }),
-            gamescope_grab_cursor: val("PUNKTFUNK_GAMESCOPE_GRAB_CURSOR").is_some_and(|s| {
+            gamescope_grab_cursor: val("YUNHUAN_GAMESCOPE_GRAB_CURSOR").is_some_and(|s| {
                 matches!(
                     s.trim().to_ascii_lowercase().as_str(),
                     "1" | "true" | "yes" | "on"
@@ -513,33 +513,33 @@ impl HostConfig {
             }),
             // Default ON, explicit-off grammar: the splash is what makes a fresh bare spawn deliver
             // its first frames at all; `=0` is the A/B + escape hatch.
-            gamescope_splash: env_on("PUNKTFUNK_GAMESCOPE_SPLASH").unwrap_or(true),
+            gamescope_splash: env_on("YUNHUAN_GAMESCOPE_SPLASH").unwrap_or(true),
             // Default OFF for one canary release (design §4 rollout), then flip the `unwrap_or`.
-            gamescope_hdr: env_on("PUNKTFUNK_GAMESCOPE_HDR").unwrap_or(true),
-            gamescope_sdr_nits: val("PUNKTFUNK_GAMESCOPE_SDR_NITS")
+            gamescope_hdr: env_on("YUNHUAN_GAMESCOPE_HDR").unwrap_or(true),
+            gamescope_sdr_nits: val("YUNHUAN_GAMESCOPE_SDR_NITS")
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .filter(|n| (1..=10_000).contains(n)),
             // Deliberately NOT `unwrap_or`: unset is its own answer here (auto — the host decides
             // per box), `=0` is the retreat to a stock-gamescope session, and `=1` is the force
             // for a box whose `GAMESCOPE_BIN` is defeated somewhere the host cannot read.
-            gamescope_bind: env_on("PUNKTFUNK_GAMESCOPE_BIND"),
+            gamescope_bind: env_on("YUNHUAN_GAMESCOPE_BIND"),
             // Unparseable entries are DROPPED rather than failing the host: this only ever widens a
             // menu, and the session's own rate is added back unconditionally, so the worst a typo
             // can cost is the extra option the operator wanted — never the session.
             gamescope_refresh_rates: parse_refresh_rates(
-                val("PUNKTFUNK_GAMESCOPE_REFRESH_RATES").as_deref(),
+                val("YUNHUAN_GAMESCOPE_REFRESH_RATES").as_deref(),
             ),
-            recover_session_cmd: val("PUNKTFUNK_RECOVER_SESSION_CMD")
+            recover_session_cmd: val("YUNHUAN_RECOVER_SESSION_CMD")
                 .filter(|s| !s.trim().is_empty()),
-            on_connect_cmd: val("PUNKTFUNK_ON_CONNECT_CMD").filter(|s| !s.trim().is_empty()),
-            on_disconnect_cmd: val("PUNKTFUNK_ON_DISCONNECT_CMD").filter(|s| !s.trim().is_empty()),
+            on_connect_cmd: val("YUNHUAN_ON_CONNECT_CMD").filter(|s| !s.trim().is_empty()),
+            on_disconnect_cmd: val("YUNHUAN_ON_DISCONNECT_CMD").filter(|s| !s.trim().is_empty()),
             // 0 means "no limit" rather than "stream nothing" — it is the natural way to spell
             // "off" in a config file, and a 0 fps session is not a thing anyone wants.
-            max_fps: val("PUNKTFUNK_MAX_FPS")
+            max_fps: val("YUNHUAN_MAX_FPS")
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .filter(|&f| f > 0)
                 .map(|f| f.clamp(1, 240)),
-            vdisplay_hz_mult: val("PUNKTFUNK_VDISPLAY_HZ_MULT")
+            vdisplay_hz_mult: val("YUNHUAN_VDISPLAY_HZ_MULT")
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .unwrap_or(1)
                 .clamp(1, 4),

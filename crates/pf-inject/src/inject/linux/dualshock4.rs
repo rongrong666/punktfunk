@@ -27,7 +27,7 @@ use crate::uhid_abi::{
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::{Context, Result};
-use punktfunk_core::quic::{HidOutput, RichInput};
+use yunhuan_core::quic::{HidOutput, RichInput};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -235,7 +235,7 @@ impl Drop for DualShock4Pad {
 /// against the last-forwarded value and re-armed on create/unplug.
 pub struct Ds4LinuxProto {
     /// Fallback policy for the Steam back grips a client may send (the DS4 has no back-button HID
-    /// slot). `PUNKTFUNK_STEAM_REMAP=paddles=…`; default drop.
+    /// slot). `YUNHUAN_STEAM_REMAP=paddles=…`; default drop.
     remap: crate::steam_remap::RemapConfig,
 }
 
@@ -269,7 +269,7 @@ impl PadProto for Ds4LinuxProto {
 
     /// Merge buttons/sticks/triggers from the frame, preserving touch + motion + pad clicks (those
     /// arrive on the rich-input plane and must survive a button-only frame).
-    fn merge_frame(&self, prev: &DsState, f: &punktfunk_core::input::GamepadFrame) -> DsState {
+    fn merge_frame(&self, prev: &DsState, f: &yunhuan_core::input::GamepadFrame) -> DsState {
         // Steam back grips have no DS4 slot — fold them onto standard buttons per the configured
         // policy (default drop) so they aren't silently lost.
         let buttons = crate::steam_remap::fold_paddles(f.buttons, self.remap.paddles);
@@ -331,7 +331,7 @@ impl PadProto for Ds4LinuxProto {
 }
 
 /// All virtual DualShock 4 pads of a session — the PS4 analog of
-/// [`DualSenseManager`](super::dualsense::DualSenseManager), selected with `PUNKTFUNK_GAMEPAD=ps4`.
+/// [`DualSenseManager`](super::dualsense::DualSenseManager), selected with `YUNHUAN_GAMEPAD=ps4`.
 /// Like the DualSense, the shared [`UhidManager`] keeps each pad's full [`DsState`], re-emits the
 /// merged report whenever buttons/sticks or touchpad/motion change, and heartbeats it through
 /// input silence (a real DS4 streams report `0x01` continuously — `hid-playstation`/SDL treat a

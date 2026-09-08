@@ -1158,9 +1158,9 @@ dependencies = [
  "pf-frame",
  "pf-inject",
  "pf-vdisplay",
- "punktfunk-core",
  "tracing",
  "tracing-subscriber",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -2584,7 +2584,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 name = "loss-harness"
 version = "0.31.0"
 dependencies = [
- "punktfunk-core",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3094,11 +3094,11 @@ dependencies = [
  "pf-win-display",
  "pf-zerocopy",
  "pipewire",
- "punktfunk-core",
  "tokio",
  "tracing",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "x11rb",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3119,7 +3119,6 @@ dependencies = [
  "pf-vaadec",
  "pf-vkdecode",
  "pipewire",
- "punktfunk-core",
  "pyrowave-sys",
  "rand 0.9.5",
  "rav1d",
@@ -3134,6 +3133,7 @@ dependencies = [
  "windows 0.62.2 (git+https://github.com/microsoft/windows-rs?rev=acb5a1a7441033d9312b16842af02eb0c2b403dc)",
  "winreg",
  "x11rb",
+ "yunhuan-core",
  "zbus",
 ]
 
@@ -3146,13 +3146,13 @@ dependencies = [
  "futures-util",
  "image",
  "libc",
- "punktfunk-core",
  "quinn",
  "tokio",
  "tracing",
  "wayland-client",
  "wayland-protocols",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3163,12 +3163,12 @@ dependencies = [
  "ash",
  "pf-client-core",
  "pf-presenter",
- "punktfunk-core",
  "sdl3",
  "serde",
  "serde_json",
  "skia-safe",
  "tracing",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3205,13 +3205,13 @@ dependencies = [
  "pf-gpu",
  "pf-host-config",
  "pf-zerocopy",
- "punktfunk-core",
  "pyrowave-sys",
  "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3221,9 +3221,9 @@ dependencies = [
  "anyhow",
  "libc",
  "pf-zerocopy",
- "punktfunk-core",
  "tracing",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "yunhuan-core",
  "zbus",
 ]
 
@@ -3259,7 +3259,6 @@ dependencies = [
  "pf-host-config",
  "pf-paths",
  "pf-win-display",
- "punktfunk-core",
  "reis",
  "tokio",
  "tracing",
@@ -3272,6 +3271,7 @@ dependencies = [
  "wayland-scanner",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "xkbcommon",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3290,10 +3290,10 @@ dependencies = [
  "async-channel",
  "pf-client-core",
  "pf-vkdecode",
- "punktfunk-core",
  "sdl3",
  "tracing",
  "windows-sys 0.61.2",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3343,7 +3343,6 @@ dependencies = [
  "pf-host-config",
  "pf-paths",
  "pf-win-display",
- "punktfunk-core",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -3356,6 +3355,7 @@ dependencies = [
  "wayland-scanner",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "x11rb",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3376,6 +3376,8 @@ dependencies = [
  "base64 0.22.1",
  "boringtun",
  "socket2",
+ "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "winresource",
 ]
 
 [[package]]
@@ -3383,10 +3385,10 @@ name = "pf-win-display"
 version = "0.31.0"
 dependencies = [
  "pf-paths",
- "punktfunk-core",
  "serde_json",
  "tracing",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "yunhuan-core",
 ]
 
 [[package]]
@@ -3599,239 +3601,6 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
-]
-
-[[package]]
-name = "punktfunk-cli"
-version = "0.31.0"
-dependencies = [
- "pf-client-core",
- "punktfunk-core",
- "serde_json",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "punktfunk-client-android"
-version = "0.31.0"
-dependencies = [
- "android_logger",
- "anyhow",
- "jni 0.22.4",
- "libc",
- "log",
- "mdns-sd",
- "ndk",
- "ndk-sys",
- "opus",
- "pf-client-core",
- "pf-console-ui",
- "punktfunk-core",
- "serde",
- "serde_json",
- "skia-safe",
- "tracing",
- "uac-host",
- "usbfs-iso",
-]
-
-[[package]]
-name = "punktfunk-client-linux"
-version = "0.31.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "glib-build-tools",
- "gtk4",
- "libadwaita",
- "pf-client-core",
- "punktfunk-core",
- "relm4",
- "serde_json",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "punktfunk-client-session"
-version = "0.31.0"
-dependencies = [
- "log",
- "pf-client-core",
- "pf-console-ui",
- "pf-presenter",
- "pf-wgtunnel",
- "punktfunk-core",
- "sdl3",
- "serde",
- "serde_json",
- "tracing",
- "tracing-log",
- "tracing-subscriber",
- "winresource",
-]
-
-[[package]]
-name = "punktfunk-client-windows"
-version = "0.31.0"
-dependencies = [
- "pf-client-core",
- "pf-wgtunnel",
- "punktfunk-core",
- "serde_json",
- "test_reactor",
- "tracing",
- "tracing-subscriber",
- "windows 0.62.2 (git+https://github.com/microsoft/windows-rs?rev=acb5a1a7441033d9312b16842af02eb0c2b403dc)",
- "windows-canvas",
- "windows-reactor",
- "windows-reactor-setup",
- "winresource",
-]
-
-[[package]]
-name = "punktfunk-core"
-version = "0.31.0"
-dependencies = [
- "aes-gcm",
- "cbindgen",
- "chacha20poly1305",
- "criterion",
- "fec-rs",
- "hmac 0.13.0",
- "if-addrs",
- "libc",
- "log",
- "opus",
- "proptest",
- "quinn",
- "rand 0.9.5",
- "rcgen",
- "reed-solomon-simd",
- "rustls",
- "rustls-pki-types",
- "sha2 0.11.0",
- "socket2",
- "spake2",
- "thiserror 2.0.20",
- "tokio",
- "tracing",
- "ureq",
- "windows-sys 0.59.0",
- "zerocopy 0.8.56",
- "zeroize",
-]
-
-[[package]]
-name = "punktfunk-encode-worker"
-version = "0.31.0"
-dependencies = [
- "pf-encode",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "punktfunk-host"
-version = "0.31.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "anyhow",
- "ashpd",
- "aws-lc-rs",
- "axum",
- "axum-server",
- "base64 0.23.1",
- "cbc",
- "futures-util",
- "hex",
- "hmac 0.13.0",
- "http-body-util",
- "hyper",
- "hyper-util",
- "if-addrs",
- "libc",
- "libloading 0.9.0",
- "log",
- "mac_address",
- "mdns-sd",
- "opus",
- "pf-capture",
- "pf-clipboard",
- "pf-driver-proto",
- "pf-encode",
- "pf-frame",
- "pf-gpu",
- "pf-host-config",
- "pf-inject",
- "pf-paths",
- "pf-update-check",
- "pf-vdisplay",
- "pf-wgtunnel",
- "pf-win-display",
- "pf-zerocopy",
- "pipewire",
- "punktfunk-core",
- "quinn",
- "rand 0.9.5",
- "rcgen",
- "rsa",
- "rustls",
- "rusty_enet",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tower",
- "tracing",
- "tracing-log",
- "tracing-subscriber",
- "ureq",
- "utoipa",
- "utoipa-axum",
- "utoipa-scalar",
- "wasapi",
- "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "windows-service",
- "winreg",
- "winresource",
- "x509-parser",
-]
-
-[[package]]
-name = "punktfunk-probe"
-version = "0.31.0"
-dependencies = [
- "anyhow",
- "mdns-sd",
- "opus",
- "punktfunk-core",
- "quinn",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "punktfunk-tray"
-version = "0.31.0"
-dependencies = [
- "anyhow",
- "ksni",
- "libc",
- "pf-paths",
- "punktfunk-core",
- "rustls",
- "serde",
- "serde_json",
- "ureq",
- "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "windows-service",
- "winresource",
 ]
 
 [[package]]
@@ -6322,6 +6091,241 @@ checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
  "bit-vec 0.9.1",
  "time",
+]
+
+[[package]]
+name = "yunhuan-cli"
+version = "0.31.0"
+dependencies = [
+ "pf-client-core",
+ "serde_json",
+ "tracing-subscriber",
+ "winresource",
+ "yunhuan-core",
+]
+
+[[package]]
+name = "yunhuan-client-android"
+version = "0.31.0"
+dependencies = [
+ "android_logger",
+ "anyhow",
+ "jni 0.22.4",
+ "libc",
+ "log",
+ "mdns-sd",
+ "ndk",
+ "ndk-sys",
+ "opus",
+ "pf-client-core",
+ "pf-console-ui",
+ "pf-wgtunnel",
+ "serde",
+ "serde_json",
+ "skia-safe",
+ "tracing",
+ "uac-host",
+ "usbfs-iso",
+ "yunhuan-core",
+]
+
+[[package]]
+name = "yunhuan-client-linux"
+version = "0.31.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "glib-build-tools",
+ "gtk4",
+ "libadwaita",
+ "pf-client-core",
+ "relm4",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "yunhuan-core",
+]
+
+[[package]]
+name = "yunhuan-client-session"
+version = "0.31.0"
+dependencies = [
+ "log",
+ "pf-client-core",
+ "pf-console-ui",
+ "pf-presenter",
+ "pf-wgtunnel",
+ "sdl3",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-log",
+ "tracing-subscriber",
+ "winresource",
+ "yunhuan-core",
+]
+
+[[package]]
+name = "yunhuan-client-windows"
+version = "0.31.0"
+dependencies = [
+ "pf-client-core",
+ "pf-wgtunnel",
+ "serde_json",
+ "test_reactor",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.62.2 (git+https://github.com/microsoft/windows-rs?rev=acb5a1a7441033d9312b16842af02eb0c2b403dc)",
+ "windows-canvas",
+ "windows-reactor",
+ "windows-reactor-setup",
+ "winresource",
+ "yunhuan-core",
+]
+
+[[package]]
+name = "yunhuan-core"
+version = "0.31.0"
+dependencies = [
+ "aes-gcm",
+ "cbindgen",
+ "chacha20poly1305",
+ "criterion",
+ "fec-rs",
+ "hmac 0.13.0",
+ "if-addrs",
+ "libc",
+ "log",
+ "opus",
+ "proptest",
+ "quinn",
+ "rand 0.9.5",
+ "rcgen",
+ "reed-solomon-simd",
+ "rustls",
+ "rustls-pki-types",
+ "sha2 0.11.0",
+ "socket2",
+ "spake2",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "ureq",
+ "windows-sys 0.59.0",
+ "zerocopy 0.8.56",
+ "zeroize",
+]
+
+[[package]]
+name = "yunhuan-encode-worker"
+version = "0.31.0"
+dependencies = [
+ "pf-encode",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "yunhuan-host"
+version = "0.31.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "anyhow",
+ "ashpd",
+ "aws-lc-rs",
+ "axum",
+ "axum-server",
+ "base64 0.23.1",
+ "cbc",
+ "futures-util",
+ "hex",
+ "hmac 0.13.0",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "if-addrs",
+ "libc",
+ "libloading 0.9.0",
+ "log",
+ "mac_address",
+ "mdns-sd",
+ "opus",
+ "pf-capture",
+ "pf-clipboard",
+ "pf-driver-proto",
+ "pf-encode",
+ "pf-frame",
+ "pf-gpu",
+ "pf-host-config",
+ "pf-inject",
+ "pf-paths",
+ "pf-update-check",
+ "pf-vdisplay",
+ "pf-wgtunnel",
+ "pf-win-display",
+ "pf-zerocopy",
+ "pipewire",
+ "quinn",
+ "rand 0.9.5",
+ "rcgen",
+ "rsa",
+ "rustls",
+ "rusty_enet",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tracing",
+ "tracing-log",
+ "tracing-subscriber",
+ "ureq",
+ "utoipa",
+ "utoipa-axum",
+ "utoipa-scalar",
+ "wasapi",
+ "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "windows-service",
+ "winreg",
+ "winresource",
+ "x509-parser",
+ "yunhuan-core",
+]
+
+[[package]]
+name = "yunhuan-probe"
+version = "0.31.0"
+dependencies = [
+ "anyhow",
+ "mdns-sd",
+ "opus",
+ "quinn",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yunhuan-core",
+]
+
+[[package]]
+name = "yunhuan-tray"
+version = "0.31.0"
+dependencies = [
+ "anyhow",
+ "ksni",
+ "libc",
+ "pf-paths",
+ "rustls",
+ "serde",
+ "serde_json",
+ "ureq",
+ "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "windows-service",
+ "winresource",
+ "yunhuan-core",
 ]
 
 [[package]]

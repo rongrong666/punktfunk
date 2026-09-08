@@ -4,7 +4,7 @@
 //! LEDs + adaptive triggers into one output report, so a merely-rumbling pad re-sends unchanged
 //! rich state every report; this forwards only genuine changes (one-shot pulses always fire).
 
-use punktfunk_core::quic::HidOutput;
+use yunhuan_core::quic::HidOutput;
 use std::time::{Duration, Instant};
 
 /// How often the latched rich state is re-emitted even though nothing changed.

@@ -3,12 +3,12 @@
 //! client's Steam-only inputs aren't silently dropped — plus the cross-device motion rescale the
 //! Deck backend itself needs.
 //!
-//! Driven by the host's `PUNKTFUNK_STEAM_REMAP` env (`key=value`, `,`/`;`-separated, e.g.
+//! Driven by the host's `YUNHUAN_STEAM_REMAP` env (`key=value`, `,`/`;`-separated, e.g.
 //! `paddles=stickclicks`). No I/O beyond [`RemapConfig::from_env`]; everything else is pure +
 //! unit-testable. The uinput Xbox pad already exposes the back grips as Elite paddles
 //! (`BTN_TRIGGER_HAPPY5-8`), so only the slot-less DualSense / DS4 backends fold them.
 
-use punktfunk_core::input::gamepad as gs;
+use yunhuan_core::input::gamepad as gs;
 
 /// Where the four Steam back grips go on a backend with no native back-button HID slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -23,16 +23,16 @@ pub enum PaddleFallback {
     Shoulders,
 }
 
-/// Fallback-remap knobs parsed from `PUNKTFUNK_STEAM_REMAP`.
+/// Fallback-remap knobs parsed from `YUNHUAN_STEAM_REMAP`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RemapConfig {
     pub paddles: PaddleFallback,
 }
 
 impl RemapConfig {
-    /// Parse the host's `PUNKTFUNK_STEAM_REMAP` env (absent / unrecognized → defaults).
+    /// Parse the host's `YUNHUAN_STEAM_REMAP` env (absent / unrecognized → defaults).
     pub fn from_env() -> RemapConfig {
-        std::env::var("PUNKTFUNK_STEAM_REMAP")
+        std::env::var("YUNHUAN_STEAM_REMAP")
             .map(|s| RemapConfig::parse(&s))
             .unwrap_or_default()
     }

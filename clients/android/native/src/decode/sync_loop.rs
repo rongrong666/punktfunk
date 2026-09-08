@@ -7,10 +7,10 @@ use ndk::media::media_codec::{
 };
 use ndk::media::media_format::MediaFormat;
 use ndk::native_window::NativeWindow;
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::error::PunktfunkError;
-use punktfunk_core::reanchor::{GateVerdict, ReanchorGate};
-use punktfunk_core::session::Frame;
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::error::PunktfunkError;
+use yunhuan_core::reanchor::{GateVerdict, ReanchorGate};
+use yunhuan_core::session::Frame;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -171,7 +171,7 @@ pub(super) fn run_sync(
     // pressure the AU stays parked here instead of being dropped (a drop forces a keyframe
     // round-trip) and we only pop the next one once it's queued.
     let mut pending: Option<Frame> = None;
-    // Freeze-until-reanchor: the shared post-loss gate ([`punktfunk_core::reanchor::ReanchorGate`]).
+    // Freeze-until-reanchor: the shared post-loss gate ([`yunhuan_core::reanchor::ReanchorGate`]).
     // Armed on a frame-index gap or a dropped-count climb, it withholds the decoder's concealed output
     // (released WITHOUT rendering — the SurfaceView keeps the last rendered frame on glass) until a
     // proven clean re-anchor lifts it: an IDR (wire FLAG_SOF), an RFI anchor, or the 2nd recovery mark.

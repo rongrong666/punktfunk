@@ -1,5 +1,5 @@
 [package]
-name = "punktfunk-client-linux"
+name = "yunhuan-client-linux"
 description = "Native Linux punktfunk/1 client — GTK4/libadwaita shell, PipeWire audio, SDL3 gamepads; streaming runs in the spawned punktfunk-session binary"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "punktfunk-client"
+name = "yunhuan-client"
 path = "src/main.rs"
 
 # Everything is Linux-gated so `cargo build --workspace` stays green on macOS (the Mac
@@ -19,7 +19,7 @@ path = "src/main.rs"
 # plumbing, shared with the upcoming Vulkan session binary (design: punktfunk-planning
 # linux-client-rearchitecture.md). This crate keeps only the GTK shell + GL presenter.
 pf-client-core = { path = "../../crates/pf-client-core" }
-punktfunk-core = { path = "../../crates/punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../../crates/yunhuan-core", features = ["quic"] }
 
 # UI shell. GraphicsOffload needs GTK ≥ 4.14; black-background ≥ 4.16. AlertDialog/
 # PreferencesDialog need libadwaita ≥ 1.5.

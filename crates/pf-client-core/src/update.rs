@@ -108,7 +108,7 @@ pub struct Status {
     /// failed" on an empty feed is the bug being fixed. Here the consumer is a shell script
     /// reading an exit code, so `error` stays set and `--check-update` keeps returning 1.
     /// An empty channel is not evidence that this build is current, and a mistyped
-    /// `PUNKTFUNK_UPDATE_FEED` is indistinguishable from one out here.
+    /// `YUNHUAN_UPDATE_FEED` is indistinguishable from one out here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_published: bool,
 }
@@ -126,7 +126,7 @@ fn pinned_keys() -> Vec<PublicKey> {
 /// Update checks disabled by operator config — same switch name the host honours.
 pub fn check_disabled() -> bool {
     matches!(
-        std::env::var("PUNKTFUNK_UPDATE_CHECK").as_deref(),
+        std::env::var("YUNHUAN_UPDATE_CHECK").as_deref(),
         Ok("0") | Ok("false") | Ok("off")
     )
 }
@@ -135,7 +135,7 @@ pub fn check_disabled() -> bool {
 /// is available and how to install it by hand.
 pub fn apply_disabled() -> bool {
     matches!(
-        std::env::var("PUNKTFUNK_UPDATE_APPLY").as_deref(),
+        std::env::var("YUNHUAN_UPDATE_APPLY").as_deref(),
         Ok("0") | Ok("false") | Ok("off")
     )
 }
@@ -145,7 +145,7 @@ pub fn apply_disabled() -> bool {
 ///
 /// `current` is the calling binary's own version string. It is a parameter rather than an
 /// `env!` here because only the BINARY is version-stamped (`clients/linux/build.rs` reads
-/// `PUNKTFUNK_BUILD_VERSION`, which is what carries the canary `~ciN` suffix the channel
+/// `YUNHUAN_BUILD_VERSION`, which is what carries the canary `~ciN` suffix the channel
 /// comparison needs); a library crate baking in its own build-time constant would quietly
 /// report the workspace version instead.
 pub fn detect_install(current: &str) -> (InstallKind, Channel) {
@@ -194,7 +194,7 @@ pub fn opt_in_hint() -> String {
 /// nowhere else, which is what lets the routing rules be tested exhaustively without a box.
 #[derive(Debug, Clone, Copy)]
 struct Caps {
-    /// Operator kill switch (`PUNKTFUNK_UPDATE_APPLY=0`).
+    /// Operator kill switch (`YUNHUAN_UPDATE_APPLY=0`).
     apply_disabled: bool,
     /// The packaged root helper + its unit are installed.
     helper: bool,
@@ -322,7 +322,7 @@ pub fn check(current: &str) -> Status {
     status.applier = applier;
 
     if check_disabled() {
-        status.error = Some("update checks are disabled (PUNKTFUNK_UPDATE_CHECK=0)".into());
+        status.error = Some("update checks are disabled (YUNHUAN_UPDATE_CHECK=0)".into());
         return status;
     }
 

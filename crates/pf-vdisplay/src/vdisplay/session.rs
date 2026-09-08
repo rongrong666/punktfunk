@@ -631,7 +631,7 @@ pub fn apply_session_env(active: &ActiveSession) {
     }
     // Topology (Stage 2): the per-compositor backends (KWin/Mutter) now read
     // [`effective_topology`] directly at create time — the console policy, else the legacy
-    // `PUNKTFUNK_{KWIN,MUTTER}_VIRTUAL_PRIMARY` env, else the Auto default (exclusive on the
+    // `YUNHUAN_{KWIN,MUTTER}_VIRTUAL_PRIMARY` env, else the Auto default (exclusive on the
     // auto-desktop path). So this connect-path no longer writes that env (one fewer process-env
     // mutation on the `ENV_LOCK` surface); `effective_topology()` computes the identical result.
 }
@@ -639,7 +639,7 @@ pub fn apply_session_env(active: &ActiveSession) {
 #[cfg(not(target_os = "linux"))]
 pub fn apply_session_env(_active: &ActiveSession) {}
 
-/// Fire the operator's session-recovery hook (`PUNKTFUNK_RECOVER_SESSION_CMD`) because a client
+/// Fire the operator's session-recovery hook (`YUNHUAN_RECOVER_SESSION_CMD`) because a client
 /// connected while NO graphical session is live for this uid — the state a compositor crash
 /// leaves behind (gnome-shell SIGSEGV → GDM greeter, whose auto-login only fires once per boot,
 /// so the box would otherwise sit headless until a walk-up login or a reboot). The command runs

@@ -192,7 +192,7 @@ pub fn agent(
         .with_safe_default_protocol_versions()
         .map_err(|e| bad("tls config", &e))?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(punktfunk_core::tls::PinVerify::new(pin)));
+        .with_custom_certificate_verifier(Arc::new(yunhuan_core::tls::PinVerify::new(pin)));
     let cert = rustls::pki_types::CertificateDer::from_pem_slice(identity.0.as_bytes())
         .map_err(|e| bad("client cert pem", &e))?;
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(identity.1.as_bytes())
@@ -202,7 +202,7 @@ pub fn agent(
         .map_err(|e| bad("client auth", &e))?;
     // ureq's own `TlsConfig` has no hook for a custom verifier, so the agent is built around this
     // `ClientConfig` verbatim (punktfunk-core owns that glue — see `tls::ureq_agent`).
-    Ok(punktfunk_core::tls::ureq_agent::agent(
+    Ok(yunhuan_core::tls::ureq_agent::agent(
         Arc::new(cfg),
         ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(5)))
@@ -324,7 +324,7 @@ pub fn fetch_art(pinned: &ureq::Agent, base: &str, url: &str) -> Result<Vec<u8>,
     } else {
         // ureq's default agent builds its own rustls config from the process-default provider.
         // Installed here rather than trusting the binary, since several link this crate.
-        punktfunk_core::tls::install_default_provider();
+        yunhuan_core::tls::install_default_provider();
         ureq::get(url)
             .config()
             .timeout_global(Some(Duration::from_secs(10)))

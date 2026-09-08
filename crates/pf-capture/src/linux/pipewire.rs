@@ -59,7 +59,7 @@ struct UserData {
     /// of a CUDA import. Set when zero-copy is on, the EGL→CUDA importer is unavailable, and the
     /// encoder backend is VAAPI (AMD/Intel).
     vaapi_passthrough: bool,
-    /// `PUNKTFUNK_NV12`: on the tiled EGL/GL zero-copy path, convert to NV12 on the GPU and feed
+    /// `YUNHUAN_NV12`: on the tiled EGL/GL zero-copy path, convert to NV12 on the GPU and feed
     /// NVENC native YUV (Tier 2A). Off ⇒ the BGRx path is unchanged.
     nv12: bool,
     /// 4:4:4 session: on the tiled EGL/GL zero-copy path, convert to planar YUV444 on the GPU
@@ -82,7 +82,7 @@ struct UserData {
     /// into the wire's realtime domain. Re-sampled each reporting window; the two clocks drift
     /// by µs over 30 s, so this is not a per-frame cost.
     rt_minus_mono_ns: i64,
-    /// `PUNKTFUNK_CAPTURE_HDR_PTS=0` puts the wire back on the delivery stamp unconditionally.
+    /// `YUNHUAN_CAPTURE_HDR_PTS=0` puts the wire back on the delivery stamp unconditionally.
     hdr_pts_enabled: bool,
     /// PW4 step 1: the producer-fence wait distribution, measured on this (the PipeWire loop)
     /// thread. Per-session, like the fall-through tally.
@@ -133,7 +133,7 @@ impl UserData {
 
     /// Withhold the raw-passthrough buffer from the producer's pool until the returned hold
     /// drops — the deferred requeue that closes the rewrite-while-the-encoder-reads race.
-    /// `None` (pool too shallow, or `PUNKTFUNK_ZEROCOPY_HOLD=0`) falls back to the immediate
+    /// `None` (pool too shallow, or `YUNHUAN_ZEROCOPY_HOLD=0`) falls back to the immediate
     /// `.process`-epilogue requeue, i.e. the old racy contract; said once per session.
     fn try_defer(&mut self, pw_buf: *mut pw::sys::pw_buffer) -> Option<pf_frame::FrameHold> {
         if !zerocopy_hold_enabled() {
@@ -149,7 +149,7 @@ impl UserData {
                     reserve = HOLD_POOL_RESERVE,
                     "zero-copy: the producer's buffer pool cannot spare a buffer to hold across \
                      the encode — falling back to the immediate requeue, which the producer may \
-                     rewrite mid-encode (torn/discolored frames under load); PUNKTFUNK_FORCE_SHM=1 \
+                     rewrite mid-encode (torn/discolored frames under load); YUNHUAN_FORCE_SHM=1 \
                      trades CPU for a race-free capture if artifacts appear"
                 );
             }
@@ -161,7 +161,7 @@ impl UserData {
                 reserve = HOLD_POOL_RESERVE,
                 "zero-copy: withholding each published buffer from the producer until the \
                  encoder releases it (deferred requeue — the producer can no longer rewrite a \
-                 frame mid-encode); PUNKTFUNK_ZEROCOPY_HOLD=0 restores the immediate requeue"
+                 frame mid-encode); YUNHUAN_ZEROCOPY_HOLD=0 restores the immediate requeue"
             );
         }
         Some(std::sync::Arc::new(BufferHold {
@@ -180,7 +180,7 @@ impl UserData {
 pub(super) struct NegotiationInputs {
     /// `allow_zerocopy && pf_zerocopy::enabled()`.
     pub zerocopy: bool,
-    /// `PUNKTFUNK_FORCE_SHM` — the race-free download path.
+    /// `YUNHUAN_FORCE_SHM` — the race-free download path.
     pub force_shm: bool,
     /// This session offers the 10-bit PQ/BT.2020 formats.
     pub want_hdr: bool,
@@ -199,7 +199,7 @@ pub(super) struct NegotiationInputs {
     /// `pf_zerocopy::gpu_dmabuf_negotiation_disabled()` — a previous EGL→CUDA dmabuf-only offer
     /// timed out (the compositor accepts none of the importer's modifiers).
     pub gpu_dmabuf_negotiation_failed: bool,
-    /// `PUNKTFUNK_PIPEWIRE_NV12` (default ON) — allow the producer-side NV12 preference.
+    /// `YUNHUAN_PIPEWIRE_NV12` (default ON) — allow the producer-side NV12 preference.
     pub native_nv12_env_on: bool,
     /// [`ZeroCopyPolicy::hdr_cuda_ok`] — the resolved encoder can ingest a packed 10-bit PQ CUDA
     /// payload. Only the direct-SDK NVENC backend can.
@@ -262,7 +262,7 @@ pub(super) fn negotiation_plan(i: NegotiationInputs) -> NegotiationPlan {
     // Vulkan-bridge arm, never the 8-bit de-tile blit. But it is excluded where the encoder cannot
     // take a packed 10-bit CUDA payload — the libav fallback's HDR route swscales into a P010
     // hardware frame, so it must keep getting CPU frames. Without that term a
-    // `PUNKTFUNK_NVENC_DIRECT=0` host would stream garbage.
+    // `YUNHUAN_NVENC_DIRECT=0` host would stream garbage.
     let build_importer = i.zerocopy
         && !raw_passthrough
         && !i.gpu_import_disabled
@@ -474,7 +474,7 @@ impl PassthroughFallback {
             }
             PassthroughFallback::NotDmabuf => {
                 "the compositor accepted the dmabuf offer and is serving memory anyway — check \
-                 PUNKTFUNK_FORCE_SHM and the compositor's allocator"
+                 YUNHUAN_FORCE_SHM and the compositor's allocator"
             }
             PassthroughFallback::NoFourcc => {
                 "a capture format the encoder path cannot describe — file it, the negotiation \
@@ -650,12 +650,12 @@ const IMPORT_FAIL_POISON: u32 = 3;
 /// ring slots), which is a pacing hiccup, not corruption, but there is no reason to court it.
 const HOLD_POOL_RESERVE: u32 = 2;
 
-/// `PUNKTFUNK_ZEROCOPY_HOLD=0` restores the immediate `.process`-return requeue (the racy
+/// `YUNHUAN_ZEROCOPY_HOLD=0` restores the immediate `.process`-return requeue (the racy
 /// pre-hold behavior) — a field bisect lever, not a tuning knob. `env_on` grammar like every
-/// other capture knob (a bare `== "0"` compare is the trap `PUNKTFUNK_FORCE_SHM` already fell in).
+/// other capture knob (a bare `== "0"` compare is the trap `YUNHUAN_FORCE_SHM` already fell in).
 fn zerocopy_hold_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| pf_host_config::env_on("PUNKTFUNK_ZEROCOPY_HOLD").unwrap_or(true))
+    *ON.get_or_init(|| pf_host_config::env_on("YUNHUAN_ZEROCOPY_HOLD").unwrap_or(true))
 }
 
 /// Pure bookkeeping for the deferred requeue: which buffers are currently withheld from the
@@ -939,7 +939,7 @@ fn consume_frame(
     // implicit fence — so this is one ioctl and a return, not a block: there is nothing to wait on,
     // and moving it to the consumer side buys nothing. The 100 ms budget stays as a guard for a
     // producer that DOES fence, which is a real thing even if nothing here does it. The histogram
-    // below is how to re-check if that ever changes: run with PUNKTFUNK_PERF=1 and read the p99
+    // below is how to re-check if that ever changes: run with YUNHUAN_PERF=1 and read the p99
     // bucket.
     if datas[0].type_() == pw::spa::buffer::DataType::DmaBuf {
         // PW4 step 1: time the wait. Two `Instant::now()` per frame on a path that is already
@@ -978,7 +978,7 @@ fn consume_frame(
                 }
             }
         }
-        // One line per ~5 s at 60 fps, under PUNKTFUNK_PERF only — the same gate and cadence the
+        // One line per ~5 s at 60 fps, under YUNHUAN_PERF only — the same gate and cadence the
         // encode backends use for their submit splits, so a perf run reads as one instrument.
         if pf_host_config::config().perf
             && ud.fence_wait.is_meaningful()
@@ -1065,7 +1065,7 @@ fn consume_frame(
             // dup the fd so it survives the SPA buffer recycle — the encode thread
             // imports it. Content stability across the read window comes from the deferred
             // requeue below (`try_defer` — the producer does not get this buffer back until
-            // the frame's hold drops); with no hold (shallow pool / PUNKTFUNK_ZEROCOPY_HOLD=0)
+            // the frame's hold drops); with no hold (shallow pool / YUNHUAN_ZEROCOPY_HOLD=0)
             // it falls back to the compositor's pool depth outrunning the encode, the old
             // racy contract.
             // SAFETY: `datas[0].fd()` is the dmabuf fd owned by the live PipeWire buffer (valid
@@ -1167,7 +1167,7 @@ fn consume_frame(
             if let Some(fourcc) = pf_frame::drm_fourcc(fmt) {
                 // GPU converts: a 4:4:4 session gets the planar-YUV444 convert on the tiled
                 // EGL/GL path (full chroma, takes precedence over NV12 — 4:4:4 must never
-                // subsample), otherwise `PUNKTFUNK_NV12` gets NV12 — tiled via the EGL/GL
+                // subsample), otherwise `YUNHUAN_NV12` gets NV12 — tiled via the EGL/GL
                 // blit, LINEAR/gamescope via the Vulkan bridge's compute CSC (latency plan
                 // T2.5b) — so NVENC encodes native YUV and skips its internal RGB→YUV CSC on
                 // the contended SM. A 4:4:4 session on LINEAR frames has no convert and
@@ -1526,7 +1526,7 @@ pub fn pipewire_thread(
     if prefer_native_nv12 {
         tracing::info!(
             "zero-copy: preferring gamescope producer-side NV12 LINEAR DMA-BUF (no host \
-             RGB CSC; PUNKTFUNK_PIPEWIRE_NV12=0 restores the packed-RGB negotiation)"
+             RGB CSC; YUNHUAN_PIPEWIRE_NV12=0 restores the packed-RGB negotiation)"
         );
     }
     // Modifiers our import stack handles, enumerated PER FOURCC. `XR24` (BGRx) and `AR24` (BGRA)
@@ -1608,7 +1608,7 @@ pub fn pipewire_thread(
     );
     if force_shm {
         tracing::info!(
-            "capture: PUNKTFUNK_FORCE_SHM — race-free SHM download path (no dmabuf, no zero-copy)"
+            "capture: YUNHUAN_FORCE_SHM — race-free SHM download path (no dmabuf, no zero-copy)"
         );
     } else if plan.raw_dmabuf_latched {
         tracing::warn!(
@@ -1657,11 +1657,11 @@ pub fn pipewire_thread(
         tracing::warn!(
             consumer = consumer.as_str(),
             "{} encode with the CPU capture path (per-frame de-pad + CSC + upload) — \
-             zero-copy is off for this capture ({}); set PUNKTFUNK_ZEROCOPY=1 to restore the \
+             zero-copy is off for this capture ({}); set YUNHUAN_ZEROCOPY=1 to restore the \
              dmabuf default",
             consumer.as_str(),
-            if std::env::var_os("PUNKTFUNK_ZEROCOPY").is_some() {
-                "PUNKTFUNK_ZEROCOPY is set falsy"
+            if std::env::var_os("YUNHUAN_ZEROCOPY").is_some() {
+                "YUNHUAN_ZEROCOPY is set falsy"
             } else if want_hdr && !policy.hdr_cuda_ok {
                 // Reachable and NOT the output format's doing: `build_importer` drops an HDR
                 // capture whose encoder cannot take a packed 10-bit CUDA payload (libav's HDR
@@ -1681,7 +1681,7 @@ pub fn pipewire_thread(
         );
     } else if want_dmabuf && !vaapi_passthrough && pf_zerocopy::nv12_enabled() {
         tracing::info!(
-            "PUNKTFUNK_NV12: tiled dmabufs convert to NV12 (BT.709 limited) on the GPU — NVENC \
+            "YUNHUAN_NV12: tiled dmabufs convert to NV12 (BT.709 limited) on the GPU — NVENC \
              fed native YUV (no internal RGB→YUV CSC)"
         );
     }
@@ -1715,7 +1715,7 @@ pub fn pipewire_thread(
         pts: crate::pts_provenance::PtsProvenance::new(),
         pts_reported: std::time::Instant::now(),
         rt_minus_mono_ns: realtime_minus_monotonic_ns(),
-        hdr_pts_enabled: std::env::var("PUNKTFUNK_CAPTURE_HDR_PTS").as_deref() != Ok("0"),
+        hdr_pts_enabled: std::env::var("YUNHUAN_CAPTURE_HDR_PTS").as_deref() != Ok("0"),
         fence_wait: FenceWaitStats::default(),
         pool: PoolCensus::default(),
         passthrough_fallbacks: PassthroughFallbacks::default(),
@@ -2122,9 +2122,9 @@ pub fn pipewire_thread(
         }
     });
 
-    // Debug knob: offer a single fixed format (PUNKTFUNK_PW_FIXED_POD="WxH") to bisect
+    // Debug knob: offer a single fixed format (YUNHUAN_PW_FIXED_POD="WxH") to bisect
     // negotiation failures against a producer's exact EnumFormat (e.g. gamescope).
-    let fixed_pod: Option<(u32, u32)> = std::env::var("PUNKTFUNK_PW_FIXED_POD")
+    let fixed_pod: Option<(u32, u32)> = std::env::var("YUNHUAN_PW_FIXED_POD")
         .ok()
         .and_then(|v| v.split_once('x').map(|(w, h)| (w.parse(), h.parse())))
         .and_then(|(w, h)| Some((w.ok()?, h.ok()?)));
@@ -2134,7 +2134,7 @@ pub fn pipewire_thread(
         tracing::info!(
             fw,
             fh,
-            "pipewire: offering a fixed BGRx format pod (PUNKTFUNK_PW_FIXED_POD)"
+            "pipewire: offering a fixed BGRx format pod (YUNHUAN_PW_FIXED_POD)"
         );
         pw::spa::pod::object!(
             pw::spa::utils::SpaTypes::ObjectParamFormat,

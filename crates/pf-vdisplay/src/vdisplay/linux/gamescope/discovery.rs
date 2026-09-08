@@ -389,7 +389,7 @@ pub(crate) fn is_available() -> bool {
 
 /// The gamescope binary this host spawns, resolved ONCE per process:
 ///
-/// 1. `PUNKTFUNK_GAMESCOPE_BIN` — an absolute path override (an operator's own build),
+/// 1. `YUNHUAN_GAMESCOPE_BIN` — an absolute path override (an operator's own build),
 /// 2. `punktfunk-gamescope` on `PATH` — our carried build (`packaging/gamescope`), which adds
 ///    10-bit BT.2020/PQ capture formats to gamescope's PipeWire node,
 /// 3. `gamescope` — the distro's.
@@ -403,10 +403,10 @@ pub(crate) fn gamescope_bin() -> &'static str {
     BIN.get_or_init(|| {
         // The env override is read under the shared env lock (a concurrent session's `set_var`
         // must not race it) — same discipline as every other env read in this crate.
-        let over = crate::with_env_lock(|| std::env::var("PUNKTFUNK_GAMESCOPE_BIN").ok())
+        let over = crate::with_env_lock(|| std::env::var("YUNHUAN_GAMESCOPE_BIN").ok())
             .filter(|s| !s.trim().is_empty());
         if let Some(path) = over {
-            tracing::info!(bin = %path, "gamescope: PUNKTFUNK_GAMESCOPE_BIN override");
+            tracing::info!(bin = %path, "gamescope: YUNHUAN_GAMESCOPE_BIN override");
             return path;
         }
         if let Some(path) = which_in_path("punktfunk-gamescope") {
@@ -655,7 +655,7 @@ pub(super) fn check_gamescope_version() -> Option<(u32, u32, u32)> {
             min = %format!("{}.{}.{}", MIN_GAMESCOPE.0, MIN_GAMESCOPE.1, MIN_GAMESCOPE.2),
             "gamescope is older than the minimum for reliable headless capture — expect a \
              capture deadlock against PipeWire ≥ 1.6 (a wedged link head-blocks the daemon); \
-             upgrade gamescope or use PUNKTFUNK_COMPOSITOR=kwin|mutter"
+             upgrade gamescope or use YUNHUAN_COMPOSITOR=kwin|mutter"
         );
     } else if ver < MIN_GAMESCOPE_OVERLAY {
         // Capture is fine; the Steam overlay just won't be in the frame gamescope hands us.

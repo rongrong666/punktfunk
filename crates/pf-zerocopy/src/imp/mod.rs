@@ -1,6 +1,6 @@
 //! Zero-copy capture→encode (plan §9): the PipeWire dmabuf is imported into CUDA via EGL and
 //! handed straight to NVENC, eliminating the per-frame CPU copies (at 5K the CPU-copy path
-//! moves ~3.5 GB/s). On NVENC opt in with `PUNKTFUNK_ZEROCOPY=1` (the CPU-copy path stays that
+//! moves ~3.5 GB/s). On NVENC opt in with `YUNHUAN_ZEROCOPY=1` (the CPU-copy path stays that
 //! backend's default and the runtime fallback: foreign-allocator / no-dmabuf / import failure).
 //! On the VAAPI (AMD/Intel) backend zero-copy is the **default** — its LINEAR-dmabuf passthrough
 //! replaces a triple CPU touch (mmap de-pad + swscale CSC + surface upload) — with a one-shot
@@ -29,9 +29,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 pub use cuda::DeviceBuffer;
 pub use egl::{DmabufPlane, EglImporter};
 
-/// Whether a `PUNKTFUNK_*` flag is truthy (`1`/`true`/`yes`/`on`, any case), falsy (`0`/`false`/
+/// Whether a `YUNHUAN_*` flag is truthy (`1`/`true`/`yes`/`on`, any case), falsy (`0`/`false`/
 /// `no`/`off`, any case), or `None` when unset — and, crucially, `None` for an *unrecognised*
-/// spelling too. These flags default ON (`PUNKTFUNK_ZEROCOPY`, `PUNKTFUNK_NV12`), so treating a
+/// spelling too. These flags default ON (`YUNHUAN_ZEROCOPY`, `YUNHUAN_NV12`), so treating a
 /// typo'd `TRUE` as "off" silently inverted the operator's intent host-wide (a systemd drop-in or
 /// Nix module is exactly where such spellings come from). Unrecognised values are logged once so
 /// they are visible instead of silent.
@@ -49,7 +49,7 @@ fn flag_opt(name: &str) -> Option<bool> {
                 tracing::warn!(
                     flag = name,
                     value = %v,
-                    "unrecognised boolean value for this PUNKTFUNK_* flag — expected \
+                    "unrecognised boolean value for this YUNHUAN_* flag — expected \
                      1/true/yes/on or 0/false/no/off (any case); using the flag's default"
                 );
             }
@@ -58,19 +58,19 @@ fn flag_opt(name: &str) -> Option<bool> {
     }
 }
 
-/// Whether a `PUNKTFUNK_*` flag is truthy (`1`/`true`/`yes`/`on`); unset ⇒ false.
+/// Whether a `YUNHUAN_*` flag is truthy (`1`/`true`/`yes`/`on`); unset ⇒ false.
 fn flag(name: &str) -> bool {
     flag_opt(name).unwrap_or(false)
 }
 
-/// True when `PUNKTFUNK_ZEROCOPY` is explicitly truthy — the operator forced the dmabuf offer, so
+/// True when `YUNHUAN_ZEROCOPY` is explicitly truthy — the operator forced the dmabuf offer, so
 /// a failed negotiation keeps erroring loudly instead of silently downgrading to the CPU path.
 /// Read by BOTH negotiation-timeout latches (the raw passthrough's and the EGL→CUDA offer's).
 pub fn zerocopy_forced() -> bool {
-    flag_opt("PUNKTFUNK_ZEROCOPY") == Some(true)
+    flag_opt("YUNHUAN_ZEROCOPY") == Some(true)
 }
 
-/// Whether the zero-copy path is on. `PUNKTFUNK_ZEROCOPY` decides when set (truthy = on, else off).
+/// Whether the zero-copy path is on. `YUNHUAN_ZEROCOPY` decides when set (truthy = on, else off).
 /// **Unset defaults ON for both GPU backends** — the stock install gets the GPU dmabuf path, not
 /// three full-frame CPU touches. This includes NVENC (previously opt-in): the EGL→CUDA (tiled) and
 /// Vulkan (LINEAR) imports now run in a per-capture worker subprocess
@@ -80,8 +80,8 @@ pub fn zerocopy_forced() -> bool {
 /// if the LINEAR-dmabuf offer never negotiates ([`note_raw_dmabuf_negotiation_failed`]); NVENC
 /// falls back per capture when no importer/importable modifier is available, and latches the
 /// import off after repeated worker deaths or its own negotiation timeout
-/// ([`note_gpu_dmabuf_negotiation_failed`]). `PUNKTFUNK_ZEROCOPY=0` opts out;
-/// `PUNKTFUNK_FORCE_SHM` forces the race-free SHM path.
+/// ([`note_gpu_dmabuf_negotiation_failed`]). `YUNHUAN_ZEROCOPY=0` opts out;
+/// `YUNHUAN_FORCE_SHM` forces the race-free SHM path.
 ///
 /// This is the GLOBAL switch and nothing but the env var moves it. It used to fall back to
 /// `!VAAPI_DMABUF_FAILED`, a latch a capture-side dmabuf *negotiation* timeout set — which made one
@@ -91,22 +91,22 @@ pub fn zerocopy_forced() -> bool {
 /// an NVIDIA box did it). That downgrade now uses the correctly-scoped
 /// [`note_raw_dmabuf_negotiation_failed`], which gates only the raw-passthrough offer.
 pub fn enabled() -> bool {
-    flag_opt("PUNKTFUNK_ZEROCOPY").unwrap_or(true)
+    flag_opt("YUNHUAN_ZEROCOPY").unwrap_or(true)
 }
 
 /// Whether the tiled-GL zero-copy path converts to NV12 on the GPU and feeds NVENC native YUV —
 /// deleting NVENC's internal RGB→YUV CSC, which otherwise runs on the SM/3D engine the game
 /// saturates (Tier 2A). **Default ON** (validated color-correct on the RTX 5070 Ti via
 /// `nv12-selftest` + live decode on dev + Bazzite/KWin boxes; latency- and CPU-neutral idle,
-/// frees SM headroom under load — the same default the Windows host ships). `PUNKTFUNK_NV12=0`
+/// frees SM headroom under load — the same default the Windows host ships). `YUNHUAN_NV12=0`
 /// restores the RGB/BGRx feed. LINEAR (gamescope/Vulkan-bridge) captures are unaffected either way.
 pub fn nv12_enabled() -> bool {
-    flag_opt("PUNKTFUNK_NV12").unwrap_or(true)
+    flag_opt("YUNHUAN_NV12").unwrap_or(true)
 }
 
 /// The GPU importer a capture uses — normally the [`client::RemoteImporter`] worker subprocess
 /// (design: `design/zerocopy-worker-isolation.md`), so a driver fault on a producer-invalidated
-/// dmabuf kills the worker instead of the host. `PUNKTFUNK_ZEROCOPY_INPROC=1` keeps the import
+/// dmabuf kills the worker instead of the host. `YUNHUAN_ZEROCOPY_INPROC=1` keeps the import
 /// in-process (the pre-isolation behavior) for debugging and A/B latency comparison.
 pub enum Importer {
     Remote(client::RemoteImporter),
@@ -114,12 +114,12 @@ pub enum Importer {
 }
 
 impl Importer {
-    /// Build the importer for a capture session, honoring the `PUNKTFUNK_ZEROCOPY_INPROC`
+    /// Build the importer for a capture session, honoring the `YUNHUAN_ZEROCOPY_INPROC`
     /// escape hatch. An `Err` means "no GPU import available" — callers fall back to the CPU path.
     pub fn new_for_capture() -> anyhow::Result<Importer> {
-        if flag("PUNKTFUNK_ZEROCOPY_INPROC") {
+        if flag("YUNHUAN_ZEROCOPY_INPROC") {
             tracing::warn!(
-                "PUNKTFUNK_ZEROCOPY_INPROC=1 — GPU import runs IN-PROCESS; a driver fault on a \
+                "YUNHUAN_ZEROCOPY_INPROC=1 — GPU import runs IN-PROCESS; a driver fault on a \
                  dying compositor's dmabuf can take the whole host down (debug/A-B use only)"
             );
             return Ok(Importer::InProc(Box::new(EglImporter::new()?)));
@@ -263,7 +263,7 @@ pub fn gpu_import_disabled() -> bool {
 /// rebuilt the identical failing encoder five times and then ended the video session, on every
 /// connection, forever: a hybrid Intel/NVIDIA laptop reporting `vaCreateSurfaces` →
 /// `VA_STATUS_ERROR_ALLOCATION_FAILED` on its first frame could not stream at all until its
-/// operator found `PUNKTFUNK_ZEROCOPY=0` by hand. The host already knows how to encode that
+/// operator found `YUNHUAN_ZEROCOPY=0` by hand. The host already knows how to encode that
 /// machine — capture just has to stop handing it dmabufs. Latching here is what makes the next
 /// session negotiate CPU frames on its own.
 /// Below the encoder's own rebuild budget, so the latch is set before the session it doomed ends.

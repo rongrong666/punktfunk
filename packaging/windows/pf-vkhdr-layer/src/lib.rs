@@ -1,4 +1,4 @@
-//! punktfunk Vulkan implicit layer — `VK_LAYER_PUNKTFUNK_hdr_inject`.
+//! punktfunk Vulkan implicit layer — `VK_LAYER_YUNHUAN_hdr_inject`.
 //!
 //! ## Why
 //! On Windows, NVIDIA/AMD Vulkan ICDs do **not** advertise any HDR color space
@@ -532,7 +532,7 @@ pub unsafe extern "system" fn vkNegotiateLoaderLayerInterfaceVersion(
     s.pfn_gipa = Some(layer_gipa);
     s.pfn_gdpa = Some(layer_gdpa);
     s.pfn_gpdpa = Some(layer_gpdpa);
-    log("negotiate: VK_LAYER_PUNKTFUNK_hdr_inject active (v2)");
+    log("negotiate: VK_LAYER_YUNHUAN_hdr_inject active (v2)");
     vk::Result::SUCCESS
 }
 

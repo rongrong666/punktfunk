@@ -93,7 +93,7 @@ pub fn decide(
 /// The effective `mode_conflict` policy for THIS host: the console value (default `Separate` when
 /// unconfigured), with the **Windows default applied**. On Windows `separate` — including the
 /// unconfigured default — still resolves to **`reject`** UNLESS the Stage-W3 validation hatch
-/// `PUNKTFUNK_WIN_SEPARATE=1` is set (`design/windows-parallel-virtual-displays.md` §4.3 — the
+/// `YUNHUAN_WIN_SEPARATE=1` is set (`design/windows-parallel-virtual-displays.md` §4.3 — the
 /// default flips to real `separate` in W5, after the on-glass matrix is green).
 ///
 /// The historical `reject` override guarded against a real wedge: two concurrent Windows sessions
@@ -110,7 +110,7 @@ pub fn effective_conflict() -> ModeConflict {
         .unwrap_or(ModeConflict::Separate);
     #[cfg(windows)]
     if matches!(conflict, ModeConflict::Separate)
-        && !std::env::var("PUNKTFUNK_WIN_SEPARATE").is_ok_and(|v| v == "1")
+        && !std::env::var("YUNHUAN_WIN_SEPARATE").is_ok_and(|v| v == "1")
     {
         return ModeConflict::Reject;
     }

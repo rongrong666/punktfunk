@@ -1,7 +1,7 @@
 # Shared host<->driver binary contract for the punktfunk pf-vdisplay virtual display.
 #
 # Deliberately self-contained (no `*.workspace = true` inheritance, no Windows deps): this crate is a
-# path dependency of BOTH the host workspace (crates/punktfunk-host) AND the out-of-workspace driver
+# path dependency of BOTH the host workspace (crates/yunhuan-host) AND the out-of-workspace driver
 # workspace (packaging/windows/drivers/), so it must resolve identically from either build graph. It is
 # `no_std` (+ alloc) and platform-neutral; the GUID/LUID are plain integers each side converts to its
 # own OS type. Defining every wire struct ONCE here — with `const` size/offset asserts + bytemuck

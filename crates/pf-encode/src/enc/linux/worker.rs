@@ -190,7 +190,7 @@ pub(crate) enum ToWorker {
     Hello {
         proto: u32,
         workspace_version: String,
-        /// The host's `PUNKTFUNK_RENDER_NODE` (`None` = unset). Log-only, exactly as it is
+        /// The host's `YUNHUAN_RENDER_NODE` (`None` = unset). Log-only, exactly as it is
         /// in-process: the device selection deliberately ignores every node anchor (see
         /// `pyrowave.rs::select_physical_device` — two "fixes" were withdrawn). Carried so a
         /// wrong-device field report shows the host's anchor beside the worker's pick.
@@ -425,7 +425,7 @@ pub fn run_from_args(args: &[String]) -> Result<()> {
 /// the priority intent (it arrives explicitly in `Hello`) and the worker path itself (nothing here
 /// spawns a worker, and a stale value in a core dump is just noise).
 fn sanitize_env() {
-    for k in ["PYROWAVE_QUEUE_PRIORITY", "PUNKTFUNK_ENCODE_WORKER"] {
+    for k in ["PYROWAVE_QUEUE_PRIORITY", "YUNHUAN_ENCODE_WORKER"] {
         // SAFETY: single-threaded — this runs before anything in this process creates a thread,
         // which is the one situation where mutating the environment is sound (the `getenv` race
         // `remove_var`'s contract is about needs a second thread).

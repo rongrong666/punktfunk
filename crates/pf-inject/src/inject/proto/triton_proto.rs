@@ -3,10 +3,10 @@
 //!
 //! Unlike the Deck/classic-SC backends, this device is NOT re-synthesized from typed wire state:
 //! the client captures the physical controller (USB Puck / wired / BLE) and forwards its raw
-//! input reports verbatim ([`RichInput::HidReport`](punktfunk_core::quic::RichInput)); the host
+//! input reports verbatim ([`RichInput::HidReport`](yunhuan_core::quic::RichInput)); the host
 //! mirrors them out unchanged, and everything the host's hidraw consumer writes back (Steam's
 //! lizard-off / IMU-enable feature reports, `0x80` rumble output reports) is forwarded raw to the
-//! client for replay on the real controller ([`HidOutput::HidRaw`](punktfunk_core::quic::HidOutput)).
+//! client for replay on the real controller ([`HidOutput::HidRaw`](yunhuan_core::quic::HidOutput)).
 //! Mainline `hid-steam` does not bind this PID, so no kernel evdev exists — **Steam Input is the
 //! consumer**, driving the hidraw node exactly as it drives the physical pad.
 //!
@@ -20,7 +20,7 @@
 //! serialized into a minimal `0x42` state report. The first raw report permanently switches the
 //! pad to as-is mode.
 
-use punktfunk_core::input::gamepad as gs;
+use yunhuan_core::input::gamepad as gs;
 
 /// Valve vendor id (same as [`super::steam_proto::STEAM_VENDOR`], repeated to keep this module
 /// self-contained).
@@ -229,7 +229,7 @@ pub fn serialize_triton_state(buf: &mut [u8; TRITON_STATE_LEN], st: &TritonState
 }
 
 /// One service pass's extracted feedback: the raw reports to forward (kind-tagged for
-/// [`HidOutput::HidRaw`](punktfunk_core::quic::HidOutput)) plus the rumble level parsed out of a
+/// [`HidOutput::HidRaw`](yunhuan_core::quic::HidOutput)) plus the rumble level parsed out of a
 /// `0x80` report for the universal 0xCA plane (drives the phone-mirror path on clients whose
 /// physical pad already gets the raw report).
 #[derive(Default)]

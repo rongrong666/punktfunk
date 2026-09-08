@@ -5,7 +5,7 @@
 //! Tier A only (v1): a WIRED DualSense / DualSense Edge — Bluetooth exposes no audio device, so
 //! wired is what makes the 4-ch sibling exist at all. The gamepad worker detects tier A at slot
 //! open ([`crate::gamepad`]) and declares the pad's render capabilities to the core
-//! ([`punktfunk_core::client::NativeClient::set_pad_audio_caps`]), which rides them on the
+//! ([`yunhuan_core::client::NativeClient::set_pad_audio_caps`]), which rides them on the
 //! arrival (flags bits 8/9) toward a `HOST_CAP_PAD_AUDIO` host; the host then emits 0xD1 for
 //! exactly those pads. This module owns everything after that:
 //!
@@ -51,9 +51,9 @@
 //! the `CLIENT_CAP_PAD_AUDIO` advertisement and the per-pad capability bits; `"mix"` (fold the
 //! speaker into the main stream audio) is a declared TODO and renders as `"off"`.
 
-use punktfunk_core::audio::AudioGapTracker;
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::quic::{PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
+use yunhuan_core::audio::AudioGapTracker;
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::quic::{PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -624,16 +624,16 @@ enum ProfileTarget {
 /// This changes a device the user can see in their sound settings, so it is loud in the log,
 /// always reverted at session end ([`restore_profile`]), never persisted (`save = false`, so
 /// WirePlumber does not adopt it as the card's remembered choice), and switchable off entirely
-/// with `PUNKTFUNK_PAD_AUDIO_PROFILE=0` for anyone who would rather drive their own card.
+/// with `YUNHUAN_PAD_AUDIO_PROFILE=0` for anyone who would rather drive their own card.
 #[cfg(target_os = "linux")]
 fn ensure_pro_audio(device_id: u32) -> anyhow::Result<()> {
     if matches!(
-        std::env::var("PUNKTFUNK_PAD_AUDIO_PROFILE").as_deref(),
+        std::env::var("YUNHUAN_PAD_AUDIO_PROFILE").as_deref(),
         Ok("0" | "false" | "off" | "no")
     ) {
         anyhow::bail!(
             "the DualSense card has no four-channel profile active and \
-             PUNKTFUNK_PAD_AUDIO_PROFILE=0 forbids moving it — switch the controller to \
+             YUNHUAN_PAD_AUDIO_PROFILE=0 forbids moving it — switch the controller to \
              \"Pro Audio\" in your sound settings to feel haptics"
         );
     }
@@ -931,7 +931,7 @@ fn unity_volume_pod(channels: u32) -> anyhow::Result<Vec<u8>> {
 /// −24 dB back on the way out would be restoring the bug.
 ///
 /// Best effort throughout: every failure here costs attenuation, never audio, so the caller logs
-/// and carries on. `PUNKTFUNK_PAD_SINK_VOLUME=0` leaves the sink exactly where it was found, for
+/// and carries on. `YUNHUAN_PAD_SINK_VOLUME=0` leaves the sink exactly where it was found, for
 /// bisecting against a box where something else is doing the attenuating.
 #[cfg(target_os = "linux")]
 fn pin_sink_volume(node_id: u32, channels: u32) -> anyhow::Result<()> {
@@ -1008,7 +1008,7 @@ fn pin_sink_volume(node_id: u32, channels: u32) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 fn pin_picked(name: String, sinks: &[SinkNode]) -> String {
     if matches!(
-        std::env::var("PUNKTFUNK_PAD_SINK_VOLUME").as_deref(),
+        std::env::var("YUNHUAN_PAD_SINK_VOLUME").as_deref(),
         Ok("0" | "false" | "off" | "no")
     ) {
         return name;

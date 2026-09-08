@@ -28,7 +28,7 @@ use crate::uhid_abi::{
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::{Context, Result};
-use punktfunk_core::quic::{HidOutput, RichInput};
+use yunhuan_core::quic::{HidOutput, RichInput};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -227,7 +227,7 @@ impl Drop for SwitchProPad {
 /// Lifecycle (slot table, unplug sweep, heartbeat, dedup) lives in [`UhidManager`].
 pub struct SwitchProProto {
     /// Fallback policy for the Steam back grips a client may send (a Pro Controller has no
-    /// back-button slot). `PUNKTFUNK_STEAM_REMAP=paddles=…`; default drop.
+    /// back-button slot). `YUNHUAN_STEAM_REMAP=paddles=…`; default drop.
     remap: crate::steam_remap::RemapConfig,
 }
 
@@ -264,7 +264,7 @@ impl PadProto for SwitchProProto {
     fn merge_frame(
         &self,
         prev: &SwitchState,
-        f: &punktfunk_core::input::GamepadFrame,
+        f: &yunhuan_core::input::GamepadFrame,
     ) -> SwitchState {
         let buttons = crate::steam_remap::fold_paddles(f.buttons, self.remap.paddles);
         let mut s = SwitchState::from_gamepad(
@@ -315,6 +315,6 @@ impl PadProto for SwitchProProto {
     }
 }
 
-/// All virtual Switch Pro Controllers of a session — `PUNKTFUNK_GAMEPAD=switchpro`, or the
+/// All virtual Switch Pro Controllers of a session — `YUNHUAN_GAMEPAD=switchpro`, or the
 /// per-pad kind a client declares for a Nintendo-family physical pad.
 pub type SwitchProManager = UhidManager<SwitchProProto>;

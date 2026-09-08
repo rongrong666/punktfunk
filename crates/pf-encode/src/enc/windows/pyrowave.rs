@@ -89,7 +89,7 @@ fn budget_for(bitrate_bps: u64, fps: u32) -> usize {
 // HIGH back over REALTIME and the monitor, silently losing the ceiling-raise on exactly the
 // GPU-saturated workload PyroWave cares about most.
 //
-// The old `PUNKTFUNK_GPU_PRIORITY` knob went with it; `PUNKTFUNK_GPU_PRIORITY_CLASS`
+// The old `YUNHUAN_GPU_PRIORITY` knob went with it; `YUNHUAN_GPU_PRIORITY_CLASS`
 // (`off|normal|high|realtime|auto`, default `auto`) is the one that survives and it is strictly
 // more capable — the removed knob could not express the auto gate at all.
 

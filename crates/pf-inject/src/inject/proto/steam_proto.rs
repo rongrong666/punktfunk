@@ -20,8 +20,8 @@
 //!   * **the `UHID_SET_REPORT` handshake** must be answered (DualSense omits it).
 #![allow(dead_code)] // Some of the full model is consumed only once the M2 backend + M3 wire land.
 
-use punktfunk_core::input::gamepad as gs;
-use punktfunk_core::quic::RichInput;
+use yunhuan_core::input::gamepad as gs;
+use yunhuan_core::quic::RichInput;
 
 /// Valve. `hid-steam` matches purely by VID/PID over `BUS_USB`.
 pub const STEAM_VENDOR: u32 = 0x28DE;

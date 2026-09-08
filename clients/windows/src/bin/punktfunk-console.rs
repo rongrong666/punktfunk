@@ -27,9 +27,9 @@ fn main() {
     // The session binary ships beside us in the package; fall back to PATH for a dev run.
     let session = std::env::current_exe()
         .ok()
-        .map(|e| e.with_file_name("punktfunk-session.exe"))
+        .map(|e| e.with_file_name("yunhuan-session.exe"))
         .filter(|p| p.exists())
-        .unwrap_or_else(|| "punktfunk-session".into());
+        .unwrap_or_else(|| "yunhuan-session".into());
 
     let mut cmd = std::process::Command::new(session);
     cmd.arg("--browse");

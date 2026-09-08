@@ -10,10 +10,10 @@
 //! ordinary `cargo test -p punktfunk-client-android --lib` leg, and `:kit:cargoNdkClippy` lints it
 //! at both Android widths on top.
 
-use punktfunk_core::audio::pcm;
+use yunhuan_core::audio::pcm;
 // Only [`SessionAudio::of`] touches the connector, and only on device — see the `cfg` there.
 #[cfg(target_os = "android")]
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 
 /// The `0xC9` plane's frame duration: fixed by the protocol at 5 ms (the host's `audio_thread`),
 /// not negotiated. Only `0xD3` carries `audio_frame_us`.
@@ -21,7 +21,7 @@ pub(crate) const OPUS_FRAME_US: u32 = 5_000;
 
 // ---- ms ⇄ interleaved samples: multiply FIRST, divide LAST ------------------------------------
 //
-// This mirrors `punktfunk_core::audio`'s own pair, and it mirrors it because the defect it fixes
+// This mirrors `yunhuan_core::audio`'s own pair, and it mirrors it because the defect it fixes
 // was copied from there. Both used to precompute `per_ms = rate_hz / 1000 * channels` and express
 // every ms-denominated figure as `ms * per_ms`. **That division happens first**, so 44 100 Hz
 // became 44 samples per millisecond and every depth, hard cap and reported `buffer_ms` was 2.3 %
@@ -86,8 +86,8 @@ fn samples_to_ms(rate_hz: u32, channels: usize, samples: usize) -> u32 {
 /// wrong content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SessionAudio {
-    /// [`punktfunk_core::quic::AUDIO_CODEC_OPUS`] (`0xC9`) or
-    /// [`punktfunk_core::quic::AUDIO_CODEC_PCM`] (`0xD3`) — what SELECTS the decoder, and the only
+    /// [`yunhuan_core::quic::AUDIO_CODEC_OPUS`] (`0xC9`) or
+    /// [`yunhuan_core::quic::AUDIO_CODEC_PCM`] (`0xD3`) — what SELECTS the decoder, and the only
     /// field that can.
     pub(crate) codec: u8,
     /// The resolved sample rate: 48 000 on every Opus session, and any rung of
@@ -147,13 +147,13 @@ impl SessionAudio {
         channels: u8,
         frame_us: u32,
     ) -> SessionAudio {
-        let is_pcm = codec == punktfunk_core::quic::AUDIO_CODEC_PCM;
+        let is_pcm = codec == yunhuan_core::quic::AUDIO_CODEC_PCM;
         // A zero rate is inexpressible off the wire (`Welcome::decode` folds both absence and a
         // literal 0 to the legacy 48 kHz), but it is the denominator of every conversion above,
         // so a 0 that ever DID reach here would be a division by zero on the decode thread. One
         // clamp, at the one place the value enters this module.
         let rate_hz = if rate_hz == 0 {
-            punktfunk_core::audio::SAMPLE_RATE_HZ
+            yunhuan_core::audio::SAMPLE_RATE_HZ
         } else {
             rate_hz
         };
@@ -161,7 +161,7 @@ impl SessionAudio {
             codec,
             rate_hz,
             bits,
-            channels: punktfunk_core::audio::normalize_channels(channels) as usize,
+            channels: yunhuan_core::audio::normalize_channels(channels) as usize,
             // Same reasoning as the rate: an old host sends no `audio_frame_us` at all and a
             // hostile one could send 0, and this number divides nothing but sizes everything.
             //
@@ -180,7 +180,7 @@ impl SessionAudio {
 
     /// True when this session runs the lossless `0xD3` plane rather than Opus on `0xC9`.
     pub(crate) fn is_pcm(&self) -> bool {
-        self.codec == punktfunk_core::quic::AUDIO_CODEC_PCM
+        self.codec == yunhuan_core::quic::AUDIO_CODEC_PCM
     }
 
     /// `ms` of audio in interleaved samples at this session's layout — see [`ms_to_samples`].
@@ -218,7 +218,7 @@ mod tests {
 
     fn fmt(rate_hz: u32, channels: usize, frame_us: u32) -> SessionAudio {
         SessionAudio {
-            codec: punktfunk_core::quic::AUDIO_CODEC_PCM,
+            codec: yunhuan_core::quic::AUDIO_CODEC_PCM,
             rate_hz,
             bits: pcm::BITS_24,
             channels,
@@ -299,12 +299,12 @@ mod tests {
     /// The round trip `design/hi-res-audio.md` §4.1 names as the tell that this rework is
     /// incomplete: a depth expressed in samples and read back as milliseconds must be the
     /// milliseconds it was built from, at every rate on the ladder and every layout the plane can
-    /// resolve. Core asserts the same property for [`punktfunk_core::audio::JitterPolicy`]; this
+    /// resolve. Core asserts the same property for [`yunhuan_core::audio::JitterPolicy`]; this
     /// is the half of it this client owns, since the ring's cap and the HUD's `buffer_ms` are
     /// converted here rather than there.
     #[test]
     fn the_shipping_ladder_round_trips_ms_to_samples_at_every_rate() {
-        let t = punktfunk_core::audio::JitterTuning::AAUDIO;
+        let t = yunhuan_core::audio::JitterTuning::AAUDIO;
         for rate in RATES {
             for ch in [2usize, 6, 8] {
                 let f = fmt(rate, ch, 2_000);
@@ -391,14 +391,14 @@ mod tests {
     /// defined answers, and they are the safe ones.
     #[test]
     fn a_degenerate_welcome_clamps_instead_of_dividing_by_zero() {
-        const OPUS: u8 = punktfunk_core::quic::AUDIO_CODEC_OPUS;
-        const PCM: u8 = punktfunk_core::quic::AUDIO_CODEC_PCM;
+        const OPUS: u8 = yunhuan_core::quic::AUDIO_CODEC_OPUS;
+        const PCM: u8 = yunhuan_core::quic::AUDIO_CODEC_PCM;
 
         // The ordinary session: a pre-lossless host sends none of these fields, and every absent
         // one has to land on exactly what the plane has always been.
         let legacy = SessionAudio::resolved(OPUS, 0, 0, 0, 0);
         assert!(!legacy.is_pcm());
-        assert_eq!(legacy.rate_hz, punktfunk_core::audio::SAMPLE_RATE_HZ);
+        assert_eq!(legacy.rate_hz, yunhuan_core::audio::SAMPLE_RATE_HZ);
         assert_eq!(legacy.channels, 2);
         assert_eq!(legacy.frame_us, OPUS_FRAME_US);
 

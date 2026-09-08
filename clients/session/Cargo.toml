@@ -1,5 +1,5 @@
 [package]
-name = "punktfunk-client-session"
+name = "yunhuan-client-session"
 description = "punktfunk/1 Vulkan session binary — SDL3 window, ash presenter, terminal stats; the power-user / gamescope stream client"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "punktfunk-session"
+name = "yunhuan-session"
 path = "src/main.rs"
 
 [features]
@@ -37,7 +37,7 @@ pf-client-core = { path = "../../crates/pf-client-core", default-features = fals
 # The in-process WireGuard relay (`--wg-server/--wg-server-pub/--wg-client-key`): dial a
 # punktfunk1-host in WG mode through the tunnel, loopback QUIC/data listeners on 9777/9778.
 pf-wgtunnel = { path = "../../crates/pf-wgtunnel" }
-punktfunk-core = { path = "../../crates/punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../../crates/yunhuan-core", features = ["quic"] }
 # The fake-library dev hook (`PUNKTFUNK_FAKE_LIBRARY`, browse mode) and the screen wall's
 # `--wall-spec` both parse JSON.
 serde_json = { version = "1" }

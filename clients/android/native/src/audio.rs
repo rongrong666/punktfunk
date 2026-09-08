@@ -6,11 +6,11 @@
 //! **Two planes, one pipeline.** A session runs Opus on `0xC9` (48 kHz, 5 ms frames — what every
 //! host has always spoken) **or** lossless PCM on `0xD3` at the negotiated rate and depth
 //! (`design/hi-res-audio.md`), never both, and which one is a session-wide fact settled in the
-//! handshake — [`punktfunk_core::client::NativeClient::audio_codec`] — not a per-packet one.
+//! handshake — [`yunhuan_core::client::NativeClient::audio_codec`] — not a per-packet one.
 //! Everything below reads it once through [`SessionAudio`]. The two planes share the jitter ring,
 //! the A/V sync loop and the gap tracker *unchanged*, because they share a datagram header; only
 //! the payload decode differs, and the concealment — a lossless format has no PLC to borrow
-//! (§4.5), so [`punktfunk_core::audio::pcm::PcmConceal`] stands in for libopus's.
+//! (§4.5), so [`yunhuan_core::audio::pcm::PcmConceal`] stands in for libopus's.
 //!
 //! **The device is not assumed to work.** Opening AAudio is a negotiation with a vendor HAL, and
 //! this plane used to treat it as a formality: one Exclusive attempt, one Shared retry, and from
@@ -36,7 +36,7 @@
 //! quietly". The fallback that keeps such a device in audio therefore happens BEFORE the `Hello`
 //! — see [`output_rate_is_openable`], which is why that function exists. It matters more now than
 //! it did, not less: the plane carries both rate families
-//! ([`punktfunk_core::audio::pcm::rate_is_supported`]), 44 100 Hz is granted almost everywhere and
+//! ([`yunhuan_core::audio::pcm::rate_is_supported`]), 44 100 Hz is granted almost everywhere and
 //! 176 400 Hz almost nowhere, so which rungs a given device will open is genuinely unknown until
 //! one is opened.
 //!
@@ -58,7 +58,7 @@
 //! manufacture a silence; (3) the AAudio HW buffer is primed above its 2-burst default and grown on
 //! XRuns (Google's anti-glitch technique).
 //!
-//! (2) is now the SHARED `punktfunk_core::audio::JitterPolicy` at `JitterTuning::AAUDIO`, which also
+//! (2) is now the SHARED `yunhuan_core::audio::JitterPolicy` at `JitterTuning::AAUDIO`, which also
 //! fixed what this ring was missing: it had a hard cap but nothing that walked the depth back down,
 //! so drift and arrival bursts raised latency permanently and Android settled on its ceiling.
 //!
@@ -77,8 +77,8 @@ use ndk::audio::{
     AudioCallbackResult, AudioContentType, AudioDirection, AudioFormat, AudioPerformanceMode,
     AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage,
 };
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::error::PunktfunkError;
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::error::PunktfunkError;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -155,7 +155,7 @@ const REOPEN_ATTEMPTS: u32 = 8;
 /// before a slow HAL has finished waking.
 const DEAD_STREAM_WARN_MS: u64 = 1_000;
 
-// --- Jitter-ring depths now come from the SHARED policy (`punktfunk_core::audio::JitterTuning`). --
+// --- Jitter-ring depths now come from the SHARED policy (`yunhuan_core::audio::JitterTuning`). --
 // They used to be four Android-only constants here. The rationale for Android being DEEPER than the
 // other clients still holds and is preserved in `JitterTuning::AAUDIO`: unlike PipeWire, which
 // adaptively rate-matches the stream to the graph clock and masks host↔DAC drift, AAudio hands us a
@@ -206,7 +206,7 @@ enum AudioDec {
     Pcm {
         bits: u8,
         scratch: Vec<f32>,
-        conceal: punktfunk_core::audio::pcm::PcmConceal,
+        conceal: yunhuan_core::audio::pcm::PcmConceal,
     },
 }
 
@@ -217,7 +217,7 @@ impl AudioDec {
             return Ok(AudioDec::Pcm {
                 bits: fmt.bits,
                 scratch: Vec::with_capacity(fmt.frame_samples()),
-                conceal: punktfunk_core::audio::pcm::PcmConceal::new(),
+                conceal: yunhuan_core::audio::pcm::PcmConceal::new(),
             });
         }
         // The negotiated rate, not a constant — even though on this plane it is always 48 000.
@@ -231,7 +231,7 @@ impl AudioDec {
                 opus::Channels::Stereo,
             )?))
         } else {
-            let l = punktfunk_core::audio::layout_for(channels, false);
+            let l = yunhuan_core::audio::layout_for(channels, false);
             Ok(AudioDec::Surround(opus::MSDecoder::new(
                 fmt.rate_hz,
                 l.streams,
@@ -268,7 +268,7 @@ impl AudioDec {
                 if input.is_empty() {
                     return Ok(0);
                 }
-                let n = punktfunk_core::audio::pcm::to_f32(input, *bits, scratch)
+                let n = yunhuan_core::audio::pcm::to_f32(input, *bits, scratch)
                     .ok_or(DecodeErr::Ragged)?;
                 let n = n.min(out.len());
                 out[..n].copy_from_slice(&scratch[..n]);
@@ -287,7 +287,7 @@ impl AudioDec {
     /// carry the gap rather than emit an uninitialized buffer).
     ///
     /// Opus interpolates from the decoder's own state (empty input = libopus PLC). `0xD3` has no
-    /// such state, so [`punktfunk_core::audio::pcm::PcmConceal`] repeats-and-fades the last good
+    /// such state, so [`yunhuan_core::audio::pcm::PcmConceal`] repeats-and-fades the last good
     /// frame and decays a sustained gap to silence — a clean dropout beats a warble.
     fn conceal(
         &mut self,
@@ -325,7 +325,7 @@ impl AudioDec {
 /// audio analogue of the video `fed`/`rendered` counters (we can't "screenshot" sound).
 ///
 /// The ring's DEPTH is not here: the A/V sync loop needs the same number in the same units, so it
-/// is published once through [`punktfunk_core::audio::AudioSyncCell`] and read from there by the
+/// is published once through [`yunhuan_core::audio::AudioSyncCell`] and read from there by the
 /// log line below. One publisher, one reading — a second copy is a second thing to go stale.
 #[derive(Default)]
 struct Counters {
@@ -350,7 +350,7 @@ struct Counters {
 /// Whether the A/V sync loop runs this session. `false` leaves `JitterPolicy`'s sync target at
 /// `None`, which reproduces the pre-overhaul ring behaviour exactly — the point of the hatch.
 ///
-/// Two levers because Android has neither of the other clients' launch surfaces. `PUNKTFUNK_NO_AV_SYNC`
+/// Two levers because Android has neither of the other clients' launch surfaces. `YUNHUAN_NO_AV_SYNC`
 /// keeps the contract the desktop clients document (and works when the client is driven from a
 /// shell), but an app started from the launcher inherits no such environment, so the one a field
 /// tester can actually reach is the sysprop — `adb shell setprop debug.punktfunk.no_av_sync 1`,
@@ -358,7 +358,7 @@ struct Counters {
 /// bisectable on the device that reports the regression, not only on the bench.
 fn av_sync_enabled() -> bool {
     if matches!(
-        std::env::var("PUNKTFUNK_NO_AV_SYNC").as_deref(),
+        std::env::var("YUNHUAN_NO_AV_SYNC").as_deref(),
         Ok("1") | Ok("true")
     ) {
         return false;
@@ -478,7 +478,7 @@ pub fn output_rate_is_openable(rate_hz: u32, channels: u8) -> bool {
     let built = AudioStreamBuilder::new().map(|b| {
         b.direction(AudioDirection::Output)
             .sample_rate(rate_hz as i32)
-            .channel_count(punktfunk_core::audio::normalize_channels(channels) as i32)
+            .channel_count(yunhuan_core::audio::normalize_channels(channels) as i32)
             // The same f32 device format playback uses — see `try_open`. The wire depth is a wire
             // fact and never reaches AAudio, so probing at 24-bit would be probing the wrong thing.
             .format(AudioFormat::PCM_Float)
@@ -603,11 +603,11 @@ struct OpenCtx<'a> {
     /// The session's resolved format — what the ring is sized in and what [`arm`] holds an
     /// unspecified-rate rung to.
     fmt: SessionAudio,
-    tuning: punktfunk_core::audio::JitterTuning,
+    tuning: yunhuan_core::audio::JitterTuning,
     hard_cap_max: usize,
     game_audio: bool,
     counters: &'a Arc<Counters>,
-    sync: &'a Arc<punktfunk_core::audio::AudioSyncCell>,
+    sync: &'a Arc<yunhuan_core::audio::AudioSyncCell>,
     /// Set by the AAudio error callback when the device disconnects — see [`supervise`].
     disconnected: &'a Arc<AtomicBool>,
 }
@@ -806,12 +806,12 @@ fn supervise(
     // pump's first frame arrives, so it's captured when that session is created). No-op below API
     // 33. Done once for the thread, not once per generation — it is the same thread throughout.
     client.register_hot_thread();
-    let tuning = punktfunk_core::audio::JitterTuning::AAUDIO;
+    let tuning = yunhuan_core::audio::JitterTuning::AAUDIO;
     let counters = Arc::new(Counters::default());
     // The A/V sync hand-off: the realtime callback owns the ring (so it publishes the depth and
     // consumes the target), the decode thread owns the timestamps (so it computes the target).
     // Two atomics, because the callback must not block on the thread that decodes.
-    let sync: Arc<punktfunk_core::audio::AudioSyncCell> = Arc::default();
+    let sync: Arc<yunhuan_core::audio::AudioSyncCell> = Arc::default();
     // Either signal counts. Kotlin's `FEATURE_LEANBACK` is the authoritative one; the sysprop
     // catches a device reached through some path that did not pass the flag, and neither answering
     // simply keeps the phone ladder.
@@ -879,7 +879,7 @@ fn supervise(
                     "audio: no AAudio configuration on the ladder could be opened and started at {} Hz / {} ch — audio disabled for this session (video unaffected){}",
                     fmt.rate_hz,
                     fmt.channels,
-                    if fmt.rate_hz == punktfunk_core::audio::SAMPLE_RATE_HZ {
+                    if fmt.rate_hz == yunhuan_core::audio::SAMPLE_RATE_HZ {
                         ""
                     } else {
                         "; this device would not give us the rate the host resolved — turn hi-res audio off in Settings to run this session at 48 kHz"
@@ -1008,7 +1008,7 @@ fn try_open(rung: OpenRung, ctx: &OpenCtx) -> ndk::audio::Result<LiveStream> {
     // session passes 5 000, which is the constructor's own default — so the ordinary session is
     // bit-identical by construction rather than by a branch.
     let mut policy =
-        punktfunk_core::audio::JitterPolicy::new_at_rate(tuning, channels as u8, fmt.rate_hz);
+        yunhuan_core::audio::JitterPolicy::new_at_rate(tuning, channels as u8, fmt.rate_hz);
     policy.set_frame_us(fmt.frame_us);
     let mut cb_count: u32 = 0; // callbacks since open (throttles the XRun grow check)
     let mut last_xrun: i32 = 0; // last AAudio XRun count we grew the buffer for
@@ -1048,14 +1048,14 @@ fn try_open(rung: OpenRung, ctx: &OpenCtx) -> ndk::audio::Result<LiveStream> {
         // so a 2 ms lossless frame is not faded across its whole length.
         let step = policy.step(ring.len(), want);
         if step.drop_front > 0 {
-            punktfunk_core::audio::crossfade_drop(&mut ring, step.drop_front, step.crossfade);
+            yunhuan_core::audio::crossfade_drop(&mut ring, step.drop_front, step.crossfade);
         }
         // The mirror: the sync loop asked for a DEEPER ring, answered with one duplicated,
         // crossfaded frame instead of a de-prime (see `JitterStep::insert_front`). Stays inside
         // the ring's reserve on this RT thread — `with_capacity` above leaves `RING_CHUNKS`
         // frames past the hard cap, and the policy only inserts BELOW its target.
         if step.insert_front > 0 {
-            punktfunk_core::audio::crossfade_insert(&mut ring, step.insert_front, step.crossfade);
+            yunhuan_core::audio::crossfade_insert(&mut ring, step.insert_front, step.crossfade);
             cb_counters.inserts.fetch_add(1, Ordering::Relaxed);
         }
         let mut ran_short = false;
@@ -1166,7 +1166,7 @@ fn decode_loop(
     disconnected: &AtomicBool,
     counters: &Counters,
     fmt: SessionAudio,
-    sync: &punktfunk_core::audio::AudioSyncCell,
+    sync: &yunhuan_core::audio::AudioSyncCell,
 ) -> DecodeExit {
     let tx = &live.tx;
     let free_rx = &live.free_rx;
@@ -1184,9 +1184,9 @@ fn decode_loop(
     // one would be far too SMALL for Opus. Either way the copies into it are clamped, so a
     // non-conforming host truncates a frame rather than overrunning the decode thread's buffer.
     let scratch_samples = if fmt.is_pcm() {
-        punktfunk_core::audio::pcm::samples_per_frame(
+        yunhuan_core::audio::pcm::samples_per_frame(
             fmt.rate_hz,
-            punktfunk_core::audio::pcm::FRAME_US_LADDER[0],
+            yunhuan_core::audio::pcm::FRAME_US_LADDER[0],
             channels as u8,
         )
     } else {
@@ -1206,7 +1206,7 @@ fn decode_loop(
     };
     let mut pcm = vec![0f32; scratch_samples];
     let mut window_peak = 0f32; // loudest |sample| since the last log — tells a tone from silence
-    let mut gaps = punktfunk_core::audio::AudioGapTracker::new();
+    let mut gaps = yunhuan_core::audio::AudioGapTracker::new();
     // The third thing in this loop denominated in FRAMES that had to be told what a frame is — the
     // same shape as `JitterPolicy::set_frame_us` and `DroughtConceal::new_at_frame_us` below.
     // `MAX_CONCEAL_MS` caps a single loss event at 50 ms of synthesized audio, and it derives the
@@ -1223,8 +1223,8 @@ fn decode_loop(
                                     // Told the plane's real frame, so its wall-clock fuse and its `plc_ms` are spent at the rate
                                     // this session actually paces. It used to assume 5 ms, which on a 2 ms lossless frame blew the
                                     // fuse after two fifths of the time the tuning intends.
-    let mut drought = punktfunk_core::audio::DroughtConceal::new_at_frame_us(
-        punktfunk_core::audio::JitterTuning::AAUDIO.plc_max_ms(),
+    let mut drought = yunhuan_core::audio::DroughtConceal::new_at_frame_us(
+        yunhuan_core::audio::JitterTuning::AAUDIO.plc_max_ms(),
         fmt.frame_us,
     );
     let mut last_packet = std::time::Instant::now();
@@ -1238,12 +1238,12 @@ fn decode_loop(
     // At the RESOLVED rate, for the same reason `JitterPolicy` is: this type's proposal is
     // denominated in the ring's own samples-per-millisecond, so the two have to agree about what a
     // millisecond is or every correction is out by the rate ratio.
-    let mut av = punktfunk_core::audio::AvSync::new_at_rate(channels as u8, fmt.rate_hz);
+    let mut av = yunhuan_core::audio::AvSync::new_at_rate(channels as u8, fmt.rate_hz);
     let video_e2e = client.video_e2e_shared();
     let av_offset_out = client.audio_av_offset_shared();
     let buffer_ms_out = client.audio_buffer_ms_shared();
     if !av_sync_enabled {
-        log::info!("audio: A/V sync disabled (PUNKTFUNK_NO_AV_SYNC / debug.punktfunk.no_av_sync)");
+        log::info!("audio: A/V sync disabled (YUNHUAN_NO_AV_SYNC / debug.punktfunk.no_av_sync)");
     }
     // One tick = one frame of THIS plane, which is what makes the drought arm below conceal at the
     // rate the callback drains at rather than racing it or falling behind. 5 ms on Opus (unchanged);
@@ -1272,9 +1272,9 @@ fn decode_loop(
                 buffer_ms_out.store(fmt.samples_ms(depth), Ordering::Relaxed);
                 if av_sync_enabled {
                     let ve2e = video_e2e.load(Ordering::Relaxed);
-                    av.observe(punktfunk_core::audio::AvSyncObservation {
+                    av.observe(yunhuan_core::audio::AvSyncObservation {
                         pts_ns: pkt.pts_ns,
-                        now_local_ns: punktfunk_core::client::now_realtime_ns(),
+                        now_local_ns: yunhuan_core::client::now_realtime_ns(),
                         clock_offset_ns: client.clock_offset_now_ns(),
                         buffered_ahead: depth,
                         // 0 = nothing confirmed on the glass yet (no render callback below API 33,

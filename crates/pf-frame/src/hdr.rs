@@ -8,7 +8,7 @@
 //! - mastering luminance in 0.0001 cd/m²,
 //! - content light level (MaxCLL/MaxFALL) in cd/m² (nits).
 
-use punktfunk_core::quic::HdrMeta;
+use yunhuan_core::quic::HdrMeta;
 
 /// HEVC/H.264 SEI payload type for `mastering_display_colour_volume` (SMPTE ST.2086). Same code
 /// point in AVC and HEVC.

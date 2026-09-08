@@ -30,7 +30,7 @@ use crate::uhid_abi::{
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::{Context, Result};
-use punktfunk_core::quic::RichInput;
+use yunhuan_core::quic::RichInput;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -391,7 +391,7 @@ impl PadProto for SteamProto {
     fn merge_frame(
         &self,
         prev: &SteamState,
-        f: &punktfunk_core::input::GamepadFrame,
+        f: &yunhuan_core::input::GamepadFrame,
     ) -> SteamState {
         let mut s = SteamState::from_gamepad(
             f.buttons,
@@ -460,7 +460,7 @@ impl PadProto for SteamProto {
 
 /// All virtual Steam Deck pads of a session — the Steam analogue of
 /// [`DualSenseManager`](super::dualsense::DualSenseManager), selected with
-/// `PUNKTFUNK_GAMEPAD=steamdeck`. Button/stick frames arrive via `handle`; the trackpads + motion
+/// `YUNHUAN_GAMEPAD=steamdeck`. Button/stick frames arrive via `handle`; the trackpads + motion
 /// via `apply_rich`; `pump` services the kernel handshake + routes rumble back; `heartbeat` keeps
 /// the pad alive (and drives the mode-entry pulse) — all from the shared [`UhidManager`].
 pub type SteamControllerManager = UhidManager<SteamProto>;
@@ -514,9 +514,9 @@ impl PadProto for ScProto {
     fn merge_frame(
         &self,
         prev: &SteamState,
-        f: &punktfunk_core::input::GamepadFrame,
+        f: &yunhuan_core::input::GamepadFrame,
     ) -> SteamState {
-        use punktfunk_core::input::gamepad as gs;
+        use yunhuan_core::input::gamepad as gs;
         let native = f.buttons & (gs::BTN_PADDLE1 | gs::BTN_PADDLE2);
         let folded = crate::steam_remap::fold_paddles(
             f.buttons & !(gs::BTN_PADDLE1 | gs::BTN_PADDLE2),
@@ -583,7 +583,7 @@ impl PadProto for ScProto {
     }
 }
 
-/// All virtual classic Steam Controllers of a session — `PUNKTFUNK_GAMEPAD=steamcontroller`, or
+/// All virtual classic Steam Controllers of a session — `YUNHUAN_GAMEPAD=steamcontroller`, or
 /// the per-pad kind a client declares for a physical SC.
 pub type SteamCtrlManager = UhidManager<ScProto>;
 
@@ -647,7 +647,7 @@ mod tests {
     #[test]
     #[ignore = "creates a real /dev/uhid device; needs hid-steam + the input group"]
     fn backend_binds_and_input_flows() {
-        use punktfunk_core::input::gamepad as gs;
+        use yunhuan_core::input::gamepad as gs;
         const BTN_A: u16 = 0x130;
         const ABS_HAT0X: u16 = 0x10; // left trackpad X
         let mut pad = SteamDeckPad::open(0).expect("open SteamDeckPad (/dev/uhid + input group?)");
@@ -704,7 +704,7 @@ mod tests {
     #[test]
     #[ignore = "creates a real /dev/uhid device; needs hid-steam + the input group"]
     fn sc_backend_binds_and_input_flows() {
-        use punktfunk_core::input::gamepad as gs;
+        use yunhuan_core::input::gamepad as gs;
         const BTN_A: u16 = 0x130;
         const ABS_RX: u16 = 0x03;
         let mut pad = SteamDeckPad::open_model(0, SteamModel::Controller)

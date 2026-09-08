@@ -46,7 +46,7 @@ pub fn boost_thread_priority(critical: bool) {
         // sites run inside their worker thread — so this nices exactly the capture/encode (critical)
         // and send (non-critical) threads, nothing else. We deliberately do NOT use SCHED_RR/FIFO by
         // default: a realtime CPU class can preempt the compositor AND the game's own render thread,
-        // adding the very frame-time we refuse to add (opt-in only — see PUNKTFUNK_SCHED_RR).
+        // adding the very frame-time we refuse to add (opt-in only — see YUNHUAN_SCHED_RR).
         let nice = if critical { -10 } else { -5 };
         // SAFETY: `setpriority` takes three by-value integers and no pointers, so there is nothing to
         // alias or outlive. `PRIO_PROCESS` with `who == 0` targets the calling task on Linux and

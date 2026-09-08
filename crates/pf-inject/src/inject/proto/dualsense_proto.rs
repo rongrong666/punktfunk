@@ -12,8 +12,8 @@
 //! `src/uhid/include/uhid/ps5.hpp`), so `hid-playstation` (Linux) and `hidclass` (Windows) bind the
 //! same as a real USB DualSense.
 
-use punktfunk_core::input::gamepad as gs;
-use punktfunk_core::quic::{HidOutput, RichInput};
+use yunhuan_core::input::gamepad as gs;
+use yunhuan_core::quic::{HidOutput, RichInput};
 
 // Feature reports the host stack GET_REPORTs during init — without these replies the kernel
 // (`hid-playstation`) never finishes calibration and creates no input devices. Verbatim from
@@ -176,7 +176,7 @@ pub mod btn2 {
 /// buttons (real-HW Fn is profile-switch chrome, but on a virtual pad the bits reach consumers
 /// as ordinary buttons — kernel `BTN_TRIGGER_HAPPY1/2`, SDL `LEFT/RIGHT_FUNCTION`).
 pub fn edge_paddle_bits(buttons: u32) -> u8 {
-    use punktfunk_core::input::gamepad as gs;
+    use yunhuan_core::input::gamepad as gs;
     let mut b = 0;
     if buttons & gs::BTN_PADDLE1 != 0 {
         b |= btn2::EDGE_BACK_RIGHT; // R4
@@ -281,7 +281,7 @@ impl DsState {
         lt: u8,
         rt: u8,
     ) -> DsState {
-        use punktfunk_core::input::gamepad as gs;
+        use yunhuan_core::input::gamepad as gs;
         let to_u8 = |v: i16| (((v as i32) + 32768) >> 8) as u8;
         let on = |bit: u32| buttons & bit != 0;
         // Invert in i16 space, BEFORE the quantisation, rather than as `255 - to_u8(v)`.
@@ -938,7 +938,7 @@ mod tests {
     /// `buttons[2]`.
     #[test]
     fn from_gamepad_maps_touchpad_click() {
-        use punktfunk_core::input::gamepad as gs;
+        use yunhuan_core::input::gamepad as gs;
         let s = DsState::from_gamepad(gs::BTN_TOUCHPAD | gs::BTN_GUIDE, 0, 0, 0, 0, 0, 0);
         assert_eq!(s.buttons[2], btn2::PS | btn2::TOUCHPAD);
         // BTN_MISC1 → the mic-mute / capture button (G6: was previously dropped entirely).
@@ -954,7 +954,7 @@ mod tests {
     /// bits land in the serialized report's byte 10 next to the ordinary buttons[2] bits.
     #[test]
     fn edge_paddles_map_to_native_bits() {
-        use punktfunk_core::input::gamepad as gs;
+        use yunhuan_core::input::gamepad as gs;
         assert_eq!(edge_paddle_bits(0), 0);
         assert_eq!(edge_paddle_bits(gs::BTN_PADDLE1), btn2::EDGE_BACK_RIGHT);
         assert_eq!(edge_paddle_bits(gs::BTN_PADDLE2), btn2::EDGE_BACK_LEFT);

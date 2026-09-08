@@ -18,7 +18,7 @@
 //! cleanly and the AMF/QSV/software backends carry the session). The software encoder
 //! (`super::sw`) is the fallback.
 //!
-//! **Two-thread async retrieve** (`PUNKTFUNK_NVENC_ASYNC=1`, opt-in until on-glass validated —
+//! **Two-thread async retrieve** (`YUNHUAN_NVENC_ASYNC=1`, opt-in until on-glass validated —
 //! gpu-contention plan §5.B): the NVENC guide mandates that the main thread only *submit*
 //! (`nvEncEncodePicture`) while a **secondary thread** waits on per-buffer completion events and
 //! does `nvEncLockBitstream`. Today's sync mode does both on one thread, so under a GPU-saturating
@@ -150,7 +150,7 @@ fn try_api() -> std::result::Result<&'static EncodeApi, &'static str> {
             let table = load_api();
             if let Err(e) = &table {
                 // Once per process. Only reachable when something resolved to NVENC on this box
-                // (backend misdetect or a forced PUNKTFUNK_ENCODER=nvenc) — say why it will fail.
+                // (backend misdetect or a forced YUNHUAN_ENCODER=nvenc) — say why it will fail.
                 tracing::warn!(error = %e, "NVENC API unavailable");
             }
             table
@@ -240,7 +240,7 @@ fn load_api() -> std::result::Result<EncodeApi, String> {
 
 // Output bitstream buffers = max in-flight encodes. The helper deep-pipelines (submits several frames
 // before locking the oldest) so per-frame GPU-scheduling waits OVERLAP instead of serializing under a
-// GPU-saturating game; this must be ≥ the helper's `PUNKTFUNK_ENCODE_DEPTH` (default 4, clamped ≤ 6).
+// GPU-saturating game; this must be ≥ the helper's `YUNHUAN_ENCODE_DEPTH` (default 4, clamped ≤ 6).
 const POOL: usize = 8;
 
 /// Live NVENC hardware-session units held by THIS host process (a plain session = 1; a forced
@@ -253,9 +253,9 @@ static LIVE_SESSION_UNITS: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 
 /// The NVENC concurrent-session cap to budget against: GeForce (consumer) drivers allow 8
 /// concurrent encode sessions since R550 (pro cards are effectively unlimited).
-/// `PUNKTFUNK_NVENC_MAX_SESSIONS` overrides for older drivers / known-different cards.
+/// `YUNHUAN_NVENC_MAX_SESSIONS` overrides for older drivers / known-different cards.
 fn session_cap() -> u32 {
-    std::env::var("PUNKTFUNK_NVENC_MAX_SESSIONS")
+    std::env::var("YUNHUAN_NVENC_MAX_SESSIONS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8)
@@ -388,22 +388,22 @@ unsafe fn reap_parked_sessions() {
     );
 }
 
-/// Whether the operator asked for the two-thread async retrieve (`PUNKTFUNK_NVENC_ASYNC` truthy).
+/// Whether the operator asked for the two-thread async retrieve (`YUNHUAN_NVENC_ASYNC` truthy).
 /// Combined with the GPU's `NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT` in `init_session`. Opt-in until
 /// on-glass validated; note an async-rejecting config surfaces as a failed session open — unset
 /// the env in that case.
 fn async_retrieve_requested() -> bool {
-    std::env::var("PUNKTFUNK_NVENC_ASYNC")
+    std::env::var("YUNHUAN_NVENC_ASYNC")
         .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
 }
 
-/// Max encodes in flight in async mode (`PUNKTFUNK_NVENC_ASYNC_DEPTH`, default 4, clamped
+/// Max encodes in flight in async mode (`YUNHUAN_NVENC_ASYNC_DEPTH`, default 4, clamped
 /// `2..=POOL-1`). Two independent ceilings meet here: the output-bitstream pool (hard, `POOL-1` —
 /// a buffer must never be reused mid-encode) and the capturer's texture ring (soft — NVENC encodes
 /// the ring textures in place, so in-flight depth beyond the ring lets the capturer overwrite a
 /// frame mid-encode: visual corruption, not UB). IDD-push rings are sized around
-/// `PUNKTFUNK_IDD_DEPTH`; raise both together if deeper pipelining is needed.
+/// `YUNHUAN_IDD_DEPTH`; raise both together if deeper pipelining is needed.
 ///
 /// Read from the environment **once per process** (WP6.1): `submit` consults this on EVERY frame —
 /// both arms of the `cap` match, in sync mode too, where the result is then discarded because the
@@ -416,7 +416,7 @@ fn async_retrieve_requested() -> bool {
 fn async_inflight_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("PUNKTFUNK_NVENC_ASYNC_DEPTH")
+        std::env::var("YUNHUAN_NVENC_ASYNC_DEPTH")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(4)
@@ -572,7 +572,7 @@ pub struct NvencD3d11Encoder {
     /// in-band SEI (`mastering_display_colour_volume` + `content_light_level_info`) on each keyframe
     /// when `hdr`. `None` = unknown → no SEI (the VUI still signals BT.2020 PQ). Set per-frame via
     /// [`Encoder::set_hdr_meta`], so a mid-session regrade is picked up on the next keyframe.
-    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_meta: Option<yunhuan_core::quic::HdrMeta>,
     /// Registrations of the capturer's input textures, cached by texture raw pointer — NVENC encodes
     /// them in place (no per-frame copy). The cloned `ID3D11Texture2D` keeps each alive until we
     /// unregister it (the capturer may drop its copy on a device recreate before our teardown runs).
@@ -742,7 +742,7 @@ impl NvencD3d11Encoder {
         max_slices: u32,
     ) -> Result<Self> {
         // The runtime DLL load is the real "is NVENC possible here" gate: fail the open with a
-        // clear reason (backend misdetect / forced PUNKTFUNK_ENCODER=nvenc on a non-NVIDIA box)
+        // clear reason (backend misdetect / forced YUNHUAN_ENCODER=nvenc on a non-NVIDIA box)
         // instead of an opaque session error on the first frame. Every later NVENC call in this
         // file sits behind this gate (or the probe's), so the infallible `api()` is sound.
         try_api().map_err(|e| anyhow!("NVENC unavailable: {e}"))?;
@@ -1138,12 +1138,12 @@ impl NvencD3d11Encoder {
     /// so the comparison would be noise.
     fn arm_split_arbiter(&mut self) {
         if !matches!(
-            std::env::var("PUNKTFUNK_NVENC_SPLIT_ARBITRATE").as_deref(),
+            std::env::var("YUNHUAN_NVENC_SPLIT_ARBITRATE").as_deref(),
             Ok("1")
         ) {
             return;
         }
-        if std::env::var_os("PUNKTFUNK_SPLIT_ENCODE").is_some()
+        if std::env::var_os("YUNHUAN_SPLIT_ENCODE").is_some()
             || cached_split_verdict(&self.split_key()).is_some()
             || self.async_rt.is_some()
             || self.encoder_engines < 2
@@ -1308,12 +1308,12 @@ impl NvencD3d11Encoder {
             // Negotiated multi-slice (P2f): the direct-NVENC default of 4, clamped by the
             // client's ceiling — a single-slice client keeps today's shape, a
             // VIDEO_CAP_MULTI_SLICE / Moonlight slices-per-frame client gets real slices.
-            // `PUNKTFUNK_NVENC_SLICES` stays the operator override in both directions.
+            // `YUNHUAN_NVENC_SLICES` stays the operator override in both directions.
             self.slices = resolve_slices(self.codec, 4.min(self.max_slices));
             // Split × sub-frame arbitration (Phase 8) before the ladder/ceiling key. Sub-frame
             // defaults ON where the GPU advertises SUBFRAME_READBACK (Linux parity; validated by
             // the 2026-07-31 .173 on-glass A/B — no regression, and slice-progressive clients
-            // gain the encode/wire overlap); `PUNKTFUNK_NVENC_SUBFRAME` stays the tri-state
+            // gain the encode/wire overlap); `YUNHUAN_NVENC_SUBFRAME` stays the tri-state
             // operator escape in both directions.
             let subframe_req = resolve_subframe(self.subframe_cap);
             let (split_mode, subframe_req) =
@@ -1979,7 +1979,7 @@ impl Encoder for NvencD3d11Encoder {
         }
     }
 
-    fn set_hdr_meta(&mut self, meta: Option<punktfunk_core::quic::HdrMeta>) {
+    fn set_hdr_meta(&mut self, meta: Option<yunhuan_core::quic::HdrMeta>) {
         // Stored and emitted as in-band SEI on the next keyframe (see `submit`). Cheap to call every
         // frame; only changes when the source is regraded or HDR toggles.
         self.hdr_meta = meta;
@@ -2525,7 +2525,7 @@ fn with_probe_session<T>(f: impl FnOnce(*mut c_void) -> T) -> Option<T> {
     // escapes this call and nothing runs concurrently (the gate above).
     unsafe {
         // Probe on the SELECTED render adapter — the GPU the session will actually encode on
-        // (web-console preference / PUNKTFUNK_RENDER_ADAPTER / max VRAM). The OS default adapter
+        // (web-console preference / YUNHUAN_RENDER_ADAPTER / max VRAM). The OS default adapter
         // (NULL) can be the *other* GPU on a hybrid box, answering for hardware we won't use.
         let adapter: Option<IDXGIAdapter1> =
             pf_gpu::resolve_render_adapter_luid().and_then(|luid| {
@@ -2887,8 +2887,8 @@ mod tests {
         // SAFETY: this `#[ignore]`d hardware spike is run alone (manual RTX-box run, one test),
         // so no other thread exists to read or write the environment concurrently.
         unsafe {
-            std::env::set_var("PUNKTFUNK_NVENC_SUBFRAME", "0");
-            std::env::set_var("PUNKTFUNK_SPLIT_ENCODE", "0");
+            std::env::set_var("YUNHUAN_NVENC_SUBFRAME", "0");
+            std::env::set_var("YUNHUAN_SPLIT_ENCODE", "0");
         }
 
         // SAFETY: (test-only) the same straight-line D3D11/DXGI setup as `nvenc_reconfigure_no_idr`.
@@ -3015,8 +3015,8 @@ mod tests {
 
         // SAFETY: as the set above — single-threaded manual test run, no concurrent env access.
         unsafe {
-            std::env::remove_var("PUNKTFUNK_SPLIT_ENCODE");
-            std::env::remove_var("PUNKTFUNK_NVENC_SUBFRAME");
+            std::env::remove_var("YUNHUAN_SPLIT_ENCODE");
+            std::env::remove_var("YUNHUAN_NVENC_SUBFRAME");
         }
     }
 

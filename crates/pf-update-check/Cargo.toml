@@ -33,7 +33,7 @@ serde_json = "1"
 # runner. Naming it here makes the crate build standalone instead of relying on who else is in
 # the selection.
 aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
-# Feature selection matched to ureq's (and punktfunk-host's) on purpose — 0.23's default-on
+# Feature selection matched to ureq's (and yunhuan-host's) on purpose — 0.23's default-on
 # `simd-unsafe` engine stays off, so a currency bump doesn't quietly add unsafe SIMD to the tree.
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 # Small, sync, bundles webpki roots — no system cert store dependency, which matters on the

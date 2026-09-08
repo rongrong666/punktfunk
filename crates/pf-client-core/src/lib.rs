@@ -121,7 +121,7 @@ mod video_software;
 // straight into libva, dlopen'd at runtime, exporting DRM-PRIME dmabufs the presenter
 // imports. Since M10 it is the ONLY VAAPI rung there is — the libavcodec one it
 // replaced is deleted — so `auto` reaches it wherever the vendor order puts VAAPI
-// first; `PUNKTFUNK_DECODER=native-vaapi` reaches it by pin regardless. See `video`'s
+// first; `YUNHUAN_DECODER=native-vaapi` reaches it by pin regardless. See `video`'s
 // evidence table for what hardware has actually run it.
 #[cfg(target_os = "linux")]
 pub mod video_vaapi_native;
@@ -129,7 +129,7 @@ pub mod video_vaapi_native;
 // WP-2, AV1 by M7): pf-vkdecode's H.264/H.265/AV1 decoders on the presenter's shared
 // device — auto's TOP rung on both desktop OSes since M9, for all three codecs (each
 // leg has hardware parity against libavcodec; see `video`'s evidence table), also
-// pinnable via `PUNKTFUNK_DECODER=native-vulkan`.
+// pinnable via `YUNHUAN_DECODER=native-vulkan`.
 #[cfg(any(target_os = "linux", windows))]
 mod video_vk_native;
 // The OS-clipboard bridge for the shared clipboard (design/clipboard-and-file-transfer.md §5).
@@ -151,7 +151,7 @@ pub mod video_d3d11;
 // Native D3D11VA (M5): `ID3D11VideoDecoder` driven from pf-bitstream plans, filling the
 // hand-off ring `video_d3d11` owns. Since M10 it is the only DXVA rung there is. In `auto`
 // for all three codecs, each of which now has hardware evidence — H.264/H.265 since M5, AV1
-// since 2026-08-07 — see `video`'s evidence table; `PUNKTFUNK_DECODER=native-d3d11va`
+// since 2026-08-07 — see `video`'s evidence table; `YUNHUAN_DECODER=native-d3d11va`
 // reaches every leg by pin.
 #[cfg(windows)]
 pub mod video_d3d11_native;

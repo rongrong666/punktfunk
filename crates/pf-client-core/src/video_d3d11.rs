@@ -686,9 +686,9 @@ fn log_layout_once(
 /// (the primary). Returns `None` when that output's advanced color is off (an SDR
 /// colorspace): claiming an HDR volume for a desktop that won't present HDR would steer
 /// host tone mapping wrong, and the host's EDID defaults are the honest answer there.
-/// (`PUNKTFUNK_CLIENT_PEAK_NITS` still overrides whatever this reports — see
-/// `punktfunk_core::client::display_hdr_env_override`.)
-pub fn display_hdr_volume(pos: Option<(i32, i32)>) -> Option<punktfunk_core::quic::HdrMeta> {
+/// (`YUNHUAN_CLIENT_PEAK_NITS` still overrides whatever this reports — see
+/// `yunhuan_core::client::display_hdr_env_override`.)
+pub fn display_hdr_volume(pos: Option<(i32, i32)>) -> Option<yunhuan_core::quic::HdrMeta> {
     use windows::Win32::dxgi::{IDXGIOutput6, DXGI_OUTPUT_DESC1};
     // SAFETY: plain DXGI factory creation — no arguments to get wrong; the returned
     // interface is owned by this scope and dropped with it.
@@ -739,7 +739,7 @@ pub fn display_hdr_volume(pos: Option<(i32, i32)>) -> Option<punktfunk_core::qui
 /// The ST.2086 shape of one output's colour facts; `None` for an SDR colorspace.
 fn hdr_meta_from_output(
     d: &windows::Win32::dxgi::DXGI_OUTPUT_DESC1,
-) -> Option<punktfunk_core::quic::HdrMeta> {
+) -> Option<yunhuan_core::quic::HdrMeta> {
     use windows::Win32::dxgi::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     if d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
         return None;
@@ -751,7 +751,7 @@ fn hdr_meta_from_output(
             (v[1] * 50_000.0).round().clamp(0.0, 65_535.0) as u16,
         ]
     };
-    Some(punktfunk_core::quic::HdrMeta {
+    Some(yunhuan_core::quic::HdrMeta {
         // ST.2086 primary order is G, B, R (see the HdrMeta docs); DXGI reports R/G/B.
         display_primaries: [c(d.GreenPrimary), c(d.BluePrimary), c(d.RedPrimary)],
         white_point: c(d.WhitePoint),

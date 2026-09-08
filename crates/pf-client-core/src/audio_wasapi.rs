@@ -9,7 +9,7 @@
 //!
 //! Playback: the session pump pushes one decoded frame per network arrival; the WASAPI render
 //! thread pulls whole event-driven quanta on the device clock. The depth policy between them is
-//! the SHARED `punktfunk_core::audio::JitterPolicy` (`JitterTuning::WASAPI`) — target in
+//! the SHARED `yunhuan_core::audio::JitterPolicy` (`JitterTuning::WASAPI`) — target in
 //! milliseconds, crossfaded drift correction, de-prime hysteresis — so all four clients behave
 //! the same way and none of them can ratchet latency upward.
 //!
@@ -24,7 +24,7 @@
 //! + join handle cross the boundary.
 
 use anyhow::{anyhow, Context, Result};
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
@@ -54,8 +54,8 @@ const MIC_FRAME: usize = 480;
 /// render loop runs on — its drought concealment is bounded by this preset's de-prime fuse, and
 /// the two drifting apart is exactly how one platform quietly ends up with a third of another's
 /// slack.
-pub(crate) const TUNING: punktfunk_core::audio::JitterTuning =
-    punktfunk_core::audio::JitterTuning::WASAPI;
+pub(crate) const TUNING: yunhuan_core::audio::JitterTuning =
+    yunhuan_core::audio::JitterTuning::WASAPI;
 
 /// A selectable WASAPI endpoint for the settings pickers.
 #[derive(Clone, Debug)]
@@ -110,7 +110,7 @@ pub fn devices() -> Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
         .map_err(|_| anyhow!("audio enumeration thread panicked"))?
 }
 
-/// The endpoint an env pick names (`PUNKTFUNK_AUDIO_SINK`/`SOURCE` — endpoint ids, the
+/// The endpoint an env pick names (`YUNHUAN_AUDIO_SINK`/`SOURCE` — endpoint ids, the
 /// Settings device pickers via session main), or the OS default. A picked device that's
 /// gone (unplugged USB DAC, remote session) falls back to the default with a warning —
 /// audio keeps working, like the PipeWire twin's `target.object` behavior.
@@ -219,7 +219,7 @@ fn render_engine_rate_hz() -> Option<u32> {
             // The endpoint the render thread WILL pick, not the default — a picked USB DAC and
             // the system default routinely run at different rates.
             let device =
-                pick_device(&enumerator, &Direction::Render, "PUNKTFUNK_AUDIO_SINK").ok()?;
+                pick_device(&enumerator, &Direction::Render, "YUNHUAN_AUDIO_SINK").ok()?;
             let client = device.get_iaudioclient().ok()?;
             client.get_mixformat().ok().map(|f| f.get_samplespersec())
         })
@@ -281,8 +281,8 @@ pub struct AudioPlayer {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// A/V sync hand-off with the render thread: it publishes the ring depth, the decode thread
-    /// posts the depth the sync loop wants. See [`punktfunk_core::audio::AudioSyncCell`].
-    sync: Arc<punktfunk_core::audio::AudioSyncCell>,
+    /// posts the depth the sync loop wants. See [`yunhuan_core::audio::AudioSyncCell`].
+    sync: Arc<yunhuan_core::audio::AudioSyncCell>,
     /// The render loop's vitals, logged by the decode thread — the same surface the PipeWire
     /// twin exposes, so `session.rs` prints one line shape on both platforms
     /// (see [`crate::audio_vitals`]).
@@ -308,7 +308,7 @@ impl AudioPlayer {
         // actually up against rather than a constant. `None` = the endpoint said nothing.
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<Option<u32>>>(1);
         let stop_t = stop.clone();
-        let sync: Arc<punktfunk_core::audio::AudioSyncCell> = Arc::default();
+        let sync: Arc<yunhuan_core::audio::AudioSyncCell> = Arc::default();
         let sync_t = sync.clone();
         let vitals: Arc<crate::audio_vitals::PlaybackVitals> = Arc::default();
         let vitals_t = vitals.clone();
@@ -324,7 +324,7 @@ impl AudioPlayer {
             .context("spawn audio thread")?;
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
             Ok(Ok(engine_hz)) => {
-                // Default endpoint unless PUNKTFUNK_AUDIO_SINK picked one (logged there). Every
+                // Default endpoint unless YUNHUAN_AUDIO_SINK picked one (logged there). Every
                 // number here is the one this stream really opened with — the line used to read
                 // "48 kHz f32" from a constant, which on a 96 kHz session would have been the
                 // label-right/content-wrong shape the whole hi-res design is written against.
@@ -360,7 +360,7 @@ impl AudioPlayer {
 
     /// The A/V sync hand-off cell — the decode thread reads the ring depth from it and posts the
     /// depth the sync loop wants back through it.
-    pub fn sync_cell(&self) -> Arc<punktfunk_core::audio::AudioSyncCell> {
+    pub fn sync_cell(&self) -> Arc<yunhuan_core::audio::AudioSyncCell> {
         self.sync.clone()
     }
 
@@ -393,7 +393,7 @@ fn render_thread(
     stop: Arc<AtomicBool>,
     ready: SyncSender<Result<Option<u32>>>,
     fmt: PlaybackFormat,
-    sync: Arc<punktfunk_core::audio::AudioSyncCell>,
+    sync: Arc<yunhuan_core::audio::AudioSyncCell>,
     vitals: Arc<crate::audio_vitals::PlaybackVitals>,
 ) -> Result<()> {
     if let Err(e) = wasapi::initialize_mta()
@@ -418,7 +418,7 @@ fn render_thread(
         // to the old fixed path (mask 0x3, block align 8).
         let block_align = channels as usize * 4;
         let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
-        let device = pick_device(&enumerator, &Direction::Render, "PUNKTFUNK_AUDIO_SINK")
+        let device = pick_device(&enumerator, &Direction::Render, "YUNHUAN_AUDIO_SINK")
             .context("render endpoint")?;
         let mut audio_client = device.get_iaudioclient().context("IAudioClient")?;
         // The endpoint's ACTUAL engine mix format, read BEFORE we initialise — the client-side
@@ -466,7 +466,7 @@ fn render_thread(
             &SampleType::Float,
             fmt.rate_hz as usize,
             channels as usize,
-            Some(punktfunk_core::audio::wasapi_channel_mask(channels)),
+            Some(yunhuan_core::audio::wasapi_channel_mask(channels)),
         );
         let (default_period, _min_period) =
             audio_client.get_device_period().context("device period")?;
@@ -500,7 +500,7 @@ fn render_thread(
         // Left at the defaults, a 96 kHz session would shed 2.5 frames at a time and crossfade
         // across a whole one.
         let mut policy =
-            punktfunk_core::audio::JitterPolicy::new_at_rate(TUNING, channels, fmt.rate_hz);
+            yunhuan_core::audio::JitterPolicy::new_at_rate(TUNING, channels, fmt.rate_hz);
         policy.set_frame_us(fmt.frame_us);
         let mut out = Vec::new(); // per-quantum scratch, reused across iterations
 
@@ -540,12 +540,12 @@ fn render_thread(
 
             let step = policy.step(ring.len(), want);
             if step.drop_front > 0 {
-                punktfunk_core::audio::crossfade_drop(&mut ring, step.drop_front, step.crossfade);
+                yunhuan_core::audio::crossfade_drop(&mut ring, step.drop_front, step.crossfade);
             }
             // The mirror: the sync loop asked for a DEEPER ring, answered with one duplicated,
             // crossfaded frame instead of a de-prime (see `JitterStep::insert_front`).
             if step.insert_front > 0 {
-                punktfunk_core::audio::crossfade_insert(
+                yunhuan_core::audio::crossfade_insert(
                     &mut ring,
                     step.insert_front,
                     step.crossfade,
@@ -602,7 +602,7 @@ impl MicStreamer {
     /// STOPPING the client was rejected — an `IAudioClient` stop/start re-primes the endpoint
     /// buffers and re-runs the category negotiation below on every unmute.
     ///
-    /// `echo_cancel` is the Settings toggle; `PUNKTFUNK_NO_AEC=1` overrides it off.
+    /// `echo_cancel` is the Settings toggle; `YUNHUAN_NO_AEC=1` overrides it off.
     pub fn spawn(
         connector: Arc<NativeClient>,
         muted: Arc<AtomicBool>,
@@ -635,12 +635,12 @@ impl Drop for MicStreamer {
 }
 
 /// Whether the mic echo-cancellation hooks run this session: the `echo_cancel` setting, with
-/// `PUNKTFUNK_NO_AEC=1` as a one-way override OFF. The env var wins — it is the escape hatch
+/// `YUNHUAN_NO_AEC=1` as a one-way override OFF. The env var wins — it is the escape hatch
 /// for a box whose canceller misbehaves, and it predates the setting; nothing turns AEC back
 /// on once it is set. Here the hook is the Communications stream category below; the PipeWire
 /// twin gates its echo-cancelled-source preference the same way.
 fn aec_enabled(echo_cancel: bool) -> bool {
-    echo_cancel && !std::env::var("PUNKTFUNK_NO_AEC").is_ok_and(|v| !v.is_empty() && v != "0")
+    echo_cancel && !std::env::var("YUNHUAN_NO_AEC").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
 fn mic_thread(
@@ -669,7 +669,7 @@ fn mic_thread(
     let _ = encoder.set_packet_loss_perc(10);
 
     let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
-    let device = pick_device(&enumerator, &Direction::Capture, "PUNKTFUNK_AUDIO_SOURCE")
+    let device = pick_device(&enumerator, &Direction::Capture, "YUNHUAN_AUDIO_SOURCE")
         .context("capture endpoint (no microphone?)")?;
     let mut audio_client = device.get_iaudioclient().context("IAudioClient")?;
     // Communications category → the endpoint's communications signal-processing chain. A
@@ -678,7 +678,7 @@ fn mic_thread(
     // this box fed straight back into the host's virtual mic. Must precede Initialize
     // (SetClientProperties is a pre-init call; the wasapi crate QIs IAudioClient2 inside).
     // Best-effort: an endpoint without IAudioClient2 just keeps the default category.
-    // The "Echo cancellation" setting opts out, and PUNKTFUNK_NO_AEC=1 overrides that off
+    // The "Echo cancellation" setting opts out, and YUNHUAN_NO_AEC=1 overrides that off
     // (same lever as the Linux echo-cancel-source preference) — see `aec_enabled`.
     if aec_enabled(echo_cancel) {
         if let Err(e) = audio_client.set_properties(

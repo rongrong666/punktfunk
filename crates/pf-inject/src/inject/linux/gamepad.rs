@@ -2,7 +2,7 @@
 //! 360 pad", `045e:028e`) so SDL/Steam/Proton match their built-in mapping with zero
 //! configuration — exactly what Sunshine emulates. One [`VirtualPad`] per attached client
 //! controller, managed by [`GamepadManager`] from decoded
-//! [`GamepadFrame`](punktfunk_core::input::GamepadFrame)s.
+//! [`GamepadFrame`](yunhuan_core::input::GamepadFrame)s.
 //!
 //! Rumble flows the *other* way on the same fd: games upload force-feedback effects
 //! (`EV_UINPUT`/`UI_FF_UPLOAD` → `UI_BEGIN/END_FF_UPLOAD` ioctls) and trigger them with
@@ -17,7 +17,7 @@
 
 use crate::pad_slots::PadSlots;
 use anyhow::{bail, Result};
-use punktfunk_core::input::{gamepad, GamepadFrame, MAX_PADS};
+use yunhuan_core::input::{gamepad, GamepadFrame, MAX_PADS};
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
@@ -669,8 +669,8 @@ impl GamepadManager {
     }
 
     /// Handle one decoded controller event (create/destroy by mask, then apply state).
-    pub fn handle(&mut self, ev: &punktfunk_core::input::GamepadEvent) {
-        use punktfunk_core::input::GamepadEvent;
+    pub fn handle(&mut self, ev: &yunhuan_core::input::GamepadEvent) {
+        use yunhuan_core::input::GamepadEvent;
         match ev {
             GamepadEvent::Arrival { index, kind, .. } => {
                 tracing::info!(index, kind, "controller arrival ({})", self.slots.label());

@@ -58,7 +58,7 @@ impl Mode {
         self as u32
     }
 
-    /// The spelling used in logs and in `PUNKTFUNK_PORTAL_CURSOR_MODE`.
+    /// The spelling used in logs and in `YUNHUAN_PORTAL_CURSOR_MODE`.
     pub const fn name(self) -> &'static str {
         match self {
             Mode::Hidden => "hidden",
@@ -140,7 +140,7 @@ pub(crate) fn pick(advertised: u32, want: Mode) -> Choice {
     }
 }
 
-/// A parsed `PUNKTFUNK_PORTAL_CURSOR_MODE`.
+/// A parsed `YUNHUAN_PORTAL_CURSOR_MODE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pin {
     /// Unset or `auto` — the session's own negotiation decides.
@@ -153,7 +153,7 @@ pub(crate) enum Pin {
     Unrecognised,
 }
 
-/// Parse the `PUNKTFUNK_PORTAL_CURSOR_MODE` value.
+/// Parse the `YUNHUAN_PORTAL_CURSOR_MODE` value.
 pub(crate) fn parse_pin(raw: &str) -> Pin {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "auto" => Pin::Auto,
@@ -166,7 +166,7 @@ pub(crate) fn parse_pin(raw: &str) -> Pin {
 
 /// The mode this session wants before the backend gets a say: `Metadata` when the cursor channel
 /// was negotiated (`set_hw_cursor` — the client draws the pointer, so the compositor must not burn
-/// it in), `Embedded` otherwise. `PUNKTFUNK_PORTAL_CURSOR_MODE` overrides both.
+/// it in), `Embedded` otherwise. `YUNHUAN_PORTAL_CURSOR_MODE` overrides both.
 ///
 /// `backend` names the portal implementation for the log line only (`xdph`, `xdpw`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -187,7 +187,7 @@ pub(crate) fn want(hw_cursor: bool, backend: &str) -> Mode {
                 backend,
                 pinned = pinned.name(),
                 negotiated = negotiated.name(),
-                "ScreenCast: cursor mode pinned by PUNKTFUNK_PORTAL_CURSOR_MODE"
+                "ScreenCast: cursor mode pinned by YUNHUAN_PORTAL_CURSOR_MODE"
             );
             pinned
         }
@@ -196,7 +196,7 @@ pub(crate) fn want(hw_cursor: bool, backend: &str) -> Mode {
                 backend,
                 value = raw,
                 negotiated = negotiated.name(),
-                "ScreenCast: unrecognised PUNKTFUNK_PORTAL_CURSOR_MODE (want auto|hidden|embedded|\
+                "ScreenCast: unrecognised YUNHUAN_PORTAL_CURSOR_MODE (want auto|hidden|embedded|\
                  metadata) — ignoring"
             );
             negotiated

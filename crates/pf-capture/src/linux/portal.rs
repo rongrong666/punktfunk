@@ -18,7 +18,7 @@ use std::os::fd::OwnedFd;
 /// Mutter without colour modes, no monitors — so callers fall back to the honest SDR offer.
 /// Blocking (one D-Bus round-trip on a fresh connection); call from control-plane threads only.
 ///
-/// **Scoped to `PUNKTFUNK_CAPTURE_MONITOR` when it is set** (`design/per-monitor-portal-capture.md`
+/// **Scoped to `YUNHUAN_CAPTURE_MONITOR` when it is set** (`design/per-monitor-portal-capture.md`
 /// §7.4). Without a pin this asks "is ANY monitor in HDR mode", which was a fair heuristic while the
 /// capture path took whatever monitor it was handed — but once the operator names the head, an
 /// HDR-capable *neighbour* must not talk this host into offering PQ formats for an SDR panel.
@@ -106,7 +106,7 @@ pub fn gnome_hdr_monitor_active() -> bool {
 }
 
 /// Should this host offer the HDR (10-bit PQ) formats, given each head as `(connector, is_bt2100)`
-/// and the `PUNKTFUNK_CAPTURE_MONITOR` pin?
+/// and the `YUNHUAN_CAPTURE_MONITOR` pin?
 ///
 /// Pinned: only that head's colour mode counts — an HDR-capable neighbour must not talk the host
 /// into offering PQ for the SDR panel it is actually streaming. A pin naming no live head reports

@@ -13,7 +13,7 @@
 //!
 //! | rung | where | outcome |
 //! |---|---|---|
-//! | `PUNKTFUNK_ENCODE_WORKER=off` | [`resolve_worker_path`] | in-process, one info line |
+//! | `YUNHUAN_ENCODE_WORKER=off` | [`resolve_worker_path`] | in-process, one info line |
 //! | binary not found | [`resolve_worker_path`] | in-process, one warn |
 //! | spawn failed | [`open_preferring_worker`] | in-process, one warn |
 //! | handshake timed out / worker died starting | [`spawn_link`] | in-process, one warn |
@@ -64,7 +64,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Where the worker binary is, or why we are not using one.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WorkerPath {
-    /// `PUNKTFUNK_ENCODE_WORKER=off` — the debug escape hatch that makes the worker/in-process
+    /// `YUNHUAN_ENCODE_WORKER=off` — the debug escape hatch that makes the worker/in-process
     /// A/B a one-line change.
     Off,
     Found(PathBuf),
@@ -72,7 +72,7 @@ pub(crate) enum WorkerPath {
     Missing,
 }
 
-/// Resolve the worker binary: `PUNKTFUNK_ENCODE_WORKER` → alongside `/proc/self/exe` → `PATH`.
+/// Resolve the worker binary: `YUNHUAN_ENCODE_WORKER` → alongside `/proc/self/exe` → `PATH`.
 ///
 /// The env override is **load-bearing on NixOS**, not a convenience: a file capability cannot live
 /// on a read-only store path, so the module exposes the worker through `security.wrappers` and
@@ -118,7 +118,7 @@ pub(crate) fn resolve_worker_path() -> WorkerPath {
     let exe_dir = std::env::current_exe().ok();
     let path_var = std::env::var("PATH").ok();
     resolve_worker_path_in(
-        std::env::var("PUNKTFUNK_ENCODE_WORKER").ok().as_deref(),
+        std::env::var("YUNHUAN_ENCODE_WORKER").ok().as_deref(),
         exe_dir.as_deref().and_then(Path::parent),
         path_var.as_deref(),
         &|p| p.is_file(),
@@ -369,7 +369,7 @@ fn handshake(mut link: Link, p: &Params, bitrate_bps: u64) -> Result<Handshake> 
     let hello = ToWorker::Hello {
         proto: worker::PROTO_VERSION,
         workspace_version: worker::WORKSPACE_VERSION.to_string(),
-        drm_node: std::env::var("PUNKTFUNK_RENDER_NODE").ok(),
+        drm_node: std::env::var("YUNHUAN_RENDER_NODE").ok(),
         width: p.width,
         height: p.height,
         fps: p.fps,
@@ -469,7 +469,7 @@ pub(crate) fn open_preferring_worker(
     let path = match resolve_worker_path() {
         WorkerPath::Off => {
             tracing::info!(
-                "pyrowave: PUNKTFUNK_ENCODE_WORKER=off — encoding in-process at default GPU priority"
+                "pyrowave: YUNHUAN_ENCODE_WORKER=off — encoding in-process at default GPU priority"
             );
             return inline();
         }
@@ -478,7 +478,7 @@ pub(crate) fn open_preferring_worker(
                 worker = WORKER_BIN,
                 "pyrowave: the encode worker was not found beside the host binary or on PATH — \
                  encoding in-process at default GPU priority (the GPU-preemption lever needs the \
-                 capability-carrying worker; set PUNKTFUNK_ENCODE_WORKER to its path)"
+                 capability-carrying worker; set YUNHUAN_ENCODE_WORKER to its path)"
             );
             return inline();
         }
@@ -676,7 +676,7 @@ impl Encoder for RemotePyroWave {
         // Intra-only: every AU is already a keyframe (mirrors the in-process impl's default).
     }
 
-    fn set_hdr_meta(&mut self, _meta: Option<punktfunk_core::quic::HdrMeta>) {
+    fn set_hdr_meta(&mut self, _meta: Option<yunhuan_core::quic::HdrMeta>) {
         // PyroWave carries no VUI/SEI grade — the colour contract is the CSC shader's.
     }
 
@@ -1088,7 +1088,7 @@ mod tests {
         );
     }
 
-    /// Ladder rung: a binary that does not exist at all — an operator-set `PUNKTFUNK_ENCODE_WORKER`
+    /// Ladder rung: a binary that does not exist at all — an operator-set `YUNHUAN_ENCODE_WORKER`
     /// typo, or a half-installed package.
     #[test]
     fn a_missing_binary_is_a_spawn_failure() {

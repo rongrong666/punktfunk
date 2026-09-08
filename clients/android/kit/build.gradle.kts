@@ -121,7 +121,7 @@ fun Exec.cargoNdkEnvironment() {
 fun registerCargoNdk(taskName: String, release: Boolean) =
     tasks.register<Exec>(taskName) {
         group = "rust"
-        description = "cargo-ndk build of punktfunk-client-android (${if (release) "release" else "debug"})"
+        description = "cargo-ndk build of yunhuan-client-android (${if (release) "release" else "debug"})"
         workingDir = repoRoot
         cargoNdkEnvironment()
         // Resolve cargo by ABSOLUTE path: Gradle's Exec resolves command[0] via the JVM's
@@ -140,7 +140,7 @@ fun registerCargoNdk(taskName: String, release: Boolean) =
             // decode::try_set_frame_rate, decode::install_render_callback, adpf).
             "--platform", "28",
             "-o", file("src/main/jniLibs").absolutePath,
-            "build", "-p", "punktfunk-client-android",
+            "build", "-p", "yunhuan-client-android",
         )
         if (release) cmd += "--release"
         commandLine(cmd)
@@ -166,7 +166,7 @@ fun registerCargoNdk(taskName: String, release: Boolean) =
 fun registerCargoNdkClippy(taskName: String) =
     tasks.register<Exec>(taskName) {
         group = "verification"
-        description = "clippy (deny warnings) for punktfunk-client-android on both Android widths"
+        description = "clippy (deny warnings) for yunhuan-client-android on both Android widths"
         workingDir = repoRoot
         cargoNdkEnvironment()
         commandLine(
@@ -174,7 +174,7 @@ fun registerCargoNdkClippy(taskName: String) =
             "$cargoBin/cargo", "ndk",
             "-t", "arm64-v8a", "-t", "armeabi-v7a",
             "--platform", "28",
-            "clippy", "-p", "punktfunk-client-android", "--all-targets",
+            "clippy", "-p", "yunhuan-client-android", "--all-targets",
             "--", "-D", "warnings",
         )
     }

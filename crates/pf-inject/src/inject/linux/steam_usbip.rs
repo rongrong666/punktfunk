@@ -226,7 +226,7 @@ struct ServerThread {
 
 impl ServerThread {
     /// Spawn the server on `listener`, serving exactly the one simulated `dev`. `label` names the
-    /// device in log lines and in the `PUNKTFUNK_USBIP_TRACE` file names.
+    /// device in log lines and in the `YUNHUAN_USBIP_TRACE` file names.
     fn spawn(listener: std::net::TcpListener, dev: UsbDevice, label: &str) -> Result<ServerThread> {
         let stop = Arc::new(tokio::sync::Notify::new());
         let stop_t = stop.clone();
@@ -364,7 +364,7 @@ impl Drop for UsbipAttachment {
 
 /// Attach a simulated USB device locally via `vhci_hcd`. Requires `vhci_hcd` loaded and root
 /// (the sysfs attach / the CLI both need it). Tries the in-process sysfs attach first, then the
-/// `usbip` CLI; `PUNKTFUNK_USBIP_ATTACH=inproc|cli` pins one path (for debugging). `build` is
+/// `usbip` CLI; `YUNHUAN_USBIP_ATTACH=inproc|cli` pins one path (for debugging). `build` is
 /// invoked once per attempted path (a [`UsbDevice`] isn't reusable across servers); `label`
 /// names the device in the attach log lines.
 pub(crate) fn attach_device(build: impl Fn() -> UsbDevice, label: &str) -> Result<UsbipAttachment> {
@@ -372,7 +372,7 @@ pub(crate) fn attach_device(build: impl Fn() -> UsbDevice, label: &str) -> Resul
     if vhci_base().is_none() {
         bail!("vhci_hcd unavailable (no /sys/devices/platform/vhci_hcd*/status) — is it loaded?");
     }
-    let mode = std::env::var("PUNKTFUNK_USBIP_ATTACH").ok();
+    let mode = std::env::var("YUNHUAN_USBIP_ATTACH").ok();
     if mode.as_deref() != Some("cli") {
         match attach_in_process(build(), label) {
             Ok(a) => return Ok(a),
@@ -592,11 +592,11 @@ fn usbip_attach_cli() -> Result<()> {
 }
 
 /// Whether a usbip attach should be attempted at all. Default on (the universal Steam-promotable
-/// transport on non-SteamOS hosts); `PUNKTFUNK_STEAM_USBIP=0` forces it off, `=1` forces it on.
+/// transport on non-SteamOS hosts); `YUNHUAN_STEAM_USBIP=0` forces it off, `=1` forces it on.
 /// [`open`](SteamDeckUsbip::open) still degrades gracefully if `vhci_hcd` turns out to be absent.
 pub fn usbip_preferred() -> bool {
     !matches!(
-        std::env::var("PUNKTFUNK_STEAM_USBIP").ok().as_deref(),
+        std::env::var("YUNHUAN_STEAM_USBIP").ok().as_deref(),
         Some("0") | Some("false")
     )
 }
@@ -762,7 +762,7 @@ mod tests {
     fn usbip_deck_binds_and_tears_down() {
         ensure_modules();
         let mut pad = SteamDeckUsbip::open(0).expect("open SteamDeckUsbip (root + vhci_hcd?)");
-        let st = SteamState::from_gamepad(punktfunk_core::input::gamepad::BTN_A, 0, 0, 0, 0, 0, 0);
+        let st = SteamState::from_gamepad(yunhuan_core::input::gamepad::BTN_A, 0, 0, 0, 0, 0, 0);
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(800) {
             pad.write_state(&st);

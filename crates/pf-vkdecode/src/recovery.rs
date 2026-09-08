@@ -17,7 +17,7 @@
 //!
 //! The host CAN say so on the wire (`USER_FLAG_RECOVERY_POINT`), and where it does
 //! the shared gate lifts on the second mark. But exactly ONE encoder backend sets
-//! it: pf-encode's Linux libav-NVENC, under the `PUNKTFUNK_INTRA_REFRESH` opt-in
+//! it: pf-encode's Linux libav-NVENC, under the `YUNHUAN_INTRA_REFRESH` opt-in
 //! (`EncoderCaps::intra_refresh_recovery`). The other two backends that actually
 //! run a wave — Windows AMF and QSV — leave it `false` pending on-glass GDR
 //! validation, so THEIR intra-refresh sessions have no wire clean point at all and

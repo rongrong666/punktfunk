@@ -787,7 +787,7 @@ fn output_active_size(o: &serde_json::Value) -> Option<(u32, u32)> {
 /// This was the ONE KWin call site with no fallback at all, while the in-process session it depends
 /// on declines for exactly the reasons the other five fall back for: management global absent
 /// (pre-6.x KWin), or a compositor that does not answer in budget. The console's monitor picker and
-/// `PUNKTFUNK_CAPTURE_MONITOR`'s resolve then failed outright on a box whose `kscreen-doctor` was
+/// `YUNHUAN_CAPTURE_MONITOR`'s resolve then failed outright on a box whose `kscreen-doctor` was
 /// perfectly able to answer — and a failed `list` is not "no monitors", it is a session that
 /// refuses to start (`monitors::resolve` treats a miss as a hard error, deliberately).
 pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {

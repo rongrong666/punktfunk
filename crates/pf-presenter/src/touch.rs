@@ -24,7 +24,7 @@
 //! normalized 0..1 finger coordinates by the window's pixel size) so the pixel-based
 //! ballistics constants port from Android 1:1; timestamps are milliseconds.
 
-use punktfunk_core::input::InputKind;
+use yunhuan_core::input::InputKind;
 use std::collections::HashMap;
 
 // Gesture/ballistics tuning (physical px / ms), matching the Android reference exactly.

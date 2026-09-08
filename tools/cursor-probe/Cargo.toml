@@ -18,7 +18,7 @@ pf-vdisplay = { path = "../../crates/pf-vdisplay" }
 pf-capture = { path = "../../crates/pf-capture" }
 pf-frame = { path = "../../crates/pf-frame" }
 pf-inject = { path = "../../crates/pf-inject" }
-punktfunk-core = { path = "../../crates/punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../../crates/yunhuan-core", features = ["quic"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

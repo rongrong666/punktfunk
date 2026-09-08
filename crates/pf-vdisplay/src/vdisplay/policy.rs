@@ -98,7 +98,7 @@ impl KeepAlive {
 pub enum Topology {
     /// Today's behavior, resolved per host at acquire time (see [`super::effective_topology`]):
     /// exclusive on Windows and the auto-detected Linux desktop path, extend under an explicit
-    /// `PUNKTFUNK_COMPOSITOR` pin.
+    /// `YUNHUAN_COMPOSITOR` pin.
     #[default]
     Auto,
     /// Add the virtual display(s); touch nothing else.
@@ -283,7 +283,7 @@ pub struct DisplayPolicy {
     /// Orthogonal to `preset`/lifecycle (like `game_session`): a preset change never clears it, and
     /// `#[serde(default)]` leaves existing `display-settings.json` files untouched. It is a
     /// **host-wide** setting, not per-client — the host-pinned decision of record in
-    /// `design/per-monitor-portal-capture.md` §5.3. `PUNKTFUNK_CAPTURE_MONITOR` overrides it (see
+    /// `design/per-monitor-portal-capture.md` §5.3. `YUNHUAN_CAPTURE_MONITOR` overrides it (see
     /// [`capture_monitor`]), so an appliance can pin in `host.env` without the console fighting it.
     #[serde(default)]
     pub capture_monitor: Option<String>,

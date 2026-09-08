@@ -6,14 +6,14 @@
 const DEFAULT_LINGER_MS: u64 = 10_000;
 
 /// Linger window before a session-less monitor is torn down. The console display-management policy
-/// wins when configured (`keep_alive`); otherwise the legacy `PUNKTFUNK_MONITOR_LINGER_MS` env knob,
+/// wins when configured (`keep_alive`); otherwise the legacy `YUNHUAN_MONITOR_LINGER_MS` env knob,
 /// else the 10 s default.
 pub(super) fn linger_ms() -> u64 {
     resolve_linger_ms(
         crate::policy::prefs()
             .configured_effective()
             .map(|eff| eff.keep_alive.linger()),
-        std::env::var("PUNKTFUNK_MONITOR_LINGER_MS")
+        std::env::var("YUNHUAN_MONITOR_LINGER_MS")
             .ok()
             .and_then(|s| s.parse().ok()),
     )
@@ -53,11 +53,11 @@ pub(super) fn keep_alive_forever() -> bool {
         .unwrap_or(false)
 }
 
-/// Cadence of the exclusive-topology re-assert watchdog (`PUNKTFUNK_EXCLUSIVE_REASSERT_MS`,
+/// Cadence of the exclusive-topology re-assert watchdog (`YUNHUAN_EXCLUSIVE_REASSERT_MS`,
 /// default 2000, `0` disables — the pre-watchdog behavior). Why it exists: a verified isolate is
 /// not durable — see `VirtualDisplayManager::ensure_exclusive_watch` in the parent module.
 pub(super) fn exclusive_reassert_ms() -> u64 {
-    std::env::var("PUNKTFUNK_EXCLUSIVE_REASSERT_MS")
+    std::env::var("YUNHUAN_EXCLUSIVE_REASSERT_MS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2_000)
@@ -65,20 +65,20 @@ pub(super) fn exclusive_reassert_ms() -> u64 {
 
 /// The effective display topology for a freshly-created monitor (never `Auto`): the console policy's
 /// [`effective_topology`](crate::effective_topology) when configured, else the legacy
-/// `PUNKTFUNK_NO_ISOLATE` env knob (`Extend`) / `Exclusive` (today's default). `Extend` leaves the IDD
+/// `YUNHUAN_NO_ISOLATE` env knob (`Extend`) / `Exclusive` (today's default). `Extend` leaves the IDD
 /// extended; `Primary` makes it primary while keeping the physical(s) active; `Exclusive` disables the
 /// physical(s) so the IDD is the sole composited desktop.
 pub(super) fn topology_action() -> crate::policy::Topology {
     let configured = crate::policy::prefs()
         .configured_effective()
         .map(|_| crate::effective_topology());
-    resolve_topology_action(configured, std::env::var("PUNKTFUNK_NO_ISOLATE").is_ok())
+    resolve_topology_action(configured, std::env::var("YUNHUAN_NO_ISOLATE").is_ok())
 }
 
 /// The precedence for [`topology_action`], lifted out for the same reason as [`resolve_linger_ms`].
 /// `configured` is [`crate::effective_topology`]'s answer when the console configured anything at
 /// all (that fn is the rung responsible for never returning `Auto`); `no_isolate_env` is the legacy
-/// `PUNKTFUNK_NO_ISOLATE` opt-out, which an unconfigured host still honors.
+/// `YUNHUAN_NO_ISOLATE` opt-out, which an unconfigured host still honors.
 fn resolve_topology_action(
     configured: Option<crate::policy::Topology>,
     no_isolate_env: bool,
@@ -98,7 +98,7 @@ mod tests {
     use std::time::Duration;
 
     /// The console policy is the top rung: a host that configured `keep_alive` must not have it
-    /// silently overridden by a leftover `PUNKTFUNK_MONITOR_LINGER_MS`.
+    /// silently overridden by a leftover `YUNHUAN_MONITOR_LINGER_MS`.
     #[test]
     fn configured_policy_beats_the_legacy_env_knob() {
         assert_eq!(

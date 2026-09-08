@@ -73,7 +73,7 @@ pub(crate) trait VdisplayDriver: Send + Sync {
         mode: Mode,
         render_luid: Option<LUID>,
         preferred_monitor_id: u32,
-        client_hdr: Option<punktfunk_core::quic::HdrMeta>,
+        client_hdr: Option<yunhuan_core::quic::HdrMeta>,
         hw_cursor: bool,
     ) -> Result<AddedMonitor>;
     /// Refresh the LIVE monitor `key`'s advertised mode list to lead with `mode` (the in-place
@@ -123,7 +123,7 @@ mod tests {
             _mode: Mode,
             _render_luid: Option<LUID>,
             _preferred_monitor_id: u32,
-            _client_hdr: Option<punktfunk_core::quic::HdrMeta>,
+            _client_hdr: Option<yunhuan_core::quic::HdrMeta>,
             _hw_cursor: bool,
         ) -> Result<AddedMonitor> {
             anyhow::bail!("fake driver adds no monitors")

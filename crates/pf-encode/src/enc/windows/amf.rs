@@ -21,7 +21,7 @@
 //! `nvEncodeAPI64.dll` — so this compiles unconditionally on Windows (**no build feature, no new
 //! dependency**). Since Phase 3 (design §7) this is the sole AMD dispatch: a box without a
 //! working AMD AMF runtime fails [`AmfEncoder::open`] with an "update the AMD driver" message and
-//! the **session fails** (the libavcodec AMF fallback + the `PUNKTFUNK_AMF_FFMPEG` hatch were
+//! the **session fails** (the libavcodec AMF fallback + the `YUNHUAN_AMF_FFMPEG` hatch were
 //! deleted; FFmpeg now serves QSV only).
 //!
 //! Input is zero-copy by construction (design §3.2): a small owned D3D11 NV12/P010 texture ring
@@ -36,11 +36,11 @@
 //!
 //! Scope (design §7): **Phase 1** — AVC + HEVC (SDR 8-bit NV12 / HDR 10-bit P010), bounded poll,
 //! native `reset()`; **Phase 2** — AV1 (RDNA3+; probed, never assumed), the intra-refresh wave
-//! (`PUNKTFUNK_INTRA_REFRESH`, the same opt-in as Linux NVENC — heals FEC-unrecoverable loss
+//! (`YUNHUAN_INTRA_REFRESH`, the same opt-in as Linux NVENC — heals FEC-unrecoverable loss
 //! without the 20-40× full-IDR spike), in-band HDR mastering/CLL metadata (`*InHDRMetadata` →
 //! HEVC SEI / AV1 metadata OBU), and the native codec probe ([`probe_can_encode`], feeding the
 //! GameStream advertisement); **Phase 3** — this is now the sole AMD dispatch (the libavcodec
-//! fallback + `PUNKTFUNK_AMF_FFMPEG` hatch are gone). 4:4:4 is **permanently** out: VCN hardware
+//! fallback + `YUNHUAN_AMF_FFMPEG` hatch are gone). 4:4:4 is **permanently** out: VCN hardware
 //! does not encode 4:4:4.
 
 // UNSAFE-LINT EXEMPTION (rationale + exit criteria: `unsafe_op_in_unsafe_fn` in the workspace
@@ -507,13 +507,13 @@ fn codec_props(codec: Codec) -> CodecProps {
     }
 }
 
-/// Map `PUNKTFUNK_AMF_USAGE` (same values the ffmpeg path accepted) to the `*_USAGE_ENUM` value.
+/// Map `YUNHUAN_AMF_USAGE` (same values the ffmpeg path accepted) to the `*_USAGE_ENUM` value.
 /// AVC and HEVC share the numbering; **AV1 swaps ULTRA_LOW_LATENCY (2) and LOW_LATENCY (1)**
 /// relative to them (VideoEncoderAV1.h). Unknown values warn and fall back to ultra-low-latency.
 fn usage_from_env(codec: Codec) -> i64 {
     let av1 = codec == Codec::Av1;
     let ull = if av1 { 2 } else { 1 };
-    let v = std::env::var("PUNKTFUNK_AMF_USAGE").unwrap_or_else(|_| "ultralowlatency".into());
+    let v = std::env::var("YUNHUAN_AMF_USAGE").unwrap_or_else(|_| "ultralowlatency".into());
     match v.as_str() {
         "ultralowlatency" => ull,
         "lowlatency" => {
@@ -529,28 +529,28 @@ fn usage_from_env(codec: Codec) -> i64 {
         other => {
             tracing::warn!(
                 usage = other,
-                "unknown PUNKTFUNK_AMF_USAGE — using ultralowlatency"
+                "unknown YUNHUAN_AMF_USAGE — using ultralowlatency"
             );
             ull
         }
     }
 }
 
-/// Whether this session should run the **intra-refresh** loss-recovery mode (`PUNKTFUNK_INTRA_REFRESH`
+/// Whether this session should run the **intra-refresh** loss-recovery mode (`YUNHUAN_INTRA_REFRESH`
 /// truthy — the same opt-in the Linux NVENC path uses): a moving intra wave refreshes the whole
 /// picture every [`intra_refresh_period`] frames, so FEC-unrecoverable loss heals without the
 /// 20-40× full-IDR spike, and the session glue rate-limits client keyframe requests
 /// ([`EncoderCaps::intra_refresh`]).
 fn intra_refresh_requested() -> bool {
-    std::env::var("PUNKTFUNK_INTRA_REFRESH")
+    std::env::var("YUNHUAN_INTRA_REFRESH")
         .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
 }
 
-/// Intra-refresh wave length in frames (default half a second, `PUNKTFUNK_IR_PERIOD_FRAMES`
+/// Intra-refresh wave length in frames (default half a second, `YUNHUAN_IR_PERIOD_FRAMES`
 /// overrides) — same knob and default as the Linux NVENC intra-refresh mode.
 fn intra_refresh_period(fps: u32) -> u32 {
-    std::env::var("PUNKTFUNK_IR_PERIOD_FRAMES")
+    std::env::var("YUNHUAN_IR_PERIOD_FRAMES")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|v| *v >= 2)
@@ -565,32 +565,32 @@ const NUM_LTR_SLOTS: usize = 2;
 /// references, and on loss forces a later frame to re-reference a known-good one — a clean P-frame,
 /// not a 20-40× IDR spike. On by default when the driver supports it (AMF intra-refresh cannot heal —
 /// no constrained-intra-prediction property exists in the API, header-confirmed + PSNR-proven — and
-/// LTR is mutually exclusive with it, so LTR wins). `PUNKTFUNK_NO_AMF_LTR=1` forces the old full-IDR
+/// LTR is mutually exclusive with it, so LTR wins). `YUNHUAN_NO_AMF_LTR=1` forces the old full-IDR
 /// recovery for debugging.
 fn ltr_disabled() -> bool {
-    std::env::var("PUNKTFUNK_NO_AMF_LTR")
+    std::env::var("YUNHUAN_NO_AMF_LTR")
         .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
 }
 
 /// Cadence (frames) between LTR marks — a fresh long-term reference roughly every half second by
-/// default (`PUNKTFUNK_LTR_INTERVAL_FRAMES` overrides). With [`NUM_LTR_SLOTS`] slots this keeps ~one
+/// default (`YUNHUAN_LTR_INTERVAL_FRAMES` overrides). With [`NUM_LTR_SLOTS`] slots this keeps ~one
 /// second of recent references, so a loss up to ~1 s old still has a known-good frame to force; a
 /// smaller interval means the forced reference is more recent (a smaller recovery-frame residual).
 fn ltr_mark_interval(fps: u32) -> i64 {
-    std::env::var("PUNKTFUNK_LTR_INTERVAL_FRAMES")
+    std::env::var("YUNHUAN_LTR_INTERVAL_FRAMES")
         .ok()
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|v| *v >= 1)
         .unwrap_or_else(|| (fps.max(2) / 2).max(1) as i64)
 }
 
-/// Validation hook (`PUNKTFUNK_LTR_FORCE_AT=N`, spike-only): at `frame_idx == N` the encoder
+/// Validation hook (`YUNHUAN_LTR_FORCE_AT=N`, spike-only): at `frame_idx == N` the encoder
 /// self-triggers its real [`invalidate_ref_frames`](Encoder::invalidate_ref_frames) path, so a
 /// headless spike run can exercise LTR recovery end-to-end (mark → force → recovery-anchor tag)
-/// without a live client sending an [`RfiRequest`](punktfunk_core::quic::RfiRequest). `None` normally.
+/// without a live client sending an [`RfiRequest`](yunhuan_core::quic::RfiRequest). `None` normally.
 fn ltr_test_force_at() -> Option<i64> {
-    std::env::var("PUNKTFUNK_LTR_FORCE_AT")
+    std::env::var("YUNHUAN_LTR_FORCE_AT")
         .ok()
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|v| *v > 0)
@@ -742,7 +742,7 @@ struct Inner {
     ready: VecDeque<EncodedFrame>,
     /// The HDR mastering metadata last pushed to THIS component (`*InHDRMetadata`), so `submit`
     /// re-pushes only on change — and a rebuilt component starts clean and gets it again.
-    hdr_pushed: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_pushed: Option<yunhuan_core::quic::HdrMeta>,
     /// Whether this context has emitted its first AU yet — gates a single info log confirming the
     /// encoder actually produces output. Its ABSENCE after a `context #N created` line is the
     /// smoking gun for a silently-wedged reconnect (Init succeeded, VCN never encodes).
@@ -784,7 +784,7 @@ pub struct AmfEncoder {
     /// [`Encoder::set_hdr_meta`], cheap to call every frame) — pushed to the component as the
     /// `*InHDRMetadata` buffer when it changes; the encoder then emits the mastering/CLL SEI
     /// (HEVC) / metadata OBU (AV1) in-band.
-    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_meta: Option<yunhuan_core::quic::HdrMeta>,
     /// The driver accepted the intra-refresh property on the live component (design §3.4/§3.5) —
     /// gates [`EncoderCaps::intra_refresh`] so keyframe-request rate-limiting only happens when
     /// the wave really runs.
@@ -805,7 +805,7 @@ pub struct AmfEncoder {
     /// Set by [`invalidate_ref_frames`](Encoder::invalidate_ref_frames): the LTR slot the *next*
     /// submitted frame must force-reference (`ForceLTRReferenceBitfield`). Consumed on that submit.
     pending_force: Option<usize>,
-    /// Validation hook (`PUNKTFUNK_LTR_FORCE_AT=N`, spike-only): at `frame_idx == N`, self-trigger the
+    /// Validation hook (`YUNHUAN_LTR_FORCE_AT=N`, spike-only): at `frame_idx == N`, self-trigger the
     /// real [`invalidate_ref_frames`](Encoder::invalidate_ref_frames) path so a headless spike run can
     /// exercise LTR recovery end-to-end without a live client. `None` in normal operation.
     ltr_test_force_at: Option<i64>,
@@ -918,13 +918,13 @@ impl AmfEncoder {
 
     /// Whether this encoder should *attempt* the LTR-RFI recovery path (design: the AMD twin of
     /// NVENC intra-refresh recovery). Gated to AVC/HEVC — AMF exposes user LTR only for those two
-    /// codecs — and defeatable via `PUNKTFUNK_NO_AMF_LTR`. Whether the driver actually *accepts* the
+    /// codecs — and defeatable via `YUNHUAN_NO_AMF_LTR`. Whether the driver actually *accepts* the
     /// properties is a separate question answered by [`apply_static_props`], which sets `ltr_active`.
     fn ltr_wanted(&self) -> bool {
         !ltr_disabled() && matches!(self.codec, Codec::H264 | Codec::H265)
     }
 
-    /// The VBV/HRD buffer (bits) at `bps`: ~1 frame interval, `PUNKTFUNK_VBV_FRAMES`-scaled — the
+    /// The VBV/HRD buffer (bits) at `bps`: ~1 frame interval, `YUNHUAN_VBV_FRAMES`-scaled — the
     /// same shape every backend ships. Shared by [`apply_static_props`](Self::apply_static_props)
     /// and [`Encoder::reconfigure_bitrate`] so a dynamic retarget rescales the buffer it opened with.
     fn vbv_bits(&self, bps: u64) -> i64 {
@@ -960,7 +960,7 @@ impl AmfEncoder {
             AmfVariant::from_rate(self.fps.max(1), 1),
             true,
         )?;
-        // ~1-frame VBV (PUNKTFUNK_VBV_FRAMES override, same knob as the ffmpeg path).
+        // ~1-frame VBV (YUNHUAN_VBV_FRAMES override, same knob as the ffmpeg path).
         set_prop(
             comp,
             p.vbv_size,
@@ -1035,7 +1035,7 @@ impl AmfEncoder {
                     );
                 } else {
                     tracing::warn!(
-                        "PUNKTFUNK_INTRA_REFRESH requested but this VCN/driver rejected the \
+                        "YUNHUAN_INTRA_REFRESH requested but this VCN/driver rejected the \
                          intra-refresh property — loss recovery stays full-IDR"
                     );
                 }
@@ -1305,7 +1305,7 @@ unsafe fn push_hdr_metadata(
     ctx: *mut sys::AmfContext,
     comp: *mut sys::AmfComponent,
     name: PCWSTR,
-    meta: &punktfunk_core::quic::HdrMeta,
+    meta: &yunhuan_core::quic::HdrMeta,
 ) -> Result<()> {
     let mut buf: *mut sys::AmfBuffer = ptr::null_mut();
     amf_ok(
@@ -1460,7 +1460,7 @@ fn probe_open_on(device: &ID3D11Device, codec: Codec, ten_bit: bool) -> bool {
 }
 
 /// A D3D11 device on the **selected render adapter** (web-console preference /
-/// `PUNKTFUNK_RENDER_ADAPTER` / max VRAM — the GPU the capture ring and encoder sit on), the
+/// `YUNHUAN_RENDER_ADAPTER` / max VRAM — the GPU the capture ring and encoder sit on), the
 /// same resolution `nvenc::probe_can_encode_444` uses; falls back to the OS default hardware
 /// adapter when the selection can't be resolved.
 fn selected_adapter_device() -> Option<ID3D11Device> {
@@ -1942,7 +1942,7 @@ impl Encoder for AmfEncoder {
         self.force_kf = true;
     }
 
-    fn set_hdr_meta(&mut self, meta: Option<punktfunk_core::quic::HdrMeta>) {
+    fn set_hdr_meta(&mut self, meta: Option<yunhuan_core::quic::HdrMeta>) {
         // Stored; pushed to the component (as the `*InHDRMetadata` buffer) on the next submit
         // when it changed. Cheap to call every frame, exactly like the NVENC path.
         self.hdr_meta = meta;
@@ -2044,7 +2044,7 @@ impl Encoder for AmfEncoder {
             supports_rfi: self.ltr_active,
             // Permanent: VCN hardware does not encode 4:4:4.
             chroma_444: false,
-            // True only when `PUNKTFUNK_INTRA_REFRESH` asked for the wave AND the live driver
+            // True only when `YUNHUAN_INTRA_REFRESH` asked for the wave AND the live driver
             // accepted the property (queried per loss event, so the post-first-frame value is
             // what the session glue's IDR rate-limiting sees).
             intra_refresh: self.ir_active,
@@ -2279,8 +2279,8 @@ mod tests {
 
     /// A representative HDR10 grade for the live tests (BT.2020 primaries, 1000-nit mastering)
     /// in [`HdrMeta`]'s ST.2086 wire units/order (primaries G, B, R).
-    fn sample_hdr_meta() -> punktfunk_core::quic::HdrMeta {
-        punktfunk_core::quic::HdrMeta {
+    fn sample_hdr_meta() -> yunhuan_core::quic::HdrMeta {
+        yunhuan_core::quic::HdrMeta {
             display_primaries: [[8500, 39850], [6550, 2300], [35400, 14600]],
             white_point: [15635, 16450],
             max_display_mastering_luminance: 1000 * 10000,
@@ -2431,15 +2431,15 @@ mod tests {
     /// `encode_us` (submit→AU). The whole justification for this backend is that the libavcodec
     /// wrapper holds ~2 frames (measured 36 ms p50 at 720p60 on this Ryzen iGPU) while the native
     /// bounded poll ships each AU the same tick — so the native p50 must collapse below one frame
-    /// period and land far under the ffmpeg path. Opt-in (`PUNKTFUNK_AMF_BENCH=1`, ~6 s of paced
+    /// period and land far under the ffmpeg path. Opt-in (`YUNHUAN_AMF_BENCH=1`, ~6 s of paced
     /// encode) and gated on the `amf-qsv` feature so the ffmpeg comparator is built; skips cleanly
     /// without the AMD runtime/GPU.
     #[cfg(feature = "amf-qsv")]
     #[test]
     fn amf_latency_ab_bench() {
-        if std::env::var("PUNKTFUNK_AMF_BENCH").as_deref() != Ok("1") {
+        if std::env::var("YUNHUAN_AMF_BENCH").as_deref() != Ok("1") {
             eprintln!(
-                "skipping: set PUNKTFUNK_AMF_BENCH=1 to run the native-vs-ffmpeg latency A/B"
+                "skipping: set YUNHUAN_AMF_BENCH=1 to run the native-vs-ffmpeg latency A/B"
             );
             return;
         }
@@ -2777,7 +2777,7 @@ mod tests {
         }
     }
 
-    /// Live intra-refresh: open with `PUNKTFUNK_INTRA_REFRESH` requested via the property path
+    /// Live intra-refresh: open with `YUNHUAN_INTRA_REFRESH` requested via the property path
     /// directly — `apply_static_props` returns whether the driver accepted the wave, which is
     /// exactly what `caps().intra_refresh` reports to the IDR rate-limiter. Env-var independent:
     /// drives the property through a scratch component rather than mutating process env.

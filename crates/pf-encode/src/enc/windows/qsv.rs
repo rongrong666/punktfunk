@@ -140,50 +140,50 @@ const fn align16(v: u32) -> u16 {
 
 const NUM_LTR_SLOTS: usize = 2;
 
-/// `PUNKTFUNK_NO_QSV_LTR` — defeat switch for the LTR-RFI path (parity with
-/// `PUNKTFUNK_NO_AMF_LTR`); loss recovery then always falls back to IDR.
+/// `YUNHUAN_NO_QSV_LTR` — defeat switch for the LTR-RFI path (parity with
+/// `YUNHUAN_NO_AMF_LTR`); loss recovery then always falls back to IDR.
 fn ltr_disabled() -> bool {
     // Same accepted spellings as AMF's `ltr_disabled` — this had dropped the `trim()` and the
     // `yes`/`on` forms, so a value with stray whitespace (easy to produce with `set VAR=1 `)
     // silently left LTR enabled on Intel while the identical value worked on AMD.
-    std::env::var("PUNKTFUNK_NO_QSV_LTR")
+    std::env::var("YUNHUAN_NO_QSV_LTR")
         .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
 }
 
-/// Frames between LTR marks (`PUNKTFUNK_LTR_INTERVAL_FRAMES`, shared with AMF); default ~1/4 s
+/// Frames between LTR marks (`YUNHUAN_LTR_INTERVAL_FRAMES`, shared with AMF); default ~1/4 s
 /// so a loss usually finds a slot only a few frames old.
 fn ltr_mark_interval(fps: u32) -> i64 {
-    std::env::var("PUNKTFUNK_LTR_INTERVAL_FRAMES")
+    std::env::var("YUNHUAN_LTR_INTERVAL_FRAMES")
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|&v| v > 0)
         .unwrap_or_else(|| (fps as i64 / 4).max(1))
 }
 
-/// Spike-only validation hook (`PUNKTFUNK_LTR_FORCE_AT=N`, shared with AMF): self-trigger the
+/// Spike-only validation hook (`YUNHUAN_LTR_FORCE_AT=N`, shared with AMF): self-trigger the
 /// real `invalidate_ref_frames` path at frame N so a headless run exercises mark → force →
 /// recovery-anchor without a live client.
 fn ltr_test_force_at() -> Option<i64> {
-    std::env::var("PUNKTFUNK_LTR_FORCE_AT")
+    std::env::var("YUNHUAN_LTR_FORCE_AT")
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
 }
 
-/// Mirrors [`super::amf`]'s `PUNKTFUNK_INTRA_REFRESH` opt-in: request the intra-refresh wave
+/// Mirrors [`super::amf`]'s `YUNHUAN_INTRA_REFRESH` opt-in: request the intra-refresh wave
 /// instead of LTR (mutually exclusive — the wave sweeps the whole picture, LTR pins references).
 fn intra_refresh_requested() -> bool {
     // Spelling parity with AMF (see `ltr_disabled` above).
-    std::env::var("PUNKTFUNK_INTRA_REFRESH")
+    std::env::var("YUNHUAN_INTRA_REFRESH")
         .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
 }
 
-/// The wave period in frames (~0.5 s), `PUNKTFUNK_IR_PERIOD_FRAMES` overrides — the same knob and
+/// The wave period in frames (~0.5 s), `YUNHUAN_IR_PERIOD_FRAMES` overrides — the same knob and
 /// default as AMF / Linux NVENC. (This claimed parity while ignoring the env var entirely, so the
 /// knob silently did nothing on Intel; the clamp is kept because `mfxU16` bounds the field.)
 fn intra_refresh_period(fps: u32) -> u16 {
-    std::env::var("PUNKTFUNK_IR_PERIOD_FRAMES")
+    std::env::var("YUNHUAN_IR_PERIOD_FRAMES")
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
         .filter(|v| *v >= 2)
@@ -316,7 +316,7 @@ fn create_session(target_luid: Option<[u8; 8]>) -> Result<(Loader, Session, (u16
             // budget (5 futile rebuilds, then an opaque loop as the client reconnects).
             return Err(anyhow::Error::new(super::TerminalEncoderError).context(
                 "capture device's adapter is not an Intel VPL implementation (hybrid box? \
-                     point PUNKTFUNK_RENDER_ADAPTER / the web-console GPU preference at the \
+                     point YUNHUAN_RENDER_ADAPTER / the web-console GPU preference at the \
                      Intel adapter for a QSV session)",
             ));
         }
@@ -391,7 +391,7 @@ struct EncodeConfig {
     ten_bit: bool,
     /// Attach the intra-refresh wave (CO2) instead of running LTR.
     intra_refresh: bool,
-    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_meta: Option<yunhuan_core::quic::HdrMeta>,
 }
 
 fn codec_id(codec: Codec) -> u32 {
@@ -729,10 +729,10 @@ pub struct QsvEncoder {
     bound_device: isize,
     frame_idx: i64,
     force_kf: bool,
-    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_meta: Option<yunhuan_core::quic::HdrMeta>,
     /// The HDR metadata baked into the live encoder's Init params, so a post-Init change can
     /// trigger the (IDR-carrying) re-Init that refreshes the in-band SEI/OBU.
-    hdr_applied: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_applied: Option<yunhuan_core::quic::HdrMeta>,
     /// The driver accepted intra-refresh at Query — gates `EncoderCaps::intra_refresh`.
     ir_active: bool,
     // --- LTR-RFI recovery (the mfxExtRefListCtrl port of the AMF slot policy, design §5) ---
@@ -1403,7 +1403,7 @@ impl Encoder for QsvEncoder {
         self.force_kf = true;
     }
 
-    fn set_hdr_meta(&mut self, meta: Option<punktfunk_core::quic::HdrMeta>) {
+    fn set_hdr_meta(&mut self, meta: Option<yunhuan_core::quic::HdrMeta>) {
         // Stored; baked into the Init ext chain (mastering/CLL at every IDR). A post-Init
         // change re-inits on the next submit — see `submit`.
         self.hdr_meta = meta;
@@ -1852,8 +1852,8 @@ mod tests {
         len: usize,
     }
 
-    fn test_hdr_meta() -> punktfunk_core::quic::HdrMeta {
-        punktfunk_core::quic::HdrMeta {
+    fn test_hdr_meta() -> yunhuan_core::quic::HdrMeta {
+        yunhuan_core::quic::HdrMeta {
             display_primaries: [[13250, 34500], [7500, 3000], [34000, 16000]], // G, B, R
             white_point: [15635, 16450],
             max_display_mastering_luminance: 10_000_000, // 1000 nits in 0.0001 cd/m²

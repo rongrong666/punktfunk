@@ -149,7 +149,7 @@ pub unsafe fn make_device(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D
     Ok((device, context))
 }
 
-/// The configured GPU scheduling-priority policy (`PUNKTFUNK_GPU_PRIORITY_CLASS`).
+/// The configured GPU scheduling-priority policy (`YUNHUAN_GPU_PRIORITY_CLASS`).
 enum PrioMode {
     /// Leave the OS default untouched (`off`).
     Off,
@@ -166,7 +166,7 @@ enum PrioMode {
     Auto,
 }
 
-/// Resolve `PUNKTFUNK_GPU_PRIORITY_CLASS` (`off|normal|high|realtime|auto`, default **realtime**
+/// Resolve `YUNHUAN_GPU_PRIORITY_CLASS` (`off|normal|high|realtime|auto`, default **realtime**
 /// on this zh-wg fork — see below).
 /// D3DKMT_SCHEDULINGPRIORITYCLASS: IDLE 0, BELOW_NORMAL 1, NORMAL 2, ABOVE_NORMAL 3, HIGH 4,
 /// REALTIME 5. `realtime` pins REALTIME statically (no gate — the operator owns the hazard);
@@ -178,9 +178,9 @@ enum PrioMode {
 /// GPU starves the capture/encode queues and the stream's fps collapses under motion (windowed
 /// is unaffected because DWM time-slices the GPU) — the v0.26 behavior (REALTIME) is smooth.
 /// So the fork restores REALTIME as the default; AMD hosts that hit the ~3.6 s metronome can
-/// opt out with `PUNKTFUNK_GPU_PRIORITY_CLASS=high`.
+/// opt out with `YUNHUAN_GPU_PRIORITY_CLASS=high`.
 fn configured_gpu_priority_mode() -> PrioMode {
-    match std::env::var("PUNKTFUNK_GPU_PRIORITY_CLASS")
+    match std::env::var("YUNHUAN_GPU_PRIORITY_CLASS")
         .ok()
         .as_deref()
     {
@@ -294,7 +294,7 @@ unsafe fn d3dkmt_set_scheduling_priority_class(
 /// the 2026-08-12 field A/B: on AMD the REALTIME upgrade generated its own metronomic
 /// content-starving stall class (~3.6 s period) that the VRAM gate cannot see, and pinning HIGH
 /// removed it. Runs once per process; best-effort.
-/// `PUNKTFUNK_GPU_PRIORITY_CLASS = off|normal|high|realtime|auto` (default high; `auto` = the
+/// `YUNHUAN_GPU_PRIORITY_CLASS = off|normal|high|realtime|auto` (default high; `auto` = the
 /// gated-REALTIME upgrade, operator opts into the AMD stall hazard for the extra ceiling;
 /// `realtime` = pinned, operator owns every hazard). Best-effort: silently no-ops under a
 /// UAC-filtered token (the process will not hold SE_INC_BASE_PRIORITY, so the D3DKMT call is a

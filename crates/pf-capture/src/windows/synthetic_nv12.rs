@@ -134,7 +134,7 @@ impl Capturer for SyntheticNv12Capturer {
     }
 }
 
-/// Resolve the same render adapter the encoder will pick (`PUNKTFUNK_RENDER_ADAPTER` / preference /
+/// Resolve the same render adapter the encoder will pick (`YUNHUAN_RENDER_ADAPTER` / preference /
 /// max-VRAM LUID), falling back to adapter 0.
 ///
 /// Safe: it takes no arguments, so there is nothing a caller could get wrong — it creates the

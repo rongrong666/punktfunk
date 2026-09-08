@@ -49,15 +49,15 @@ pub(crate) use splash::run as splash_run;
 ///   ownership).
 /// * **Spawn** — a bare headless gamescope sized to the mode, running the per-session launch
 ///   command ([`VirtualDisplay::set_launch_command`]) and falling back to
-///   `PUNKTFUNK_GAMESCOPE_APP` only when that is empty.
+///   `YUNHUAN_GAMESCOPE_APP` only when that is empty.
 ///
-/// `PUNKTFUNK_GAMESCOPE_{MANAGED,ATTACH,NODE,SESSION}` still exist, but purely as **operator
+/// `YUNHUAN_GAMESCOPE_{MANAGED,ATTACH,NODE,SESSION}` still exist, but purely as **operator
 /// overrides** feeding that ladder — sampled once at first use in `routing::operator_gamescope`,
 /// never republished.
 #[derive(Default)]
 pub struct GamescopeDisplay {
     /// The resolved per-session launch command (set via [`VirtualDisplay::set_launch_command`]); the
-    /// bare-spawn path runs it instead of reading the process-global `PUNKTFUNK_GAMESCOPE_APP`.
+    /// bare-spawn path runs it instead of reading the process-global `YUNHUAN_GAMESCOPE_APP`.
     cmd: Option<String>,
     /// This session negotiated HDR (10-bit BT.2020 PQ) — set via [`VirtualDisplay::set_hdr`]
     /// before `create`. Spawns gamescope with `--hdr-enabled --hdr-debug-force-support` so the
@@ -66,7 +66,7 @@ pub struct GamescopeDisplay {
     hdr: bool,
     /// This session's resolved sub-mode (set via [`VirtualDisplay::set_gamescope_route`]). Same
     /// per-instance discipline as `cmd`, and for the same reason: it used to arrive through
-    /// `PUNKTFUNK_GAMESCOPE_NODE`/`_SESSION`, which a concurrent connect could overwrite between
+    /// `YUNHUAN_GAMESCOPE_NODE`/`_SESSION`, which a concurrent connect could overwrite between
     /// the decision and this session's `create`. `None` = nothing resolved it (a caller that never
     /// ran `apply_input_env`); `create` then falls through to the bare spawn, the safe default.
     route: Option<crate::GamescopeRoute>,
@@ -501,7 +501,7 @@ impl VirtualDisplay for GamescopeDisplay {
         // the same route", NOT "agrees with [`crate::launch_is_nested`]", which answers `false` for
         // `None`. Reads THIS session's resolved route (handed over by `set_gamescope_route`): no
         // env read, and therefore no env lock — Phase 2.3 deleted both the read and the writer that
-        // used to publish `PUNKTFUNK_GAMESCOPE_NODE`/`_SESSION` back into the process env.
+        // used to publish `YUNHUAN_GAMESCOPE_NODE`/`_SESSION` back into the process env.
         matches!(self.route, None | Some(crate::GamescopeRoute::Spawn))
     }
 
@@ -540,7 +540,7 @@ impl VirtualDisplay for GamescopeDisplay {
         }
         // Attach to an already-running gamescope (a foreign / externally-launched session) instead
         // of spawning our own: capture its node AND inject into its EIS socket.
-        // PUNKTFUNK_GAMESCOPE_NODE=<id|auto>; "auto" discovers the gamescope `Video/Source` node.
+        // YUNHUAN_GAMESCOPE_NODE=<id|auto>; "auto" discovers the gamescope `Video/Source` node.
         if let Some(id) = node_env {
             let node_id: u32 = if id.trim().eq_ignore_ascii_case("auto") {
                 // Attach to the box-owned game-mode session, but FIRST make it run at the connecting
@@ -550,7 +550,7 @@ impl VirtualDisplay for GamescopeDisplay {
                 ensure_box_gamescope_mode(mode, self.hdr)?
             } else {
                 id.parse()
-                    .context("PUNKTFUNK_GAMESCOPE_NODE must be a node id or 'auto'")?
+                    .context("YUNHUAN_GAMESCOPE_NODE must be a node id or 'auto'")?
             };
             point_injector_at_eis();
             tracing::info!(node_id, "gamescope: attaching to existing PipeWire node");
@@ -577,9 +577,9 @@ impl VirtualDisplay for GamescopeDisplay {
                                    // schedule_restore_tv_session). Non-Steam launches don't conflict, so they skip this.
 
         // Resolve the app ONCE, HERE — before the gate, and hand the answer to [`spawn`]. The gate
-        // used to test `self.cmd` alone while `spawn` resolved the `PUNKTFUNK_GAMESCOPE_APP`
+        // used to test `self.cmd` alone while `spawn` resolved the `YUNHUAN_GAMESCOPE_APP`
         // fallback afterwards and recognised it as Steam (`steam_mode`), so the documented
-        // `PUNKTFUNK_GAMESCOPE_APP="steam -gamepadui"` route got gamescope's `--steam` mode with
+        // `YUNHUAN_GAMESCOPE_APP="steam -gamepadui"` route got gamescope's `--steam` mode with
         // NO instance free — and then collided with the box's own autologin/desktop Steam, which
         // is precisely the collision this block exists to prevent.
         let app = resolved_spawn_app(self.cmd.as_deref());
@@ -1171,7 +1171,7 @@ fn headless_shim_dir() -> std::path::PathBuf {
 }
 
 /// The rate to give gamescope as its nested refresh — the client's, capped by the host's frame
-/// limiter (`PUNKTFUNK_MAX_FPS`, unset by default).
+/// limiter (`YUNHUAN_MAX_FPS`, unset by default).
 ///
 /// gamescope's nested refresh is the rate the game is clamped to, which is what makes it the right
 /// and only place for this knob. The session is untouched: the client still negotiates and receives
@@ -3575,7 +3575,7 @@ fn do_restore_tv_session() {
                 %dm,
                 shape = why.shape(),
                 reason = %why,
-                "display-manager restart lost its privilege — fired PUNKTFUNK_RECOVER_SESSION_CMD \
+                "display-manager restart lost its privilege — fired YUNHUAN_RECOVER_SESSION_CMD \
                  to bring the session back"
             ),
             // The worst state this code can produce: a box with no graphical session at all. The
@@ -3585,7 +3585,7 @@ fn do_restore_tv_session() {
                 %dm,
                 shape = why.shape(),
                 reason = %why,
-                "could not restart the display manager and no PUNKTFUNK_RECOVER_SESSION_CMD is \
+                "could not restart the display manager and no YUNHUAN_RECOVER_SESSION_CMD is \
                  configured — the box has no graphical session until someone runs \
                  `systemctl reset-failed {dm} && systemctl restart {dm}` as root"
             ),
@@ -3725,7 +3725,7 @@ fn point_injector_at_eis() {
 }
 
 /// Explicit-off kill switch for [`sync_session_keyboard_layout`].
-const LAYOUT_SYNC_ENV: &str = "PUNKTFUNK_SESSION_LAYOUT";
+const LAYOUT_SYNC_ENV: &str = "YUNHUAN_SESSION_LAYOUT";
 /// `setxkbmap` talks to a local X server; anything slower than this is a server that is not
 /// answering, and the connecting client is waiting on us.
 const LAYOUT_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
@@ -3743,7 +3743,7 @@ const LAYOUT_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(5
 /// Best-effort and idempotent — re-applying the layout a server already has is a no-op, so this
 /// runs on every adoption rather than reading the current one back. It does nothing at all when
 /// the box configured no layout (there is nothing to align *to*, and inventing one would be worse
-/// than the default), when no gamescope Xwayland is running, or when `PUNKTFUNK_SESSION_LAYOUT` is
+/// than the default), when no gamescope Xwayland is running, or when `YUNHUAN_SESSION_LAYOUT` is
 /// explicitly off.
 ///
 /// ⚠ Xwayland only. A Wayland-native client under gamescope takes the compositor's own keymap,
@@ -3806,7 +3806,7 @@ fn sync_session_keyboard_layout() {
 ///
 /// The other backends mirror a head by *starting a new cast* addressed by connector name. gamescope
 /// has no such call and needs none: it composites its one head into a PipeWire node it already
-/// publishes, so mirroring is an ATTACH to that node — the same node the `PUNKTFUNK_GAMESCOPE_NODE`
+/// publishes, so mirroring is an ATTACH to that node — the same node the `YUNHUAN_GAMESCOPE_NODE`
 /// route uses, reached here without the sub-mode ladder because a monitor pin has already decided
 /// the question the ladder exists to answer.
 ///
@@ -3900,7 +3900,7 @@ const X11_SOCKET_DIR: &str = "/tmp/.X11-unix";
 ///
 /// Pure over the script text so the answer is testable: mentions `GAMESCOPE_BIN` anywhere ⇒ the
 /// documented lever exists and the bind is unnecessary; never mentions it but does name the
-/// absolute path ⇒ Nobara's shape, where the env var, the PATH shim and `PUNKTFUNK_GAMESCOPE_BIN`
+/// absolute path ⇒ Nobara's shape, where the env var, the PATH shim and `YUNHUAN_GAMESCOPE_BIN`
 /// all miss at once. Anything else ⇒ we cannot say the bind would help, so we don't arm it.
 ///
 /// It reads the MAIN script only. A `sessions.d` fragment that presets `GAMESCOPECMD` with its own
@@ -3956,7 +3956,7 @@ enum BindOff {
     /// The session script could not be read — fail closed rather than arm a mechanism we cannot
     /// show is needed.
     ScriptUnreadable,
-    /// `PUNKTFUNK_GAMESCOPE_BIND=0`.
+    /// `YUNHUAN_GAMESCOPE_BIND=0`.
     OperatorOff,
     /// [`note_bind_hazard`] fired: a session launched with the bind armed never came up.
     Disarmed,
@@ -3976,7 +3976,7 @@ enum BindPlan {
 /// that would do nothing, or that would make the wrapper re-exec itself), then the operator's
 /// knob, then the backstop, then what the box actually needs.
 ///
-/// `enabled` is `PUNKTFUNK_GAMESCOPE_BIND`: `None` = auto, `Some(false)` = never, `Some(true)` =
+/// `enabled` is `YUNHUAN_GAMESCOPE_BIND`: `None` = auto, `Some(false)` = never, `Some(true)` =
 /// force (skip the script probe — for a `GAMESCOPE_BIN` defeated somewhere the host cannot read,
 /// e.g. a `sessions.d` fragment presetting `GAMESCOPECMD`). Force deliberately does NOT outrank
 /// `disarmed`: the backstop is the safety net, and a forced box that crash-loops must still stop.
@@ -4384,7 +4384,7 @@ fn arm_session_bind(wrapper: &std::path::Path) -> Option<SessionBind> {
                 "gamescope: the resolved gamescope is a bare name, not an absolute path — not \
                  redirecting {DISTRO_GAMESCOPE_PATH}, because the wrapper resolves that name \
                  through PATH inside the unit and would land back on the redirect itself. Put the \
-                 binary on the host's PATH, or set PUNKTFUNK_GAMESCOPE_BIN to an absolute path."
+                 binary on the host's PATH, or set YUNHUAN_GAMESCOPE_BIN to an absolute path."
             );
             return None;
         }
@@ -4398,7 +4398,7 @@ fn arm_session_bind(wrapper: &std::path::Path) -> Option<SessionBind> {
         }
         BindPlan::Off(BindOff::OperatorOff) => {
             tracing::info!(
-                "gamescope: PUNKTFUNK_GAMESCOPE_BIND=0 — never redirecting {DISTRO_GAMESCOPE_PATH}. \
+                "gamescope: YUNHUAN_GAMESCOPE_BIND=0 — never redirecting {DISTRO_GAMESCOPE_PATH}. \
                  On a distro whose gamescope-session-plus hardcodes that path the session runs the \
                  distro's stock gamescope: no HDR, no in-node cursor, and games see gamescope's \
                  60 Hz headless default."
@@ -4505,11 +4505,11 @@ const OUR_WSI_LAYER_DIR_DEFAULT: &str = "/usr/lib/punktfunk/vulkan/implicit_laye
 const OUR_WSI_LAYER_MANIFEST_NAME: &str = "punktfunk_gamescope_wsi.json";
 
 /// Where our layer's manifest directory is. FHS by default, because that is where every distro
-/// package puts it; `PUNKTFUNK_GAMESCOPE_WSI_LAYER_DIR` overrides for a store with no `/usr` to
+/// package puts it; `YUNHUAN_GAMESCOPE_WSI_LAYER_DIR` overrides for a store with no `/usr` to
 /// speak of — on NixOS the layer lives inside the gamescope derivation and the module points this
-/// at it, the same posture as `PUNKTFUNK_GAMESCOPE_BIN`.
+/// at it, the same posture as `YUNHUAN_GAMESCOPE_BIN`.
 fn our_wsi_layer_dir() -> String {
-    std::env::var("PUNKTFUNK_GAMESCOPE_WSI_LAYER_DIR")
+    std::env::var("YUNHUAN_GAMESCOPE_WSI_LAYER_DIR")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| OUR_WSI_LAYER_DIR_DEFAULT.to_string())
@@ -4552,7 +4552,7 @@ impl WsiPlan {
             // gamescope WSI layer live — ours.
             Self::Ours => vec![
                 ("VK_ADD_IMPLICIT_LAYER_PATH", our_wsi_layer_dir()),
-                ("PUNKTFUNK_GAMESCOPE_WSI", "1".to_string()),
+                ("YUNHUAN_GAMESCOPE_WSI", "1".to_string()),
                 ("DISABLE_GAMESCOPE_WSI", "1".to_string()),
                 ("ENABLE_GAMESCOPE_WSI", "0".to_string()),
             ],
@@ -4629,7 +4629,7 @@ fn wsi_layer_matches_our_gamescope() -> bool {
 fn launch_session(client: &str, unit_name: &str, mode: Mode, hdr: bool) -> Result<u32> {
     if !std::path::Path::new(SESSION_PLUS_BIN).exists() {
         anyhow::bail!(
-            "PUNKTFUNK_GAMESCOPE_SESSION is set but {SESSION_PLUS_BIN} is missing — the host-managed \
+            "YUNHUAN_GAMESCOPE_SESSION is set but {SESSION_PLUS_BIN} is missing — the host-managed \
              session needs gamescope-session-plus (a Bazzite / SteamOS-like host)"
         );
     }
@@ -4640,7 +4640,7 @@ fn launch_session(client: &str, unit_name: &str, mode: Mode, hdr: bool) -> Resul
     // headless backend that flag IS the output refresh — `CHeadlessBackend::Init` assigns
     // `g_nOutputRefresh = g_nNestedRefresh` — so it is simultaneously the rate the session
     // composites at, the rate `vblankmanager` paces to, and the rate Steam and every game are told
-    // the display runs at. When the frame limiter (`PUNKTFUNK_MAX_FPS`) is set they all drop
+    // the display runs at. When the frame limiter (`YUNHUAN_MAX_FPS`) is set they all drop
     // together; that is the trade the knob is, and it is off by default.
     //
     // `CUSTOM_REFRESH_RATES` below does NOT do this, whatever its name suggests: it is the *set* of
@@ -4882,7 +4882,7 @@ fn shape_dedicated_command(app: &str) -> String {
 }
 
 /// Add the compositor-side arguments shared by every bare gamescope spawn. `steam_mode` belongs
-/// before the `--` terminator; [`PUNKTFUNK_GAMESCOPE_APP`](spawn) configures the nested command
+/// before the `--` terminator; [`YUNHUAN_GAMESCOPE_APP`](spawn) configures the nested command
 /// after it and therefore cannot enable gamescope's Steam integration itself.
 ///
 /// `-r` is the rate the GAME sees and is clamped to, which is why the frame limiter lives here
@@ -4964,7 +4964,7 @@ fn hdr_args(hdr: bool) -> Vec<String> {
 /// the same error: the UI lands above SDR white, and the client's tone-mapper then works from a
 /// reference point the host never used, flattening the content around it.
 ///
-/// This is the anchor, not a taste knob — `PUNKTFUNK_GAMESCOPE_SDR_NITS` is still there for an
+/// This is the anchor, not a taste knob — `YUNHUAN_GAMESCOPE_SDR_NITS` is still there for an
 /// operator who wants a brighter or dimmer desktop, and moving it away from 203 re-opens the gap.
 const SDR_REFERENCE_WHITE_NITS: u32 = 203;
 
@@ -5059,7 +5059,7 @@ fn xkb_unit_lines() -> String {
 /// always in the list — it is the mode the session actually runs at, and an advertised set that
 /// excluded it would be a lie in the other direction.
 ///
-/// The operator can widen the set (`PUNKTFUNK_GAMESCOPE_REFRESH_RATES=60,90,120`) so the in-session
+/// The operator can widen the set (`YUNHUAN_GAMESCOPE_REFRESH_RATES=60,90,120`) so the in-session
 /// UI offers real choices; unset, we advertise the one rate we run at, which is what the client
 /// asked for.
 fn refresh_rate_args(session_hz: u32) -> Vec<String> {
@@ -5083,7 +5083,7 @@ fn refresh_rate_args(session_hz: u32) -> Vec<String> {
 }
 
 /// What a bare SPAWN will actually run, resolved ONCE per `create`: the per-session launch command
-/// ([`VirtualDisplay::set_launch_command`]) wins; else the process-global `PUNKTFUNK_GAMESCOPE_APP`
+/// ([`VirtualDisplay::set_launch_command`]) wins; else the process-global `YUNHUAN_GAMESCOPE_APP`
 /// (the documented manual fallback); else `None`, meaning [`spawn`]'s no-op keep-alive. Each level
 /// is taken only if non-empty, so a blank per-session command transparently falls through to the
 /// env.
@@ -5099,17 +5099,17 @@ fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
         // Read the env fallback under the shared env lock so it can't race a concurrent session's
         // `set_var` of the same key (security-review 2026-06-28 #7).
-        .or_else(|| crate::with_env_lock(|| std::env::var("PUNKTFUNK_GAMESCOPE_APP").ok()))
+        .or_else(|| crate::with_env_lock(|| std::env::var("YUNHUAN_GAMESCOPE_APP").ok()))
         .filter(|s| !s.trim().is_empty())
 }
 
 /// Spawn `gamescope --backend headless -W w -H h -r hz -- <app>`. `app` is this session's resolved
 /// launch command ([`resolved_spawn_app`] — the per-session `set_launch_command`, else the
-/// `PUNKTFUNK_GAMESCOPE_APP` fallback); `None` runs a no-op that just keeps gamescope alive.
+/// `YUNHUAN_GAMESCOPE_APP` fallback); `None` runs a no-op that just keeps gamescope alive.
 /// stdout/stderr go to `log` (this spawn's per-instance log, A5). The app is launched through a tiny
 /// shell wrapper that relays gamescope's `LIBEI_SOCKET` (set for its children) to [`ei_socket_file`]
 /// so the input injector can connect to gamescope's EIS server from outside — and (unless
-/// `PUNKTFUNK_GAMESCOPE_SPLASH=0`) backgrounds the host's splash client first, so the fresh
+/// `YUNHUAN_GAMESCOPE_SPLASH=0`) backgrounds the host's splash client first, so the fresh
 /// compositor has a painting window from the first second: gamescope pushes capture buffers only
 /// when it composites, and a nested Steam bootstrap paints nothing until the gamepad UI's first
 /// frame — far longer than any first-frame budget (see `gamescope/splash.rs`).
@@ -5133,9 +5133,9 @@ fn spawn(
     let _ = std::fs::remove_file(&relay); // stale socket path from a previous session
                                           // Enable gamescope's Steam integration (`--steam`: in-game overlay, Steam+X shortcuts, gamepad-UI
                                           // navigation) whenever we're launching Steam — the operator no longer has to set the global
-                                          // PUNKTFUNK_GAMESCOPE_STEAM knob for a Steam title. The knob still forces it on for every spawn.
+                                          // YUNHUAN_GAMESCOPE_STEAM knob for a Steam title. The knob still forces it on for every spawn.
     let steam_mode = pf_host_config::config().gamescope_steam || is_steam_launch(&app);
-    // Opt-in relative-mouse capture for a nested game (`PUNKTFUNK_GAMESCOPE_GRAB_CURSOR`): the client
+    // Opt-in relative-mouse capture for a nested game (`YUNHUAN_GAMESCOPE_GRAB_CURSOR`): the client
     // already sends relative motion, but gamescope only enters relative mode when the app hides the
     // cursor, which some FPS titles never signal over the injected pointer — grabbing fixes mouselook.
     // Default OFF (it forces relative mode, which would break absolute-pointer games/menus).
@@ -5143,7 +5143,7 @@ fn spawn(
     // The splash client (see `gamescope/splash.rs`): without a painting client gamescope pushes NO
     // capture buffers, and a nested Steam bootstrap paints nothing for far longer than any
     // first-frame budget — so every bare spawn backgrounds the host's own splash beside the nested
-    // app. Skipped only via the PUNKTFUNK_GAMESCOPE_SPLASH=0 escape hatch (or if the host can't
+    // app. Skipped only via the YUNHUAN_GAMESCOPE_SPLASH=0 escape hatch (or if the host can't
     // name its own executable, where the old starve-prone behaviour is still better than no spawn).
     let splash_exe = pf_host_config::config()
         .gamescope_splash
@@ -6141,7 +6141,7 @@ mod tests {
         };
 
         assert_eq!(get("VK_ADD_IMPLICIT_LAYER_PATH"), our_wsi_layer_dir());
-        assert_eq!(get("PUNKTFUNK_GAMESCOPE_WSI"), "1");
+        assert_eq!(get("YUNHUAN_GAMESCOPE_WSI"), "1");
         // The clobber-proof one, for exactly the reason the test above states.
         assert_eq!(get("DISABLE_GAMESCOPE_WSI"), "1");
         assert_eq!(get("ENABLE_GAMESCOPE_WSI"), "0");

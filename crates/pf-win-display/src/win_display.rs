@@ -81,7 +81,7 @@ use windows::Win32::Graphics::Gdi::{
     DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
 };
 
-use punktfunk_core::Mode;
+use yunhuan_core::Mode;
 
 /// Force the desktop into EXTEND topology - the programmatic equivalent of the Win+P / DisplaySwitch
 /// "Extend" shortcut. Windows defaults a FRESHLY-ADDED monitor into CLONE/duplicate mode when a
@@ -1307,7 +1307,7 @@ pub mod isolate_journal {
     mod tests {
         use super::*;
 
-        /// `PUNKTFUNK_CONFIG_DIR` (which `path()` resolves through) and the `LAST` cache are both
+        /// `YUNHUAN_CONFIG_DIR` (which `path()` resolves through) and the `LAST` cache are both
         /// process-global, so these cases must not interleave.
         static ENV: Mutex<()> = Mutex::new(());
 
@@ -1318,13 +1318,13 @@ pub mod isolate_journal {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("scratch dir");
             // SAFETY: `_g` holds this module's ENV mutex, which serializes every test that
-            // writes or reads `PUNKTFUNK_CONFIG_DIR` in this binary.
-            unsafe { std::env::set_var("PUNKTFUNK_CONFIG_DIR", &dir) };
+            // writes or reads `YUNHUAN_CONFIG_DIR` in this binary.
+            unsafe { std::env::set_var("YUNHUAN_CONFIG_DIR", &dir) };
             clear(); // reset the LAST cache + any leftover marker from a previous run
             f(&dir);
             clear();
             // SAFETY: still under `_g` — the same serialization as the set above.
-            unsafe { std::env::remove_var("PUNKTFUNK_CONFIG_DIR") };
+            unsafe { std::env::remove_var("YUNHUAN_CONFIG_DIR") };
             let _ = std::fs::remove_dir_all(&dir);
         }
 

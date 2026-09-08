@@ -272,9 +272,9 @@ impl Encoder for OpenH264Encoder {
 }
 
 /// Approximate infinite-GOP: insert IDRs rarely (recovery is via `request_keyframe`/RFI). Env
-/// `PUNKTFUNK_OH264_GOP` overrides (0 = encoder-auto).
+/// `YUNHUAN_OH264_GOP` overrides (0 = encoder-auto).
 fn intra_period_frames(fps: u32) -> u32 {
-    if let Ok(v) = std::env::var("PUNKTFUNK_OH264_GOP") {
+    if let Ok(v) = std::env::var("YUNHUAN_OH264_GOP") {
         if let Ok(n) = v.trim().parse::<u32>() {
             return n;
         }
@@ -282,9 +282,9 @@ fn intra_period_frames(fps: u32) -> u32 {
     fps.max(1).saturating_mul(600) // ~10 min between automatic IDRs
 }
 
-/// Encode threads. Env `PUNKTFUNK_OH264_THREADS` overrides; default 2 (latency over throughput).
+/// Encode threads. Env `YUNHUAN_OH264_THREADS` overrides; default 2 (latency over throughput).
 fn num_threads() -> u16 {
-    std::env::var("PUNKTFUNK_OH264_THREADS")
+    std::env::var("YUNHUAN_OH264_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())
         .unwrap_or(2)

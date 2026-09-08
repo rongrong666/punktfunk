@@ -366,7 +366,7 @@ const PROOF_PROBE_INTERVAL: Duration = Duration::from_millis(250);
 /// of trusting the mailbox's `driver_pid`, which is exactly the trust the security review removed —
 /// hence opt-in, per-boot, and loud in the log. Never needed for a normal host: every pad and the
 /// resident mouse are `SwDeviceCreate`d.
-const TRUST_MAILBOX_ENV: &str = "PUNKTFUNK_PAD_CHANNEL_TRUST_MAILBOX";
+const TRUST_MAILBOX_ENV: &str = "YUNHUAN_PAD_CHANNEL_TRUST_MAILBOX";
 
 /// Consecutive unanswered proof queries before the debug line escalates to one operator-facing warn.
 /// At [`PROOF_PROBE_INTERVAL`] this is ~5 s — comfortably past a healthy driver's attach (tens of

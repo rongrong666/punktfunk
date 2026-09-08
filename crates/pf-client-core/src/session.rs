@@ -8,10 +8,10 @@
 
 use crate::audio;
 use crate::video::{DecodedFrame, DecodedImage, Decoder};
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
-use punktfunk_core::reanchor::{index_gap, GateVerdict, ReanchorGate};
-use punktfunk_core::PunktfunkError;
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::config::{CompositorPref, GamepadPref, Mode};
+use yunhuan_core::reanchor::{index_gap, GateVerdict, ReanchorGate};
+use yunhuan_core::PunktfunkError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,7 +41,7 @@ pub struct SessionParams {
     /// because it comes straight out of a settings file a newer client may have written; an
     /// unknown value resolves to Opus rather than refusing a connect over a dropdown.
     ///
-    /// `PUNKTFUNK_AUDIO_HIRES` overrides it — see `requested_audio_format` (not linked: it is
+    /// `YUNHUAN_AUDIO_HIRES` overrides it — see `requested_audio_format` (not linked: it is
     /// private, and a public item may not link into the crate's internals).
     pub audio_format: String,
     /// The user's preferred video codec (a `quic::CODEC_*` bit, `0` = auto). Soft — the host honors
@@ -59,18 +59,18 @@ pub struct SessionParams {
     /// The advertised `quic::VIDEO_CAP_*` bits. Normally 10-bit + HDR (Main10/PQ: the
     /// Vulkan presenter decodes P010 everywhere and presents PQ on an HDR10 swapchain
     /// where the desktop offers one, tonemapping in the CSC shader where it doesn't;
-    /// the host still gates the upgrade behind its own PUNKTFUNK_10BIT policy) — `0`
+    /// the host still gates the upgrade behind its own YUNHUAN_10BIT policy) — `0`
     /// when the user turned HDR off in Settings ("never send me 10-bit").
     pub video_caps: u8,
     /// This display's HDR colour volume (primaries/white/luminance), when the embedder can read
     /// it from the OS. Rides `Hello::display_hdr` → the host's virtual-display EDID, so host apps
     /// tone-map to THIS panel. `None` = unknown/SDR (host EDID defaults). Overridable for testing
-    /// via `PUNKTFUNK_CLIENT_PEAK_NITS` (synthesizes a BT.2020 volume at that peak).
-    pub display_hdr: Option<punktfunk_core::quic::HdrMeta>,
+    /// via `YUNHUAN_CLIENT_PEAK_NITS` (synthesizes a BT.2020 volume at that peak).
+    pub display_hdr: Option<yunhuan_core::quic::HdrMeta>,
     /// Stream the default microphone to the host's virtual mic source.
     pub mic_enabled: bool,
     /// Run the uplink through the platform's echo cancellation ([`Settings::echo_cancel`]).
-    /// Ignored when `mic_enabled` is false; `PUNKTFUNK_NO_AEC=1` overrides it off.
+    /// Ignored when `mic_enabled` is false; `YUNHUAN_NO_AEC=1` overrides it off.
     pub echo_cancel: bool,
     /// Render the host's per-pad DualSense voice-coil haptics stream (0xD1 kind 0) on a wired
     /// physical DualSense ([`crate::trust::Settings::pad_haptics`]). With `pad_speaker` it
@@ -94,7 +94,7 @@ pub struct SessionParams {
     /// without rendering streams with NO visible cursor. The host answers `HOST_CAP_CURSOR`
     /// when its capture can forward (Linux portal, not gamescope/Windows).
     pub cursor_forward: bool,
-    /// Video decoder preference (Settings; `PUNKTFUNK_DECODER` overrides — see
+    /// Video decoder preference (Settings; `YUNHUAN_DECODER` overrides — see
     /// `video::Decoder::new`).
     pub decoder: String,
     /// Library id for the host to launch this session (`"steam:570"`, from the library
@@ -543,7 +543,7 @@ enum DecKind {
     /// fades instead.
     Pcm {
         bits: u8,
-        conceal: punktfunk_core::audio::pcm::PcmConceal,
+        conceal: yunhuan_core::audio::pcm::PcmConceal,
     },
 }
 
@@ -555,13 +555,13 @@ impl AudioDec {
         // A lossless session never reaches libopus, so it never has to justify its rate to it:
         // libopus accepts 8/12/16/24/48 kHz and nothing else, which is the whole reason the
         // hi-res ladder needed a second plane rather than a parameter (§2).
-        if codec == punktfunk_core::quic::AUDIO_CODEC_PCM {
+        if codec == yunhuan_core::quic::AUDIO_CODEC_PCM {
             // The depth is the STRIDE the wire is unpacked at, so a value the plane does not
             // define is not a cosmetic problem: core reads anything that is not 16 as 24, and a
             // mismatched stride desyncs every sample after the first. Say so rather than play
             // noise — the session still runs, because refusing would mean silence and the
             // negotiation should never produce this in the first place.
-            if !punktfunk_core::audio::pcm::depth_is_supported(bits) {
+            if !yunhuan_core::audio::pcm::depth_is_supported(bits) {
                 tracing::warn!(
                     bits,
                     "the host resolved a lossless depth this plane does not define — unpacking \
@@ -572,7 +572,7 @@ impl AudioDec {
                 channels: ch,
                 kind: DecKind::Pcm {
                     bits,
-                    conceal: punktfunk_core::audio::pcm::PcmConceal::new(),
+                    conceal: yunhuan_core::audio::pcm::PcmConceal::new(),
                 },
             });
         }
@@ -583,7 +583,7 @@ impl AudioDec {
         let kind = if channels == 2 {
             DecKind::Stereo(opus::Decoder::new(rate_hz, opus::Channels::Stereo)?)
         } else {
-            let l = punktfunk_core::audio::layout_for(channels, false);
+            let l = yunhuan_core::audio::layout_for(channels, false);
             DecKind::Surround(opus::MSDecoder::new(
                 rate_hz, l.streams, l.coupled, l.mapping,
             )?)
@@ -607,7 +607,7 @@ impl AudioDec {
                 // `None` here is a truncated datagram — a partial sample at the end would desync
                 // every sample after it, so core rejects it outright rather than decoding a
                 // shifted frame. Treated as a lost frame by the caller, which is what it is.
-                let n = punktfunk_core::audio::pcm::to_f32(input, *bits, out)?;
+                let n = yunhuan_core::audio::pcm::to_f32(input, *bits, out)?;
                 conceal.accept(&out[..n]);
                 Some(n)
             }
@@ -659,12 +659,12 @@ pub use crate::audio_format::{
 /// The lossless format this client ASKS the host for — `Some((rate_hz, bits))` when it is on,
 /// `None` for the legacy Opus plane.
 ///
-/// Two inputs, and **the environment wins**: `PUNKTFUNK_AUDIO_HIRES` overrides `setting` (the
+/// Two inputs, and **the environment wins**: `YUNHUAN_AUDIO_HIRES` overrides `setting` (the
 /// user's stored [`AUDIO_FORMATS`] choice, already resolved through any settings profile).
 ///
 /// That direction, not the reverse, for two reasons. It is how this crate treats every other
-/// `PUNKTFUNK_*` lever — `PUNKTFUNK_DECODER` beats `Settings::decoder`, `PUNKTFUNK_NO_AEC` beats
-/// `echo_cancel`, `PUNKTFUNK_CLIENT_PEAK_NITS` beats the panel's own volume — and a lever that
+/// `YUNHUAN_*` lever — `YUNHUAN_DECODER` beats `Settings::decoder`, `YUNHUAN_NO_AEC` beats
+/// `echo_cancel`, `YUNHUAN_CLIENT_PEAK_NITS` beats the panel's own volume — and a lever that
 /// lost to whatever a stale profile happened to hold would be useless for the thing operators
 /// actually use it for (A/B-ing one session against a field report). And the surfaces do not
 /// overlap: a headless box, a Gaming-Mode kiosk and the CI probe have no settings UI at all, which
@@ -683,7 +683,7 @@ pub use crate::audio_format::{
 /// UI, which is the worse of the two failures now that there IS a UI.
 fn requested_audio_format(setting: &str) -> Option<(u32, u8)> {
     resolve_audio_format(
-        std::env::var("PUNKTFUNK_AUDIO_HIRES").ok().as_deref(),
+        std::env::var("YUNHUAN_AUDIO_HIRES").ok().as_deref(),
         setting,
     )
 }
@@ -705,7 +705,7 @@ fn resolve_audio_format(env: Option<&str>, setting: &str) -> Option<(u32, u8)> {
             tracing::warn!(
                 value = %raw,
                 setting,
-                "PUNKTFUNK_AUDIO_HIRES is not a format this client can ask for — use 1, \
+                "YUNHUAN_AUDIO_HIRES is not a format this client can ask for — use 1, \
                  96000, 0, or <48000|96000>/<16|24>; ignoring it and using the audio-format \
                  setting instead"
             );
@@ -725,7 +725,7 @@ fn resolve_audio_format(env: Option<&str>, setting: &str) -> Option<(u32, u8)> {
 /// ordinary session (`design/hi-res-audio.md` §7, and `client::advertised_client_caps`).
 const AUDIO_FORMAT_UNSPECIFIED: (u32, u8) = (0, 0);
 
-/// What `PUNKTFUNK_AUDIO_HIRES` was set to, as the three answers that matter.
+/// What `YUNHUAN_AUDIO_HIRES` was set to, as the three answers that matter.
 #[derive(Debug, PartialEq, Eq)]
 enum AudioRequest {
     /// Unset or deliberately off — today's Opus plane, and no capability bit.
@@ -739,7 +739,7 @@ enum AudioRequest {
 /// The parse half of [`requested_audio_format`], split out so it is testable without touching the
 /// process environment.
 fn parse_audio_format(raw: &str) -> AudioRequest {
-    use punktfunk_core::audio::pcm::{BITS_16, BITS_24};
+    use yunhuan_core::audio::pcm::{BITS_16, BITS_24};
     let v = raw.trim().to_ascii_lowercase();
     match v.as_str() {
         "" | "0" | "off" | "false" | "no" => return AudioRequest::Legacy,
@@ -777,18 +777,18 @@ fn pump(
     stop: Arc<AtomicBool>,
     mic: MicControl,
 ) {
-    // PUNKTFUNK_PREFER_PYROWAVE=1 — the Phase-2 lab opt-in for the wired-LAN wavelet codec
+    // YUNHUAN_PREFER_PYROWAVE=1 — the Phase-2 lab opt-in for the wired-LAN wavelet codec
     // (a Settings toggle is the Phase-3 productization). Riding `preferred_codec` is exactly
     // the plan-§3 contract: the host only ever picks PyroWave when the client names it.
     #[allow(unused_mut)]
     let mut preferred = params.preferred_codec;
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-    if std::env::var("PUNKTFUNK_PREFER_PYROWAVE").as_deref() == Ok("1") {
+    if std::env::var("YUNHUAN_PREFER_PYROWAVE").as_deref() == Ok("1") {
         if params.vulkan.as_ref().is_some_and(|v| v.pyrowave_decode) {
-            preferred = punktfunk_core::quic::CODEC_PYROWAVE;
+            preferred = yunhuan_core::quic::CODEC_PYROWAVE;
         } else {
             tracing::warn!(
-                "PUNKTFUNK_PREFER_PYROWAVE=1 but the presenter device failed the pyrowave probe — keeping the normal codec preference"
+                "YUNHUAN_PREFER_PYROWAVE=1 but the presenter device failed the pyrowave probe — keeping the normal codec preference"
             );
         }
     }
@@ -810,7 +810,7 @@ fn pump(
     // zh-wg wall tiles: re-admit AV1 on the software rung (rav1d is multi-threaded; the
     // hardware gate exists for 4K, a tile never decodes that). See SessionParams.
     let advertised_codecs = if params.allow_software_av1 {
-        advertised_codecs | punktfunk_core::quic::CODEC_AV1
+        advertised_codecs | yunhuan_core::quic::CODEC_AV1
     } else {
         advertised_codecs
     };
@@ -870,16 +870,16 @@ fn pump(
         advertised_codecs,
         preferred, // the user's soft codec preference (0 = auto; see the pyrowave opt-in above)
         // This display's HDR volume → the host's virtual-display EDID. The env hatch wins so an
-        // A/B run can pin an exact peak (PUNKTFUNK_CLIENT_PEAK_NITS=600).
-        punktfunk_core::client::display_hdr_env_override().or(params.display_hdr),
+        // A/B run can pin an exact peak (YUNHUAN_CLIENT_PEAK_NITS=600).
+        yunhuan_core::client::display_hdr_env_override().or(params.display_hdr),
         // CURSOR: this embedder renders the host cursor locally in desktop mouse mode.
         // PHASE_LOCK: the presenter has real latch stamps and the pump reports them below.
         (if params.cursor_forward {
-            punktfunk_core::quic::CLIENT_CAP_CURSOR
+            yunhuan_core::quic::CLIENT_CAP_CURSOR
         } else {
             0
         }) | (if params.phase_lock {
-            punktfunk_core::quic::CLIENT_CAP_PHASE_LOCK
+            yunhuan_core::quic::CLIENT_CAP_PHASE_LOCK
         } else {
             0
             // AUDIO_HIRES is NOT set here: core derives it from the `audio_rate_hz`/`audio_bits`
@@ -888,7 +888,7 @@ fn pump(
             // setting it WITHOUT a format would advertise a request the host can only decline.
             // PAD_AUDIO: the embedder can render per-pad DualSense haptics/speaker (see above).
         }) | (if pad_audio_on {
-            punktfunk_core::quic::CLIENT_CAP_PAD_AUDIO
+            yunhuan_core::quic::CLIENT_CAP_PAD_AUDIO
         } else {
             0
         }),
@@ -970,7 +970,7 @@ fn pump(
     // through the explicit preference above (resolve_codec never auto-picks the bit), so
     // failing loudly here is failing an opted-in experiment.
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-    let built = if connector.codec == punktfunk_core::quic::CODEC_PYROWAVE {
+    let built = if connector.codec == yunhuan_core::quic::CODEC_PYROWAVE {
         let mode = connector.mode();
         // The wavelet bitstream has no VUI: the negotiated Welcome colour signalling IS
         // the session's colour contract (BT.709 limited SDR today, BT.2020 PQ once the
@@ -987,7 +987,7 @@ fn pump(
                 mode.width,
                 mode.height,
                 connector.shard_payload as usize,
-                connector.chroma_format == punktfunk_core::quic::CHROMA_IDC_444,
+                connector.chroma_format == yunhuan_core::quic::CHROMA_IDC_444,
                 color,
                 connector.bit_depth >= 10,
             ),
@@ -1014,7 +1014,7 @@ fn pump(
         Ok(d) => d,
         Err(e) => {
             // The ladder had NO rung for this codec at all — on a box with no hardware
-            // HEVC decode (or one that pinned `PUNKTFUNK_DECODER=software` on an HEVC
+            // HEVC decode (or one that pinned `YUNHUAN_DECODER=software` on an HEVC
             // session). Same answer as the mid-stream case below, one code path.
             let refusal = e.downcast_ref::<crate::video::NoSoftwareRung>().map(|nr| {
                 codec_fallback_event(
@@ -1044,8 +1044,8 @@ fn pump(
     // judged against and whether the 4:4:4 opt-in was honoured. `target_kbps` itself is read
     // live per window — an Automatic session's ABR moves it.
     let auto_rate = connector.wants_decode_latency();
-    let chroma_444 = connector.chroma_format == punktfunk_core::quic::CHROMA_IDC_444;
-    let asked_444 = params.video_caps & punktfunk_core::quic::VIDEO_CAP_444 != 0;
+    let chroma_444 = connector.chroma_format == yunhuan_core::quic::CHROMA_IDC_444;
+    let asked_444 = params.video_caps & yunhuan_core::quic::VIDEO_CAP_444 != 0;
     // Audio is best-effort: a session without it still streams. Gamepads are the
     // app-lifetime service's job (the UI attaches it on Connected). Audio runs on its own
     // thread (one puller per plane), blocking on the audio queue like the Apple client.
@@ -1077,7 +1077,7 @@ fn pump(
     // "deny at setup": the host's coordinator never starts for an ungranted session, so a
     // bridge here would only ever collect NOT_PERMITTED refusals).
     let clipboard_thread = (params.clipboard
-        && access.allows(punktfunk_core::quic::GRANT_CLIPBOARD))
+        && access.allows(yunhuan_core::quic::GRANT_CLIPBOARD))
     .then(|| {
         let c = connector.clone();
         let s = stop.clone();
@@ -1093,7 +1093,7 @@ fn pump(
     // datagrams — don't open the capture device for a plane that can't land) leaves it
     // false and the chord stays an honest no-op. `mut`: a mid-session AccessUpdate moves
     // the grant, and the uplink follows it live below.
-    let mut mic_uplink = (params.mic_enabled && access.allows(punktfunk_core::quic::GRANT_MIC))
+    let mut mic_uplink = (params.mic_enabled && access.allows(yunhuan_core::quic::GRANT_MIC))
         .then(|| {
             audio::MicStreamer::spawn(connector.clone(), mic.flag(), params.echo_cancel)
                 .map_err(|e| tracing::warn!(error = %e, "mic uplink disabled"))
@@ -1112,17 +1112,17 @@ fn pump(
     let latch_grid = params.latch_grid.clone();
     let mut phase_arrivals: Vec<u64> = Vec::new();
     let mut last_applied_phase: Option<i32> = None;
-    // PUNKTFUNK_DEBUG_RECONFIGURE=WxH@HZ:SECS — lab lever: request ONE mid-stream mode
+    // YUNHUAN_DEBUG_RECONFIGURE=WxH@HZ:SECS — lab lever: request ONE mid-stream mode
     // switch N seconds in, so a headless session (no window manager to drag a window in)
     // can exercise the resize path deterministically — host pipeline rebuild, decoder
     // follow-through (e.g. the PyroWave in-place rebuild), overlay/aspect handling.
     let pump_start = Instant::now();
-    let mut debug_reconfig = std::env::var("PUNKTFUNK_DEBUG_RECONFIGURE")
+    let mut debug_reconfig = std::env::var("YUNHUAN_DEBUG_RECONFIGURE")
         .ok()
         .and_then(|s| {
             let parsed = parse_debug_reconfigure(&s);
             if parsed.is_none() {
-                tracing::warn!(value = %s, "PUNKTFUNK_DEBUG_RECONFIGURE not understood (want WxH@HZ:SECS) — ignored");
+                tracing::warn!(value = %s, "YUNHUAN_DEBUG_RECONFIGURE not understood (want WxH@HZ:SECS) — ignored");
             }
             parsed
         });
@@ -1163,7 +1163,7 @@ fn pump(
     // sent/s; a nonzero drop delta is the queue shedding backlog (see NativeClient::mic_stats).
     let mut window_mic = connector.mic_stats();
     let mut last_kf_req: Option<Instant> = None;
-    // Freeze-until-reanchor: the shared post-loss gate ([`punktfunk_core::reanchor::ReanchorGate`]).
+    // Freeze-until-reanchor: the shared post-loss gate ([`yunhuan_core::reanchor::ReanchorGate`]).
     // Armed on any loss signal (frame-index gap, dropped-count climb, decoder wedge/demotion), it
     // withholds the decoder's concealed frames from the presenter — which then redraws the last good
     // picture — until a proven clean re-anchor (IDR / RFI anchor / second recovery mark) lifts it. It
@@ -1179,7 +1179,7 @@ fn pump(
     // Fixture capture for the native-decode program: every AU exactly as it reaches
     // `decode_frame`, plus a boundary/flags index — see `au_dump.rs` for the format.
     //
-    // NOTE for fault runs: this captures what the HOST sent. `PUNKTFUNK_AU_FAULT`'s
+    // NOTE for fault runs: this captures what the HOST sent. `YUNHUAN_AU_FAULT`'s
     // injector lives one level down, at the native backend's decode entry, so on a
     // faulted run the fixture is the CLEAN bitstream and replaying it will not
     // reproduce the damage (reconstruct that from the spec — the injector is pure
@@ -1215,7 +1215,7 @@ fn pump(
             if pump_start.elapsed() >= delay {
                 tracing::info!(
                     ?mode,
-                    "PUNKTFUNK_DEBUG_RECONFIGURE: requesting mid-stream mode switch"
+                    "YUNHUAN_DEBUG_RECONFIGURE: requesting mid-stream mode switch"
                 );
                 if let Err(e) = connector.request_mode(mode) {
                     tracing::warn!(error = ?e, "debug mode switch request failed");
@@ -1238,7 +1238,7 @@ fn pump(
                 let prev = access;
                 access = crate::access::SessionAccess::from_connector(&connector);
                 let notice = crate::access::update_notice(prev.grants, &access, Instant::now());
-                let mic_on = params.mic_enabled && access.allows(punktfunk_core::quic::GRANT_MIC);
+                let mic_on = params.mic_enabled && access.allows(yunhuan_core::quic::GRANT_MIC);
                 if !mic_on && mic_uplink.is_some() {
                     tracing::info!("MIC grant removed mid-session — stopping the mic uplink");
                     mic_uplink = None;
@@ -1328,7 +1328,7 @@ fn pump(
                                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100))
                             {
                                 last_kf_req = Some(now);
-                                if gap > punktfunk_core::packet::RFI_MAX_RANGE {
+                                if gap > yunhuan_core::packet::RFI_MAX_RANGE {
                                     let _ = connector.request_keyframe();
                                 } else {
                                     let _ = connector
@@ -1400,7 +1400,7 @@ fn pump(
                                     "discarding the local recovery of a frame decoded before \
                                      the loss"
                                 );
-                                punktfunk_core::reanchor::LocalRecovery::NONE
+                                yunhuan_core::reanchor::LocalRecovery::NONE
                             }
                             _ => image.local_recovery(),
                         };
@@ -1432,8 +1432,8 @@ fn pump(
                         // prove is damaged — and it is the same direction every rule in the gate
                         // errs in. Every non-native lane reports `Unavailable` and is untouched.
                         let evidence = image.anchor_evidence();
-                        if evidence == punktfunk_core::reanchor::AnchorEvidence::ReferencesDamaged
-                            && frame.flags & punktfunk_core::packet::USER_FLAG_RECOVERY_ANCHOR != 0
+                        if evidence == yunhuan_core::reanchor::AnchorEvidence::ReferencesDamaged
+                            && frame.flags & yunhuan_core::packet::USER_FLAG_RECOVERY_ANCHOR != 0
                         {
                             tracing::debug!(
                                 "refused a host recovery anchor: this AU predicts from a picture \
@@ -1680,7 +1680,7 @@ fn pump(
             // Previously EVERY close reported "Host ended the session", which put an error-shaped
             // line in front of the player for quitting their own game.
             Err(PunktfunkError::Closed) => {
-                use punktfunk_core::client::PunktfunkEndReason as End;
+                use yunhuan_core::client::PunktfunkEndReason as End;
                 // A typed mid-session rejection names itself — today that is the access
                 // expiry (close 0x69, after the host's T−5 m / T−1 m warnings), which
                 // would otherwise file under HostError and render as "the host ended the
@@ -1784,7 +1784,7 @@ fn pump(
                         })
                         .collect();
                     if let Some((lead_ns, coherence)) =
-                        punktfunk_core::phase::circular_latch(&leads_us, period as i64)
+                        yunhuan_core::phase::circular_latch(&leads_us, period as i64)
                     {
                         // Extrapolate the (possibly ~1 s old) anchor to the next latch at
                         // or after now, then express it on the host clock.
@@ -1892,7 +1892,7 @@ fn pump(
                 audio_av_offset_ms: connector.audio_av_offset_ms() as i32,
                 // Read off the connector, not off `params`: these three are the Welcome's answer,
                 // and the request lives one struct away precisely so they cannot be confused.
-                audio_lossless: connector.audio_codec == punktfunk_core::quic::AUDIO_CODEC_PCM,
+                audio_lossless: connector.audio_codec == yunhuan_core::quic::AUDIO_CODEC_PCM,
                 audio_rate_hz: connector.audio_sample_rate_hz,
                 audio_bits: connector.audio_bits,
                 decoder: dec_path,
@@ -2017,7 +2017,7 @@ fn spawn_audio(
     // reserved for FLAC and emitted by nothing today; anything else is a future or corrupt wire.)
     if !matches!(
         connector.audio_codec,
-        punktfunk_core::quic::AUDIO_CODEC_OPUS | punktfunk_core::quic::AUDIO_CODEC_PCM
+        yunhuan_core::quic::AUDIO_CODEC_OPUS | yunhuan_core::quic::AUDIO_CODEC_PCM
     ) {
         tracing::warn!(
             codec = connector.audio_codec,
@@ -2025,14 +2025,14 @@ fn spawn_audio(
         );
         return None;
     }
-    let lossless = connector.audio_codec == punktfunk_core::quic::AUDIO_CODEC_PCM;
+    let lossless = connector.audio_codec == yunhuan_core::quic::AUDIO_CODEC_PCM;
     // A zero rate is inexpressible off the wire — `Welcome::decode` folds both absence and a
     // literal `0` to the legacy rate — but everything below divides by it (the ring's ms
     // reporting, the graph quantum, the jitter policy), and libopus refuses it outright. Core's
     // own C surface makes exactly this argument in `AudioFormat::of`: this is the one value that
     // must not depend on a peer's honesty.
     let rate_hz = match connector.audio_sample_rate_hz {
-        0 => punktfunk_core::audio::SAMPLE_RATE_HZ,
+        0 => yunhuan_core::audio::SAMPLE_RATE_HZ,
         hz => hz,
     };
     // One protocol frame. The Opus plane's is the fixed 5 ms every build has spoken; the lossless
@@ -2044,7 +2044,7 @@ fn spawn_audio(
         // timeout and a scratch buffer from zero is a worse answer than the shortest real frame.
         (connector.audio_frame_us as u32).max(1_000)
     } else {
-        punktfunk_core::audio::FRAME_MS * 1000
+        yunhuan_core::audio::FRAME_MS * 1000
     };
     tracing::info!(
         codec = if lossless { "pcm" } else { "opus" },
@@ -2077,9 +2077,9 @@ fn spawn_audio(
     // picture.
     //
     // The escape hatch is deliberate: a field regression in a loop that steers PLAYBACK should be
-    // bisectable without a rebuild, the same way `PUNKTFUNK_MIC_LEGACY_BUFFER` covers the uplink.
+    // bisectable without a rebuild, the same way `YUNHUAN_MIC_LEGACY_BUFFER` covers the uplink.
     let av_sync_enabled = !matches!(
-        std::env::var("PUNKTFUNK_NO_AV_SYNC").as_deref(),
+        std::env::var("YUNHUAN_NO_AV_SYNC").as_deref(),
         Ok("1") | Ok("true")
     );
     let sync_cell = player.sync_cell();
@@ -2106,7 +2106,7 @@ fn spawn_audio(
     //   Here it is only a capacity hint: `pcm::to_f32` grows the Vec itself, so an oversized
     //   datagram reallocates rather than overruns.
     let scratch = if lossless {
-        punktfunk_core::audio::pcm::samples_per_frame(rate_hz, frame_us, channels)
+        yunhuan_core::audio::pcm::samples_per_frame(rate_hz, frame_us, channels)
     } else {
         120 * per_ms
     };
@@ -2127,12 +2127,12 @@ fn spawn_audio(
             // exactly as it was. See `audio_rt`.
             crate::audio_rt::boost_and_log("punktfunk-audio-rx");
             let mut pcm = vec![0f32; scratch];
-            let mut gaps = punktfunk_core::audio::AudioGapTracker::new();
+            let mut gaps = yunhuan_core::audio::AudioGapTracker::new();
             // Interleaved samples in the last decoded frame — the unit concealment is produced in.
             let mut frame_samples = 0usize;
-            let mut av = punktfunk_core::audio::AvSync::new_at_rate(channels, rate_hz);
+            let mut av = yunhuan_core::audio::AvSync::new_at_rate(channels, rate_hz);
             if !av_sync_enabled {
-                tracing::info!("A/V sync disabled by PUNKTFUNK_NO_AV_SYNC");
+                tracing::info!("A/V sync disabled by YUNHUAN_NO_AV_SYNC");
             }
             // WP-C1 — the drought half of concealment. The loop below already conceals a SEQ GAP,
             // but only when a later packet arrives to reveal it; when the wire simply goes quiet
@@ -2142,7 +2142,7 @@ fn spawn_audio(
             // the rate this session actually paces. It used to assume 5 ms, which on a 2 ms
             // lossless frame blew the fuse after two fifths of the time the tuning intends and
             // over-reported concealment by the same factor.
-            let mut drought = punktfunk_core::audio::DroughtConceal::new_at_frame_us(
+            let mut drought = yunhuan_core::audio::DroughtConceal::new_at_frame_us(
                 audio::TUNING.plc_max_ms(),
                 frame_us,
             );
@@ -2205,9 +2205,9 @@ fn spawn_audio(
                         buffer_ms_out.store((depth / per_ms) as u32, Ordering::Relaxed);
                         if av_sync_enabled {
                             let ve2e = video_e2e.load(Ordering::Relaxed);
-                            let o = punktfunk_core::audio::AvSyncObservation {
+                            let o = yunhuan_core::audio::AvSyncObservation {
                                 pts_ns: pkt.pts_ns,
-                                now_local_ns: punktfunk_core::client::now_realtime_ns(),
+                                now_local_ns: yunhuan_core::client::now_realtime_ns(),
                                 clock_offset_ns: connector.clock_offset_now_ns(),
                                 buffered_ahead: depth,
                                 // 0 = nothing on the glass yet; no reference, no correction.
@@ -2284,7 +2284,7 @@ fn spawn_audio(
         .ok()
 }
 
-/// Parse the `PUNKTFUNK_DEBUG_RECONFIGURE` lab lever: `WxH@HZ:SECS` → request that mode
+/// Parse the `YUNHUAN_DEBUG_RECONFIGURE` lab lever: `WxH@HZ:SECS` → request that mode
 /// SECS seconds into the stream (e.g. `1280x720@60:5`).
 fn parse_debug_reconfigure(s: &str) -> Option<(Mode, Duration)> {
     let (mode_s, secs_s) = s.split_once(':')?;
@@ -2306,7 +2306,7 @@ mod tests {
     /// unset, so every spelling the doc comment promises has to land on the right side of it.
     #[test]
     fn the_hires_opt_in_parses_the_spellings_it_documents() {
-        use punktfunk_core::audio::pcm::{BITS_16, BITS_24};
+        use yunhuan_core::audio::pcm::{BITS_16, BITS_24};
         // Off, in every shape a user might write it.
         for off in ["", "0", "off", "false", "no", "  Off  "] {
             assert_eq!(parse_audio_format(off), AudioRequest::Legacy, "{off:?}");
@@ -2380,7 +2380,7 @@ mod tests {
     /// `extra`), so the profile keeps working on the other clients and only this one ignores it.
     #[test]
     fn the_audio_format_setting_speaks_the_cross_client_spellings() {
-        use punktfunk_core::audio::pcm::BITS_24;
+        use yunhuan_core::audio::pcm::BITS_24;
         assert_eq!(AUDIO_FORMAT_OPUS, "opus");
         assert_eq!(AUDIO_FORMAT_LOSSLESS_48, "lossless48");
         assert_eq!(AUDIO_FORMAT_LOSSLESS_96, "lossless96");
@@ -2410,7 +2410,7 @@ mod tests {
         assert_eq!(audio_format_wire(""), None);
     }
 
-    /// Precedence: `PUNKTFUNK_AUDIO_HIRES` overrides the setting in BOTH directions, an unset var
+    /// Precedence: `YUNHUAN_AUDIO_HIRES` overrides the setting in BOTH directions, an unset var
     /// leaves the setting alone, and a typo is ignored rather than being read as "off".
     ///
     /// The last one is the case that changed when the setting arrived. Before it, garbage meant
@@ -2418,7 +2418,7 @@ mod tests {
     /// silently defeat a choice the user made in the UI, so the var stands down instead.
     #[test]
     fn the_env_override_beats_the_setting_in_both_directions() {
-        use punktfunk_core::audio::pcm::{BITS_16, BITS_24};
+        use yunhuan_core::audio::pcm::{BITS_16, BITS_24};
 
         // Unset: the setting decides, which is the ordinary path on every desktop.
         assert_eq!(resolve_audio_format(None, AUDIO_FORMAT_OPUS), None);
@@ -2461,9 +2461,9 @@ mod tests {
     /// permanently starving ring rather than as an obvious failure, which is why it is pinned.
     #[test]
     fn the_lossless_plane_decodes_and_conceals_in_interleaved_samples() {
-        use punktfunk_core::audio::pcm;
+        use yunhuan_core::audio::pcm;
         let mut dec = AudioDec::new(
-            punktfunk_core::quic::AUDIO_CODEC_PCM,
+            yunhuan_core::quic::AUDIO_CODEC_PCM,
             2,
             96_000,
             pcm::BITS_24,
@@ -2507,7 +2507,7 @@ mod tests {
         let n = enc
             .encode_float(&silence, &mut packet)
             .expect("encode one 5 ms stereo frame");
-        let mut dec = AudioDec::new(punktfunk_core::quic::AUDIO_CODEC_OPUS, 2, 48_000, 16)
+        let mut dec = AudioDec::new(yunhuan_core::quic::AUDIO_CODEC_OPUS, 2, 48_000, 16)
             .expect("opus decoder");
         // The pump's scratch: 120 ms — the biggest frame the Opus plane can carry.
         let mut out = vec![0f32; 120 * 48 * 2];
@@ -2580,7 +2580,7 @@ mod tests {
     #[test]
     fn an_exhausted_codec_produces_a_retry_event_and_moves_the_counter() {
         use crate::video::RungLoss;
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
         let _guard = FALLBACK_COUNTER.lock().unwrap_or_else(|e| e.into_inner());
         let before = codec_fallbacks();
 
@@ -2645,7 +2645,7 @@ mod tests {
     #[test]
     fn the_retrys_exclusion_resolves_to_exactly_its_advertised_caps() {
         use crate::video::RungLoss;
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
+        use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
         let _guard = FALLBACK_COUNTER.lock().unwrap_or_else(|e| e.into_inner());
         for advertised in 0u8..16 {
             for negotiated in [CODEC_H264, CODEC_HEVC, CODEC_AV1, CODEC_PYROWAVE] {

@@ -124,7 +124,7 @@ pub(crate) const FRAG_UV_SRC: &[u8] = b"#version 330 core\nuniform sampler2D ima
 /// The three planar-YUV444 convert shaders (full-res `R8` target each) — the [`Yuv444Blit`]
 /// analogue of `FRAG_Y_SRC`/`FRAG_UV_SRC` with NO subsampling (4:4:4 keeps every chroma sample).
 /// Same BT.709 coefficients; `full_range` flips the quantization from studio (16+219 / 128±112)
-/// to the full 0..255 swing — the encoder flips the VUI (`PUNKTFUNK_444_FULLRANGE`, read by both
+/// to the full 0..255 swing — the encoder flips the VUI (`YUNHUAN_444_FULLRANGE`, read by both
 /// processes from the same inherited environment) in lockstep, so pixels and signaling agree.
 pub(crate) fn yuv444_frag_sources(full_range: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (y_scale, y_off, c_scale) = if full_range {

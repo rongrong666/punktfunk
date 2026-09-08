@@ -1,6 +1,6 @@
 //! Corpus replay: walk a captured real-host stream through the planners.
 //!
-//! The M0 capture hook (`PUNKTFUNK_DUMP_VIDEO=<dir>` on any desktop client) writes
+//! The M0 capture hook (`YUNHUAN_DUMP_VIDEO=<dir>` on any desktop client) writes
 //! the exact decoder input of a live session — `au-<stamp>.<codec>` plus an `.idx`
 //! sidecar carrying `offset len flags complete` per AU. This harness feeds those AUs
 //! back through [`pf_bitstream::h264::H264Planner`] / [`pf_bitstream::h265::H265Planner`]

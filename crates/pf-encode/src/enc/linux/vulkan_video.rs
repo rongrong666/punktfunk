@@ -8,7 +8,7 @@
 //! compute CSC, then encodes — 8-bit BT.709 for an SDR session (`rgb2yuv.comp`), 10-bit BT.2020
 //! for an HDR one (`rgb2yuv10.comp` + an HEVC Main10 session; a 10-bit AV1 session is routed to
 //! VAAPI instead). Proven end-to-end in `punktfunk-planning/design/vkenc-probe-harness`.
-//! Opt-in via `PUNKTFUNK_VULKAN_ENCODE`; gated to HEVC/AV1 + a device that advertises the encode op.
+//! Opt-in via `YUNHUAN_VULKAN_ENCODE`; gated to HEVC/AV1 + a device that advertises the encode op.
 //! The AV1 encode structs our pinned `ash 0.38` predates are vendored in `vk_av1_encode.rs`.
 // UNSAFE-LINT EXEMPTION (rationale + exit criteria: `unsafe_op_in_unsafe_fn` in the workspace
 // Cargo.toml). This body is raw ash/Vulkan Video calls against an app-owned DPB almost line for
@@ -93,29 +93,29 @@ const ENCODE_FENCE_TIMEOUT_NS: u64 = 5_000_000_000;
 /// frame; it only matters as the starting point and for the (rate-control-ignored) constant-Q path.
 const AV1_BASE_Q_IDX: u8 = 128;
 
-/// Resolve the in-flight ring depth: `PUNKTFUNK_VULKAN_INFLIGHT` (clamped 2..=6), else `RING_DEFAULT`.
+/// Resolve the in-flight ring depth: `YUNHUAN_VULKAN_INFLIGHT` (clamped 2..=6), else `RING_DEFAULT`.
 fn ring_depth() -> usize {
-    std::env::var("PUNKTFUNK_VULKAN_INFLIGHT")
+    std::env::var("YUNHUAN_VULKAN_INFLIGHT")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .map(|n| n.clamp(2, 6))
         .unwrap_or(RING_DEFAULT)
 }
 
-/// Requested Vulkan encode quality level (`PUNKTFUNK_VULKAN_QUALITY`, default 0), clamped to the
+/// Requested Vulkan encode quality level (`YUNHUAN_VULKAN_QUALITY`, default 0), clamped to the
 /// profile's `maxQualityLevels` at open. Levels are ordered fastest→best per the spec; on RADV
 /// they select the VCN preset (0 SPEED, 1 BALANCE, 2 QUALITY, 3 HIGH_QUALITY — H265 on pre-RDNA4
 /// pins 0 to BALANCE in the driver). Without an explicit `ENCODE_QUALITY_LEVEL` control RADV
 /// never sends the VCN a preset op at all, leaving the firmware default — so the session always
 /// installs the resolved level explicitly on its first frame.
 fn quality_request() -> u32 {
-    std::env::var("PUNKTFUNK_VULKAN_QUALITY")
+    std::env::var("YUNHUAN_VULKAN_QUALITY")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
         .unwrap_or(0)
 }
 
-/// `PUNKTFUNK_VULKAN_RGB_DIRECT` override for the RGB-direct encode source
+/// `YUNHUAN_VULKAN_RGB_DIRECT` override for the RGB-direct encode source
 /// (design/vulkan-rgb-direct-encode.md): the captured RGB frame is the encode source and the
 /// VCN EFC front-end does the 709-narrow CSC inline — no compute CSC, no plane copies, one
 /// queue submit per frame (unaligned modes go through the padded-copy staging blit). B2
@@ -130,7 +130,7 @@ fn quality_request() -> u32 {
 /// being read as a force-on. The old `v == "0"` test made `"0 "` mean the *opposite* of what the
 /// operator wrote, and turned a typo into a forced RGB-direct session with no cursor.
 fn rgb_request() -> Option<bool> {
-    parse_rgb_request(std::env::var("PUNKTFUNK_VULKAN_RGB_DIRECT").ok().as_deref())
+    parse_rgb_request(std::env::var("YUNHUAN_VULKAN_RGB_DIRECT").ok().as_deref())
 }
 
 /// The pure half of [`rgb_request`], so the accepted spellings are testable without mutating the
@@ -143,14 +143,14 @@ fn parse_rgb_request(raw: Option<&str>) -> Option<bool> {
     }
 }
 
-/// True-extent RGB-direct at unaligned modes (default ON; `PUNKTFUNK_VULKAN_RGB_TRUE_EXTENT=0`
+/// True-extent RGB-direct at unaligned modes (default ON; `YUNHUAN_VULKAN_RGB_TRUE_EXTENT=0`
 /// restores the padded-copy staging): direct-import the visible-size capture with the TRUE-SIZE
 /// source `codedExtent` — RADV derives nonzero VCN firmware padding from it, so the EFC is told
 /// the source lacks the alignment rows (see [`RgbDirect::true_extent`]). Guarded-tested on Van
 /// Gogh 2026-07-21 (kernel clean, and the fastest 1080p encode path measured); the EFC only
 /// exists on Mesa ≥ 26, where the `codedExtent`-driven `session_init` is guaranteed.
 fn rgb_true_extent_request() -> bool {
-    std::env::var("PUNKTFUNK_VULKAN_RGB_TRUE_EXTENT").as_deref() != Ok("0")
+    std::env::var("YUNHUAN_VULKAN_RGB_TRUE_EXTENT").as_deref() != Ok("0")
 }
 
 /// Live RGB-direct session config: the chroma-siting bits the session was created with
@@ -165,7 +165,7 @@ struct RgbDirect {
     /// with the edge rows/columns duplicated into the padding (transfer-only, no shader) and
     /// encoded from there. Aligned modes keep the true zero-copy import.
     padded: bool,
-    /// The default unaligned-mode source strategy (`PUNKTFUNK_VULKAN_RGB_TRUE_EXTENT=0` falls
+    /// The default unaligned-mode source strategy (`YUNHUAN_VULKAN_RGB_TRUE_EXTENT=0` falls
     /// back to `padded`): direct-import the visible-size buffer and pass the TRUE-SIZE source
     /// `codedExtent` — RADV then programs nonzero firmware padding from it (Mesa ≥ 24.2
     /// derives `session_init` padding from `srcPictureResource.codedExtent`; see
@@ -525,7 +525,7 @@ struct Frame {
     csc_sem: vk::Semaphore,         // compute -> encode ordering (this frame only)
     fence: vk::Fence,               // signaled when this frame's encode completes
     query_pool: vk::QueryPool,      // bitstream offset/bytes feedback
-    // GPU timestamps around the CSC batch (`PUNKTFUNK_PERF` only; null otherwise): [0]=batch
+    // GPU timestamps around the CSC batch (`YUNHUAN_PERF` only; null otherwise): [0]=batch
     // start, [1]=batch end — splits the fence wait into "compute CSC+copies" vs "ASIC encode".
     ts_pool: vk::QueryPool,
     // Whether the submission currently in this slot actually reset AND wrote `ts_pool`. A pool
@@ -668,7 +668,7 @@ pub struct VulkanVideoEncoder {
     /// complex frame (WP6.3).
     rc_mode: vk::VideoEncodeRateControlModeFlagsKHR,
     /// HRD window `(virtualBufferSizeInMs, initialVirtualBufferSizeInMs)`: the house ~1-frame
-    /// window ([`crate::vbv_window_ms`], `PUNKTFUNK_VBV_FRAMES` scales it) under VBR, the legacy
+    /// window ([`crate::vbv_window_ms`], `YUNHUAN_VBV_FRAMES` scales it) under VBR, the legacy
     /// loose `(1000, 500)` under the CBR fallback — where tightening it is the measured 36×
     /// filler regression, so the status quo is kept deliberately. Latched into a field rather
     /// than recomputed at each of the four `VideoEncodeRateControlInfoKHR` sites on purpose: two
@@ -686,7 +686,7 @@ pub struct VulkanVideoEncoder {
     /// `ENCODE_QUALITY_LEVEL` control and baked into the session-parameters object (the spec
     /// requires the two to match).
     quality_level: u32,
-    /// `PUNKTFUNK_PERF` pre-encode split: >0 ⇒ per-frame GPU timestamps bracket either the
+    /// `YUNHUAN_PERF` pre-encode split: >0 ⇒ per-frame GPU timestamps bracket either the
     /// RGB→NV12 compute batch or the native-NV12 padded copy. The measured duration is logged
     /// separately from the host's fence wait; 0.0 means disabled or unsupported.
     ts_period_ns: f64,
@@ -759,7 +759,7 @@ impl VulkanVideoEncoder {
     /// hand this encoder cursor bitmaps to composite (cursor-as-metadata captures — every
     /// non-gamescope compositor). The EFC cannot blend, so such sessions default to the CSC
     /// path; everywhere else the RGB-direct source is the DEFAULT wherever the probe passes
-    /// (B2). `PUNKTFUNK_VULKAN_RGB_DIRECT` overrides both ways (see [`rgb_request`]).
+    /// (B2). `YUNHUAN_VULKAN_RGB_DIRECT` overrides both ways (see [`rgb_request`]).
     pub fn open(
         codec: Codec,
         format: PixelFormat,
@@ -785,7 +785,7 @@ impl VulkanVideoEncoder {
         // negotiation promised the client a composited pointer).
         if cursor_blend && rgb_request() == Some(true) {
             tracing::info!(
-                "PUNKTFUNK_VULKAN_RGB_DIRECT=1 ignored for this session — it composites the \
+                "YUNHUAN_VULKAN_RGB_DIRECT=1 ignored for this session — it composites the \
                  pointer, which the EFC front-end cannot; using the compute-CSC path"
             );
         }
@@ -936,7 +936,7 @@ impl VulkanVideoEncoder {
         let mem_props = instance.get_physical_device_memory_properties(pd);
 
         // a compute queue family for the CSC (usually family 0) + its timestamp support (the
-        // PUNKTFUNK_PERF CSC/encode split; valid_bits==0 ⇒ no timestamps on this family)
+        // YUNHUAN_PERF CSC/encode split; valid_bits==0 ⇒ no timestamps on this family)
         let (compute_family, compute_ts_bits) = {
             let qf = instance.get_physical_device_queue_family_properties(pd);
             let fam = qf
@@ -945,10 +945,10 @@ impl VulkanVideoEncoder {
                 .context("no compute queue")?;
             (fam as u32, qf[fam].timestamp_valid_bits)
         };
-        // PUNKTFUNK_PERF (same parse as punktfunk-core: "0" = off) arms the sampled CSC-vs-ASIC
+        // YUNHUAN_PERF (same parse as punktfunk-core: "0" = off) arms the sampled CSC-vs-ASIC
         // split; ts_period_ns==0.0 keeps every timestamp site compiled out of the hot path.
         let ts_period_ns =
-            if std::env::var("PUNKTFUNK_PERF").is_ok_and(|v| v != "0") && compute_ts_bits > 0 {
+            if std::env::var("YUNHUAN_PERF").is_ok_and(|v| v != "0") && compute_ts_bits > 0 {
                 instance
                     .get_physical_device_properties(pd)
                     .limits
@@ -1000,13 +1000,13 @@ impl VulkanVideoEncoder {
                     ) =>
                         "active(true-extent: unaligned mode, direct import with the true-size \
                          source codedExtent — RADV firmware padding covers the alignment rows; \
-                         PUNKTFUNK_VULKAN_RGB_TRUE_EXTENT=0 restores the padded copy)",
+                         YUNHUAN_VULKAN_RGB_TRUE_EXTENT=0 restores the padded copy)",
                     (_, _, Some(RgbDirect { padded: false, .. })) => "active",
                     (_, _, Some(RgbDirect { padded: true, .. })) =>
                         "active(padded-copy: mode is not 64x16-aligned — staging blit + edge \
                          duplication instead of the direct import)",
                     (Ok(_), false, None) =>
-                        "available(off: PUNKTFUNK_VULKAN_RGB_DIRECT=0, or a cursor-blend session \
+                        "available(off: YUNHUAN_VULKAN_RGB_DIRECT=0, or a cursor-blend session \
                          — =1 forces)",
                     (Err(e), _, None) => e,
                     (Ok(_), true, None) => unreachable!("rgb gate and cfg disagree"),
@@ -1090,7 +1090,7 @@ impl VulkanVideoEncoder {
         tracing::info!(
             quality_level,
             max_quality_levels,
-            "vulkan-encode: quality level (0 = fastest preset; PUNKTFUNK_VULKAN_QUALITY overrides)"
+            "vulkan-encode: quality level (0 = fastest preset; YUNHUAN_VULKAN_QUALITY overrides)"
         );
         // WP6.3: rate-control mode + HRD window, from the capability bits this query used to
         // ignore. VBR — always with average == max, i.e. capped at the target — is what stops
@@ -1120,11 +1120,11 @@ impl VulkanVideoEncoder {
                  (pre-existing behaviour; may fail validation on this driver)"
             );
         }
-        // `PUNKTFUNK_VULKAN_RC=cbr|vbr`: field escape hatch + on-box A/B control (two prior
+        // `YUNHUAN_VULKAN_RC=cbr|vbr`: field escape hatch + on-box A/B control (two prior
         // versions of this rate-control shape were withdrawn after review — a rebuild-free
         // fallback is cheap insurance). `vbr` is a request, honoured only when advertised;
         // anything else means auto.
-        let vbr = match std::env::var("PUNKTFUNK_VULKAN_RC")
+        let vbr = match std::env::var("YUNHUAN_VULKAN_RC")
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase()
@@ -1153,7 +1153,7 @@ impl VulkanVideoEncoder {
             fps,
             hw_max_bitrate,
             "vulkan-encode: rate control (VBR when the driver offers it — CBR must stuff filler \
-             on calm content; PUNKTFUNK_VULKAN_RC overrides, PUNKTFUNK_VBV_FRAMES scales the VBR \
+             on calm content; YUNHUAN_VULKAN_RC overrides, YUNHUAN_VBV_FRAMES scales the VBR \
              window)"
         );
         let bitrate = if bitrate > hw_max_bitrate {
@@ -2254,7 +2254,7 @@ impl VulkanVideoEncoder {
         // INITIAL/EXECUTABLE/INVALID. Never PENDING here: nothing is submitted until stage 4, so
         // the error-arm reset is legal on every path.
         let prefix = (|| -> Result<([i32; 4], vk::ImageView)> {
-            // PUNKTFUNK_PERF: bracket the whole compute batch (import barriers + cursor prep + CSC
+            // YUNHUAN_PERF: bracket the whole compute batch (import barriers + cursor prep + CSC
             // dispatch + plane copies) with timestamps — read back in `read_slot` as `csc_us`, the
             // half of the fence wait that is NOT the ASIC encode.
             self.frames[slot].ts_written = false;
@@ -3798,7 +3798,7 @@ impl VulkanVideoEncoder {
             );
         }
         let (off, len) = (off64 as usize, len64 as usize);
-        // PUNKTFUNK_PERF pre-encode split (best-effort): the fence signaled, so the compute/transfer
+        // YUNHUAN_PERF pre-encode split (best-effort): the fence signaled, so the compute/transfer
         // timestamps are available. This is a device duration, not permission to label the
         // remaining host fence wait as pure VCN time; queueing and synchronization remain in it.
         if self.ts_period_ns > 0.0
@@ -4567,7 +4567,7 @@ mod tests {
     /// HEVC smoke. `#[ignore]`d so it only runs where a real `VK_KHR_video_encode_h265` driver exists
     /// — build in the distrobox, run on the host:
     ///   cargo test -p punktfunk-host --features vulkan-encode --no-run
-    ///   <host> target/debug/deps/punktfunk_host-<hash> --ignored --nocapture vulkan_smoke
+    ///   <host> target/debug/deps/yunhuan_host-<hash> --ignored --nocapture vulkan_smoke
     #[test]
     #[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
     fn vulkan_smoke() {
@@ -4913,7 +4913,7 @@ mod tests {
         eprintln!("done — under validation layers this run must report ZERO VUID errors");
     }
 
-    /// `PUNKTFUNK_VULKAN_RGB_DIRECT` accepts the same spellings as every sibling knob, trimmed.
+    /// `YUNHUAN_VULKAN_RGB_DIRECT` accepts the same spellings as every sibling knob, trimmed.
     #[test]
     fn rgb_direct_knob_accepts_the_house_spellings() {
         for on in ["1", "true", "yes", "on", " 1", "1 ", "\ton\n"] {
@@ -4925,7 +4925,7 @@ mod tests {
     }
 
     /// Unset, empty and unrecognised values all mean "use the default" — never a force-on. The
-    /// pre-fix parse read anything-but-`"0"` as a force, so a trailing space on `PUNKTFUNK_...=0 `
+    /// pre-fix parse read anything-but-`"0"` as a force, so a trailing space on `YUNHUAN_...=0 `
     /// silently enabled the very path the operator was disabling, cursor and all.
     #[test]
     fn rgb_direct_knob_never_force_enables_on_an_unrecognised_value() {

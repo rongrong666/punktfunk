@@ -688,9 +688,9 @@ impl Presenter {
             let mut keyed_info;
             #[cfg(windows)]
             if let Some(f) = &win_frame {
-                // Bisect knob: PUNKTFUNK_D3D11_NO_MUTEX=1 skips the acquire/release pair
+                // Bisect knob: YUNHUAN_D3D11_NO_MUTEX=1 skips the acquire/release pair
                 // (torn frames possible — debugging only).
-                if std::env::var_os("PUNKTFUNK_D3D11_NO_MUTEX").is_none() {
+                if std::env::var_os("YUNHUAN_D3D11_NO_MUTEX").is_none() {
                     keyed_mem = [f.memory()];
                     keyed_info = vk::Win32KeyedMutexAcquireReleaseInfoKHR::default()
                         .acquire_syncs(&keyed_mem)
@@ -845,7 +845,7 @@ impl Presenter {
             } else {
                 0.0
             };
-            let peak = std::env::var("PUNKTFUNK_TONEMAP_PEAK")
+            let peak = std::env::var("YUNHUAN_TONEMAP_PEAK")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(4.9); // ≈1000 nits over the 203-nit reference
@@ -941,7 +941,7 @@ impl Presenter {
             } else {
                 0.0
             };
-            let peak = std::env::var("PUNKTFUNK_TONEMAP_PEAK")
+            let peak = std::env::var("YUNHUAN_TONEMAP_PEAK")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .unwrap_or(4.9); // ≈1000 nits over the 203-nit reference

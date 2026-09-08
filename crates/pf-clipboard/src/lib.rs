@@ -1,7 +1,7 @@
 //! Shared clipboard, host side (plan §W6 shape; `design/clipboard-and-file-transfer.md` §4).
 //!
-//! The wire protocol and the client half live in `punktfunk-core` (`punktfunk_core::quic` +
-//! `punktfunk_core::clipboard`); this crate drives the **host's** real session clipboard through
+//! The wire protocol and the client half live in `punktfunk-core` (`yunhuan_core::quic` +
+//! `yunhuan_core::clipboard`); this crate drives the **host's** real session clipboard through
 //! the per-OS backends in [`host`] and bridges it to the QUIC clipboard plane through the
 //! [`host::session`] coordinator.
 //!
@@ -17,24 +17,24 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use punktfunk_core::quic::ClipOffer;
+use yunhuan_core::quic::ClipOffer;
 
 /// The per-OS backends (`ext-data-control-v1` / Mutter direct / Win32) behind one
 /// `HostClipboard`, plus the backend-agnostic [`host::session`] coordinator.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod host;
 
-/// Operator clipboard policy from `PUNKTFUNK_CLIPBOARD` (`design/clipboard-and-file-transfer.md`
+/// Operator clipboard policy from `YUNHUAN_CLIPBOARD` (`design/clipboard-and-file-transfer.md`
 /// §4.2): `off` (default — the whole feature is dark), `on` / `1` (text + files), `text-only` /
 /// `no-files` (text/RTF/HTML/image only). Returns `None` when clipboard is off (the host neither
 /// advertises the cap nor accepts fetch streams); otherwise the permitted-format
-/// [`punktfunk_core::quic::CLIP_POLICY_TEXT`] / `CLIP_POLICY_FILES` bitfield.
+/// [`yunhuan_core::quic::CLIP_POLICY_TEXT`] / `CLIP_POLICY_FILES` bitfield.
 ///
 /// The policy gates the advertised capability and whether the [`host::session`] coordinator
 /// starts. `off` keeps the whole feature dark.
 pub fn policy() -> Option<u8> {
-    use punktfunk_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
-    match std::env::var("PUNKTFUNK_CLIPBOARD")
+    use yunhuan_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
+    match std::env::var("YUNHUAN_CLIPBOARD")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase()
@@ -123,7 +123,7 @@ pub async fn start(
 /// dies with the connection.
 pub fn spawn_decline_loop(conn: quinn::Connection) {
     tokio::spawn(async move {
-        use punktfunk_core::quic::{clipstream, ClipFetchHdr, CLIP_FETCH_UNAVAILABLE};
+        use yunhuan_core::quic::{clipstream, ClipFetchHdr, CLIP_FETCH_UNAVAILABLE};
         while let Ok((mut send, mut recv)) = conn.accept_bi().await {
             tokio::spawn(async move {
                 // Validate the stream header + request; a malformed/unknown stream is dropped.

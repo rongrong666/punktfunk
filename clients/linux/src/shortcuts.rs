@@ -25,7 +25,7 @@ pub fn write_desktop_entry(label: &str, url: &str) -> Result<PathBuf, String> {
     let home = std::env::var("HOME").map_err(|_| "HOME isn't set".to_string())?;
     let dir = PathBuf::from(home).join(".local/share/applications");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(format!("punktfunk-{}.desktop", file_slug(label)));
+    let path = dir.join(format!("yunhuan-{}.desktop", file_slug(label)));
     // Desktop-entry values are line-oriented: a newline in a host name would end the Name
     // key and turn the rest into an unparsable line (or, worse, another key).
     let name = one_line(label);
@@ -35,7 +35,7 @@ pub fn write_desktop_entry(label: &str, url: &str) -> Result<PathBuf, String> {
          Name={name}\n\
          Comment=Stream from this Punktfunk host\n\
          Exec=punktfunk-client \"{url}\"\n\
-         Icon=io.unom.Punktfunk\n\
+         Icon=io.unom.Yunhuan\n\
          Terminal=false\n\
          Categories=Game;Network;\n\
          StartupNotify=true\n"

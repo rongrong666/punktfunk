@@ -10,7 +10,7 @@
        also export the public .cer; Azure does not (see below). The ephemeral fallback is for
        canary/CI/dev ONLY: on a v* tag build a missing cert (or -NoSign) is a hard failure, never
        a silent downgrade to a throwaway cert - see -RequireSignedCert,
-    2. signs the inner punktfunk-host.exe,
+    2. signs the inner yunhuan-host.exe,
     3. stages the pf-vdisplay virtual-display driver bundle (unless -NoDriver),
     4. runs ISCC to build punktfunk-host-setup-<ver>.exe,
     5. signs the setup.exe (timestamped - MANDATORY under Azure signing, see Sign-File),
@@ -31,7 +31,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Version,                 # e.g. 0.2.137 or 1.4.0 (free-form)
-    [Parameter(Mandatory = $true)][string]$TargetDir,               # cargo --release dir (has punktfunk-host.exe)
+    [Parameter(Mandatory = $true)][string]$TargetDir,               # cargo --release dir (has yunhuan-host.exe)
     [string]$OutDir = (Join-Path $TargetDir 'installer'),
     # Subject for the EPHEMERAL self-signed fallback only. Azure signing carries its own subject
     # (the profile's verified CN/O), and nothing downstream of setup.exe compares the two - unlike
@@ -64,10 +64,10 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $iss = Join-Path $here 'punktfunk-host.iss'
-$exe = Join-Path $TargetDir 'punktfunk-host.exe'
-if (-not (Test-Path $exe)) { throw "missing build artifact 'punktfunk-host.exe' in $TargetDir (did 'cargo build --release -p punktfunk-host --features nvenc' run?)" }
-$trayExe = Join-Path $TargetDir 'punktfunk-tray.exe'
-if (-not (Test-Path $trayExe)) { throw "missing build artifact 'punktfunk-tray.exe' in $TargetDir (did 'cargo build --release -p punktfunk-tray' run?)" }
+$exe = Join-Path $TargetDir 'yunhuan-host.exe'
+if (-not (Test-Path $exe)) { throw "missing build artifact 'yunhuan-host.exe' in $TargetDir (did 'cargo build --release -p punktfunk-host --features nvenc' run?)" }
+$trayExe = Join-Path $TargetDir 'yunhuan-tray.exe'
+if (-not (Test-Path $trayExe)) { throw "missing build artifact 'yunhuan-tray.exe' in $TargetDir (did 'cargo build --release -p punktfunk-tray' run?)" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # --- locate ISCC (Inno Setup) + signtool (Windows SDK) ---------------------------------------
@@ -281,7 +281,7 @@ if (-not $NoDriver) {
     & (Join-Path $here 'build-pf-vdisplay.ps1') -Out $built
     $stage = Join-Path $OutDir 'stage'
     & (Join-Path $here 'stage-pf-vdisplay.ps1') -OutDir $stage -VendorDir $built
-    # The installer runs `punktfunk-host.exe driver install --dir {tmp}\pfvdisplay` (not a staged .ps1).
+    # The installer runs `yunhuan-host.exe driver install --dir {tmp}\pfvdisplay` (not a staged .ps1).
     $defines += "/DStageDir=$stage"
 }
 else { Write-Host "-NoDriver: building installer WITHOUT the bundled pf-vdisplay driver" }
@@ -290,7 +290,7 @@ else { Write-Host "-NoDriver: building installer WITHOUT the bundled pf-vdisplay
 # pf-gamepad (DualSense / DS4 / Edge / Deck) + pf-xusb (Xbox 360 / XInput) are members of the same drivers
 # workspace as pf-vdisplay, built from source per release (build-gamepad-drivers.ps1) - same anti-stale
 # reasoning as pf-vdisplay; the prior checked-in binaries under gamepad-drivers/ are retired. The
-# installer adds each to the store via `punktfunk-host.exe driver install --gamepad` (the host
+# installer adds each to the store via `yunhuan-host.exe driver install --gamepad` (the host
 # SwDeviceCreate's the per-session devnodes).
 if (-not $NoDriver) {
     $gpBuilt = Join-Path $OutDir 'gamepad-built'
@@ -353,14 +353,14 @@ if ($wantWeb -or $wantScripting) {
     $defines += "/DBunExe=$bunStage"
 }
 # The web console: the self-contained .output tree (Nitro noExternals - deps bundled + tree-shaken,
-# no node_modules), run as a supervised child of the PunktfunkHost service (no launcher script),
+# no node_modules), run as a supervised child of the YunhuanHost service (no launcher script),
 # auto-wired to the host's loopback mgmt API.
 if ($wantWeb) {
     $webStage = Join-Path $OutDir 'web'
     if (Test-Path $webStage) { Remove-Item $webStage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $webStage | Out-Null
     Copy-Item (Join-Path $WebDir '*') -Destination $webStage -Recurse -Force
-    # The console is provisioned by `punktfunk-host.exe web setup` (not a staged web-setup.ps1).
+    # The console is provisioned by `yunhuan-host.exe web setup` (not a staged web-setup.ps1).
     $defines += "/DWebDir=$webStage"
     Write-Host "bundling the web console from $WebDir (+ bun $BunExe)"
 }

@@ -12,7 +12,7 @@
 //!   swapchain's own queue can never become a standing queue (+1 refresh per slot,
 //!   forever — the law every bounded-FIFO pacing rediscovered on Apple). MAILBOX cannot
 //!   queue and never needs it.
-//! * [`SourcePacer`] — the shared [`punktfunk_core::phase::CadenceClock`] bound to this
+//! * [`SourcePacer`] — the shared [`yunhuan_core::phase::CadenceClock`] bound to this
 //!   client: under the smoothness intent frames are played out on the SOURCE's cadence
 //!   instead of on their arrival instant, so a raggedly-delivering host stops landing its
 //!   jitter on the glass 1:1.
@@ -23,7 +23,7 @@
 //! domain conversion anywhere in this path. The run loop owns all clocks and Vulkan calls,
 //! which is what keeps this testable.
 
-use punktfunk_core::phase::{CadenceClock, CadenceHealth, CadenceTuning};
+use yunhuan_core::phase::{CadenceClock, CadenceHealth, CadenceTuning};
 use std::collections::VecDeque;
 
 /// Stale-present force-open: an undisplayed present older than this is presumed lost
@@ -171,7 +171,7 @@ impl<T> FrameStore<T> {
 /// The panel latch grid: a recent on-glass instant + the latch period, extrapolated
 /// forward for slot targeting.
 ///
-/// The period learner is the SHARED [`punktfunk_core::phase::PanelGrid`], not a local
+/// The period learner is the SHARED [`yunhuan_core::phase::PanelGrid`], not a local
 /// rule. An earlier version of this clock capped the learned period at the display
 /// mode's refresh, on the reasoning that a stream running below panel rate spaces its
 /// presents at k×period and the cap stops a 30 fps stream claiming a 30 Hz panel. That
@@ -200,11 +200,11 @@ pub(crate) struct LatchClock {
     /// estimate of the true grid step.
     pending_min_ns: u64,
     pending_count: u32,
-    grid: punktfunk_core::phase::PanelGrid,
+    grid: yunhuan_core::phase::PanelGrid,
     fallback_period_ns: u64,
 }
 
-/// Spacings per handoff to [`punktfunk_core::phase::PanelGrid`]. Small enough that a real
+/// Spacings per handoff to [`yunhuan_core::phase::PanelGrid`]. Small enough that a real
 /// mode change is picked up in well under a second at any sane frame rate.
 const GRID_OBSERVE_EVERY: u32 = 16;
 
@@ -215,7 +215,7 @@ impl LatchClock {
             last_ns: 0,
             pending_min_ns: 0,
             pending_count: 0,
-            grid: punktfunk_core::phase::PanelGrid::seeded(refresh_hz as i32),
+            grid: yunhuan_core::phase::PanelGrid::seeded(refresh_hz as i32),
             fallback_period_ns: 1_000_000_000 / u64::from(refresh_hz.max(1)),
         }
     }
@@ -423,7 +423,7 @@ impl CadenceProbe {
 }
 
 /// Plays frames out on the SOURCE's cadence: the shared
-/// [`CadenceClock`](punktfunk_core::phase::CadenceClock) plus the two policy calls that
+/// [`CadenceClock`](yunhuan_core::phase::CadenceClock) plus the two policy calls that
 /// belong to this client rather than to the loop — which intent it applies to, and which
 /// cushion the panel's measured refresh behaviour asks for.
 ///

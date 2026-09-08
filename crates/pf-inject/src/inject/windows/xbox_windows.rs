@@ -35,7 +35,7 @@ use super::gamepad_raii::PadChannel;
 use super::xbox_proto::{neutral_xbox_report, serialize_xbox_state, XboxState, XBOX_REPORT_LEN};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
-use punktfunk_core::quic::RichInput;
+use yunhuan_core::quic::RichInput;
 use std::time::Duration;
 
 /// One of the Xbox identities this backend can present. Mirrors `WinDsIdentity`
@@ -344,7 +344,7 @@ impl PadProto for XboxWinProto {
 
     /// Every control this pad has arrives in the frame, so a frame fully replaces the state —
     /// there are no rich-plane fields to preserve (contrast the Deck's trackpads/motion).
-    fn merge_frame(&self, _prev: &XboxState, f: &punktfunk_core::input::GamepadFrame) -> XboxState {
+    fn merge_frame(&self, _prev: &XboxState, f: &yunhuan_core::input::GamepadFrame) -> XboxState {
         XboxState::from_gamepad(
             f.buttons,
             f.left_trigger,

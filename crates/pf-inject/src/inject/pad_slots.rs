@@ -3,7 +3,7 @@
 
 use crate::pad_gate::PadGate;
 use anyhow::Result;
-use punktfunk_core::input::MAX_PADS;
+use yunhuan_core::input::MAX_PADS;
 use std::time::{Duration, Instant};
 
 // The unplug sweep walks a u16 `active_mask` (the wire type); every slot must have a bit.

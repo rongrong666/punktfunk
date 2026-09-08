@@ -18,7 +18,7 @@ use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuPulse, MenuSample, PadInf
 use pf_console_ui::{
     Console, ConsoleEntry, ConsoleHandles, ConsoleOptions, Insets, Key, SnapshotStore, Viewport,
 };
-use punktfunk_core::config::GamepadPref;
+use yunhuan_core::config::GamepadPref;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};

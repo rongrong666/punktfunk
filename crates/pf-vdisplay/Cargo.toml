@@ -15,7 +15,7 @@ description = "punktfunk host virtual-display orchestration: per-compositor Linu
 publish = false
 
 [dependencies]
-punktfunk-core = { path = "../punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../yunhuan-core", features = ["quic"] }
 pf-host-config = { path = "../pf-host-config" }
 pf-paths = { path = "../pf-paths" }
 pf-win-display = { path = "../pf-win-display" }

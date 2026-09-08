@@ -136,7 +136,7 @@ pub trait VirtualDisplay: Send {
     /// Set the RESOLVED gamescope sub-mode for this session (from
     /// [`apply_input_env`](crate::apply_input_env)). Carried on the backend instance for the same
     /// reason as [`set_launch_command`](Self::set_launch_command) — it used to travel through
-    /// `PUNKTFUNK_GAMESCOPE_NODE`/`_SESSION`, where the GameStream plane and the mid-session switch
+    /// `YUNHUAN_GAMESCOPE_NODE`/`_SESSION`, where the GameStream plane and the mid-session switch
     /// watcher could overwrite one session's decision before another session's `create` read it.
     /// Default: no-op (only the gamescope backend has sub-modes).
     fn set_gamescope_route(&mut self, _route: Option<crate::GamescopeRoute>) {}
@@ -164,7 +164,7 @@ pub trait VirtualDisplay: Send {
     /// backend instance; set once before [`create`](Self::create). `None` = unknown/SDR client →
     /// the backend's default EDID. Default: no-op — only the Windows pf-vdisplay backend can mint
     /// per-monitor EDIDs today (the Linux compositors' virtual outputs take no EDID from us).
-    fn set_client_hdr(&mut self, _hdr: Option<punktfunk_core::quic::HdrMeta>) {}
+    fn set_client_hdr(&mut self, _hdr: Option<yunhuan_core::quic::HdrMeta>) {}
     /// Tell the backend THIS SESSION negotiated HDR — a 10-bit BT.2020/PQ stream (`bit_depth >=
     /// 10`, decided in the punktfunk/1 Welcome before any display exists). Distinct from
     /// [`set_client_hdr`](Self::set_client_hdr), which describes the *client panel's* colour
@@ -270,10 +270,10 @@ pub trait VirtualDisplay: Send {
     /// another — specifically a gamescope managed/attach acquire must not reuse a kept **bare-spawn**
     /// (they share the backend name `"gamescope"`). Overridden by gamescope, which reads the
     /// resolved [`GamescopeRoute`](crate::GamescopeRoute) carried on the instance (`self.route`, NOT
-    /// env — the sub-mode stopped travelling through `PUNKTFUNK_GAMESCOPE_NODE`/`_SESSION` in Phase
+    /// env — the sub-mode stopped travelling through `YUNHUAN_GAMESCOPE_NODE`/`_SESSION` in Phase
     /// 2.3): `false` for `Managed` and `Attach`, `true` for `Spawn` **and for no route at all**,
     /// since `create`'s own `None` arm falls through to the bare spawn — so an instance nobody
-    /// called `set_gamescope_route` on (the operator-pinned `PUNKTFUNK_COMPOSITOR` path) is
+    /// called `set_gamescope_route` on (the operator-pinned `YUNHUAN_COMPOSITOR` path) is
     /// poolable, and takes both the reuse lookup and the `max_displays` ceiling. Also overridden by
     /// the mirror backend (`false` always). See `design/gamemode-and-dedicated-sessions.md` A1.
     ///

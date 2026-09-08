@@ -50,7 +50,7 @@ pub enum PixelFormat {
     /// `P010` (DXGI `P010`): 10-bit BT.2020 PQ limited-range YUV 4:2:0. HDR analogue of [`Nv12`]:
     /// video-processor output for HEVC Main10 / HDR10, handed to NVENC as `YUV420_10BIT`.
     P010,
-    /// Planar 8-bit YUV **4:4:4** (BT.709; range per `PUNKTFUNK_444_FULLRANGE`). Produced by the
+    /// Planar 8-bit YUV **4:4:4** (BT.709; range per `YUNHUAN_444_FULLRANGE`). Produced by the
     /// Linux zero-copy worker's GPU convert for a 4:4:4 session ([`FramePayload::Cuda`] with
     /// `DeviceBuffer::yuv444` — three full-res planes stacked in one allocation); NVENC encodes
     /// it natively under the Range-Extensions profile. Never a CPU payload.
@@ -272,7 +272,7 @@ pub struct DmabufFrame {
     pub offset: u32,
     pub stride: u32,
     /// Deferred-requeue hold on the producer's buffer (see [`FrameHold`]); `None` when the
-    /// capture could not spare a buffer from the pool (shallow pool, or `PUNKTFUNK_ZEROCOPY_HOLD=0`).
+    /// capture could not spare a buffer from the pool (shallow pool, or `YUNHUAN_ZEROCOPY_HOLD=0`).
     pub hold: Option<FrameHold>,
 }
 

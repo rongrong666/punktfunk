@@ -7,7 +7,7 @@
 //! "detection works" is a test result rather than a belief.
 //!
 //! It drives the REAL detection path minus the GPU: [`pf_vkdecode::AuFault`] — the
-//! very injector the client's `PUNKTFUNK_AU_FAULT` knob arms — damages a real
+//! very injector the client's `YUNHUAN_AU_FAULT` knob arms — damages a real
 //! 250-AU host-shaped stream, the damaged AUs go through the planner exactly as
 //! `VkH264Decoder::decode` / `VkH265Decoder::decode` feed it, and the verdict is
 //! read with [`pf_vkdecode::is_integrity_warning`] /
@@ -46,7 +46,7 @@
 //!   picture is invisible to the planner on either codec, because nothing ever
 //!   references it. That is not a hole in detection — no later picture is damaged
 //!   — it is a missing OUTPUT frame, which is the wire's frame-index gap detector's
-//!   job (`punktfunk_core::reanchor::index_gap`), not the bitstream's. The HEVC
+//!   job (`yunhuan_core::reanchor::index_gap`), not the bitstream's. The HEVC
 //!   vector below contains both kinds and the test asserts both verdicts, so the
 //!   distinction cannot quietly become "HEVC misses drops".
 

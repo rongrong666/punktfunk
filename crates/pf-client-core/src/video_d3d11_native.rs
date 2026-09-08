@@ -12,7 +12,7 @@
 //!
 //! # Admission
 //!
-//! `PUNKTFUNK_DECODER=native-d3d11va` reaches every leg of this rung, and since M10 deleted
+//! `YUNHUAN_DECODER=native-d3d11va` reaches every leg of this rung, and since M10 deleted
 //! libavcodec's D3D11VA hwaccel `auto` does too — this is the only DXVA rung there is. The
 //! evidence behind the two legs is NOT the same, and the session log distinguishes them
 //! (`video::native_evidence`, and the table in `video`'s module docs):

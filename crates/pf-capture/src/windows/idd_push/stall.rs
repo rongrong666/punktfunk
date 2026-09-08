@@ -551,7 +551,7 @@ impl StallWatch {
                         _ => "REALTIME (default)",
                     }
                 };
-                let rt_gpu_host = match std::env::var("PUNKTFUNK_GPU_PRIORITY_CLASS")
+                let rt_gpu_host = match std::env::var("YUNHUAN_GPU_PRIORITY_CLASS")
                     .ok()
                     .as_deref()
                 {
@@ -573,7 +573,7 @@ impl StallWatch {
                     "capture stalls are METRONOMIC with NO coinciding OS display event — \
                      the disturbance is BELOW Windows. FIRST: if rt_gpu_driver or \
                      rt_gpu_host shows a REALTIME opt-in, clear it (unset PFVD_RT_GPU / \
-                     set PUNKTFUNK_GPU_PRIORITY_CLASS=high) — a punktfunk process holding \
+                     set YUNHUAN_GPU_PRIORITY_CLASS=high) — a punktfunk process holding \
                      REALTIME GPU priority is the field-proven amplifier of exactly this \
                      signature on AMD. Otherwise: the GPU driver servicing a \
                      connected-but-asleep sink (standby HPD/DDC/link probing), \

@@ -18,7 +18,7 @@
 //!   software lane).
 //!
 //! Pacing: one frame in flight (the submit fence is waited before each record), MAILBOX
-//! when available, FIFO otherwise (`PUNKTFUNK_PRESENT_MODE=fifo|mailbox|immediate`
+//! when available, FIFO otherwise (`YUNHUAN_PRESENT_MODE=fifo|mailbox|immediate`
 //! overrides — see `pick_present_mode` for why an arrival-paced presenter must not
 //! block in FIFO's present queue). Present is arrival-paced by the caller: a frame
 //! input on each decoded frame, `FrameInput::Redraw` re-blits the retained video image
@@ -240,7 +240,7 @@ pub struct Presenter {
     /// The host's latest ST.2086/CLL metadata (the 0xCE plane) — pushed to the
     /// swapchain whenever HDR10 mode is live; `None` until the first datagram lands
     /// (a generic HDR10 baseline is pushed meanwhile).
-    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
+    hdr_meta: Option<yunhuan_core::quic::HdrMeta>,
     /// The video image / CSC attachment format for the current mode.
     video_format: vk::Format,
     present_mode: vk::PresentModeKHR,

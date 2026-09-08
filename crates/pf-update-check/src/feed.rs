@@ -56,11 +56,11 @@ impl std::fmt::Display for FeedError {
 
 impl std::error::Error for FeedError {}
 
-/// The feed base, with a `PUNKTFUNK_UPDATE_FEED` override for tests and dev feeds. This is
+/// The feed base, with a `YUNHUAN_UPDATE_FEED` override for tests and dev feeds. This is
 /// operator config (an env var on the process), never request-time input; the `https://` (or
 /// loopback) requirement keeps a stray value from silently downgrading the transport.
 pub fn feed_base() -> String {
-    std::env::var("PUNKTFUNK_UPDATE_FEED")
+    std::env::var("YUNHUAN_UPDATE_FEED")
         .ok()
         .filter(|s| s.starts_with("https://") || s.starts_with("http://127.0.0.1"))
         .unwrap_or_else(|| DEFAULT_FEED_BASE.to_string())

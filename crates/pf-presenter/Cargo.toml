@@ -16,7 +16,7 @@ repository.workspace = true
 # Otherwise a consumer that deliberately builds us without `pyrowave` still drags the vendored
 # C++ in — fatal on Windows ARM64, where Granite has no SIMD path.
 pf-client-core = { path = "../pf-client-core", default-features = false }
-punktfunk-core = { path = "../punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../yunhuan-core", features = ["quic"] }
 # `--probe-decode` reports the driver's own video-format answers through pf-vkdecode's
 # query rather than a second copy of it — a probe that keeps its own copy is a probe
 # that eventually disagrees with the code it exists to explain (VIDEO_BASE's doc says

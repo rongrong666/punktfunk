@@ -12,7 +12,7 @@
 //! the device carries a stable, distinctive identity to key rules on).
 //!
 //! The consumer feeds it [`PenTransition`]s straight from the core's
-//! [`PenTracker`](punktfunk_core::quic::PenTracker); this file only translates transitions to
+//! [`PenTracker`](yunhuan_core::quic::PenTracker); this file only translates transitions to
 //! evdev events and groups them into SYN frames so proximity-enter carries its position in the
 //! same frame (libinput would otherwise report an entry at a stale point).
 //!
@@ -20,7 +20,7 @@
 //! generation); each backend file stays self-contained by convention.
 
 use anyhow::{bail, Result};
-use punktfunk_core::quic::{PenSample, PenTool, PenTransition, PEN_BARREL1, PEN_BARREL2};
+use yunhuan_core::quic::{PenSample, PenTool, PenTransition, PEN_BARREL1, PEN_BARREL2};
 use std::os::fd::{AsRawFd, OwnedFd};
 
 // ioctls (x86_64).
@@ -124,7 +124,7 @@ fn ioctl_ptr<T>(fd: i32, req: libc::c_ulong, arg: *mut T, what: &str) -> Result<
 }
 
 /// The active tool's evdev key, one in proximity at a time (Wacom semantics — the core's
-/// [`PenTracker`](punktfunk_core::quic::PenTracker) already re-enters proximity on a tool
+/// [`PenTracker`](yunhuan_core::quic::PenTracker) already re-enters proximity on a tool
 /// switch, so this only tracks which key to release on `ProximityOut`).
 fn tool_key(tool: PenTool) -> u16 {
     match tool {
@@ -314,20 +314,20 @@ impl VirtualPen {
         self.emit(EV_ABS, ABS_X, (s.x * ABS_RANGE) as i32);
         self.emit(EV_ABS, ABS_Y, (s.y * ABS_RANGE) as i32);
         self.emit(EV_ABS, ABS_PRESSURE, (s.pressure >> PRESSURE_SHIFT) as i32);
-        if s.distance != punktfunk_core::quic::PEN_DISTANCE_UNKNOWN {
+        if s.distance != yunhuan_core::quic::PEN_DISTANCE_UNKNOWN {
             self.emit(EV_ABS, ABS_DISTANCE, (s.distance >> DISTANCE_SHIFT) as i32);
         }
         // Polar → tiltX/tiltY needs both angles; azimuth clockwise from north, so east (90°)
         // tilts +X and south (180°, toward the user) tilts +Y — the evdev/W3C signs.
-        if s.tilt_deg != punktfunk_core::quic::PEN_TILT_UNKNOWN
-            && s.azimuth_deg != punktfunk_core::quic::PEN_ANGLE_UNKNOWN
+        if s.tilt_deg != yunhuan_core::quic::PEN_TILT_UNKNOWN
+            && s.azimuth_deg != yunhuan_core::quic::PEN_ANGLE_UNKNOWN
         {
             let az = (s.azimuth_deg as f32).to_radians();
             let tilt = s.tilt_deg as f32;
             self.emit(EV_ABS, ABS_TILT_X, (tilt * az.sin()).round() as i32);
             self.emit(EV_ABS, ABS_TILT_Y, (-tilt * az.cos()).round() as i32);
         }
-        if s.roll_deg != punktfunk_core::quic::PEN_ANGLE_UNKNOWN {
+        if s.roll_deg != yunhuan_core::quic::PEN_ANGLE_UNKNOWN {
             self.emit(EV_ABS, ABS_Z, (s.roll_deg % 360) as i32);
         }
         self.frame_dirty = true;

@@ -26,7 +26,7 @@
 //! Bluetooth report and has not been diffed against a capture. Do that before shipping: dump a real
 //! pad's descriptor + a few reports and compare against `XBOX_RDESC` and the tests here.
 
-use punktfunk_core::input::gamepad as gs;
+use yunhuan_core::input::gamepad as gs;
 
 /// Bytes an Xbox input report occupies on the wire, report id included. Must equal the driver's
 /// `XBOX_INPUT_REPORT_LEN` — hidclass sizes its READ_REPORT buffer from the descriptor and the
@@ -73,7 +73,7 @@ pub struct XboxState {
 }
 
 impl XboxState {
-    /// Build from the wire's per-pad frame fields (`punktfunk_core::input::GamepadFrame`).
+    /// Build from the wire's per-pad frame fields (`yunhuan_core::input::GamepadFrame`).
     #[allow(clippy::too_many_arguments)]
     pub fn from_gamepad(
         buttons: u32,

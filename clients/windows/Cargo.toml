@@ -1,5 +1,5 @@
 [package]
-name = "punktfunk-client-windows"
+name = "yunhuan-client-windows"
 description = "Native Windows punktfunk/1 client — WinUI 3 (windows-reactor) shell, SDL3 gamepads; streaming runs in the spawned punktfunk-session binary"
 version.workspace = true
 edition.workspace = true
@@ -11,13 +11,13 @@ authors.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "punktfunk-client"
+name = "yunhuan-client"
 path = "src/main.rs"
 
 # The couch/HTPC Start-menu entry. Its own executable because an MSIX <Application> cannot
 # pass arguments to a full-trust exe — see the binary's own docs.
 [[bin]]
-name = "punktfunk-console"
+name = "yunhuan-console"
 path = "src/bin/punktfunk-console.rs"
 
 # Everything is Windows-gated so `cargo build --workspace` stays green on Linux/macOS (the
@@ -27,7 +27,7 @@ path = "src/bin/punktfunk-console.rs"
 [target.'cfg(windows)'.dependencies]
 # The protocol core, linked directly (no C ABI) — same as the GTK Linux client. NativeClient
 # is Sync (mutexed plane receivers), so it drops into a UI app cleanly.
-punktfunk-core = { path = "../../crates/punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../../crates/yunhuan-core", features = ["quic"] }
 # The shared client service layer: the trust/settings stores (ONE `Settings` struct for the
 # shell and the spawned session binary — src/trust.rs re-exports it) and the game-library
 # data model (fetch + art pipeline) behind the library page.

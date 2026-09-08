@@ -15,7 +15,7 @@
 //!   takeover, and **attach** to a session somebody else started. By far the largest backend here,
 //!   because it owns session lifecycle rather than just minting an output.
 //! * **monitor mirror** — no virtual display at all: stream a PHYSICAL head the compositor already
-//!   has (the `PUNKTFUNK_CAPTURE_MONITOR` pin), reporting [`DisplayOwnership::External`] so none of
+//!   has (the `YUNHUAN_CAPTURE_MONITOR` pin), reporting [`DisplayOwnership::External`] so none of
 //!   the lifecycle policy is applied to someone else's screen.
 //! * **Windows pf-vdisplay** — the all-Rust IddCx driver + its `manager`, the sole Windows backend.
 //!
@@ -41,7 +41,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use anyhow::Result;
-pub use punktfunk_core::Mode;
+pub use yunhuan_core::Mode;
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
 
@@ -136,7 +136,7 @@ pub enum Compositor {
 
 impl Compositor {
     /// Stable lowercase id used on the wire / management API (matches
-    /// [`punktfunk_core::CompositorPref::as_str`]).
+    /// [`yunhuan_core::CompositorPref::as_str`]).
     pub fn id(self) -> &'static str {
         match self {
             Compositor::Kwin => "kwin",
@@ -174,9 +174,9 @@ impl Compositor {
         }
     }
 
-    /// The protocol [`punktfunk_core::CompositorPref`] naming this backend.
-    pub fn as_pref(self) -> punktfunk_core::CompositorPref {
-        use punktfunk_core::CompositorPref as P;
+    /// The protocol [`yunhuan_core::CompositorPref`] naming this backend.
+    pub fn as_pref(self) -> yunhuan_core::CompositorPref {
+        use yunhuan_core::CompositorPref as P;
         match self {
             Compositor::Kwin => P::Kwin,
             Compositor::Wlroots => P::Wlroots,
@@ -189,9 +189,9 @@ impl Compositor {
         }
     }
 
-    /// The concrete backend a [`punktfunk_core::CompositorPref`] names, or `None` for `Auto`.
-    pub fn from_pref(p: punktfunk_core::CompositorPref) -> Option<Compositor> {
-        use punktfunk_core::CompositorPref as P;
+    /// The concrete backend a [`yunhuan_core::CompositorPref`] names, or `None` for `Auto`.
+    pub fn from_pref(p: yunhuan_core::CompositorPref) -> Option<Compositor> {
+        use yunhuan_core::CompositorPref as P;
         Some(match p {
             P::Auto => return None,
             P::Kwin => Compositor::Kwin,
@@ -272,7 +272,7 @@ pub fn available() -> Vec<Compositor> {
     }
 }
 
-/// The backend an explicit `PUNKTFUNK_COMPOSITOR` value names (aliases included), or `None` for an
+/// The backend an explicit `YUNHUAN_COMPOSITOR` value names (aliases included), or `None` for an
 /// unrecognized value. Shared by [`detect`] (which turns `None` into an error naming the accepted
 /// values) and [`available`] (which just ignores a typo'd pin).
 fn compositor_from_pin(v: &str) -> Option<Compositor> {
@@ -304,13 +304,13 @@ pub fn with_env_lock<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Detect the compositor to drive: explicit `PUNKTFUNK_COMPOSITOR` override (legacy / CI / forcing
+/// Detect the compositor to drive: explicit `YUNHUAN_COMPOSITOR` override (legacy / CI / forcing
 /// a backend for a test), else the **live session** ([`detect_active_session`] — so a Bazzite box
 /// follows Gaming↔Desktop switches), else a last-resort `XDG_CURRENT_DESKTOP` read.
 pub fn detect() -> Result<Compositor> {
     // Compositor detection is a Linux question — the variants ARE the Linux backends. Asked
     // anywhere else this used to fall through to the XDG sniff below and fail with advice about
-    // `XDG_CURRENT_DESKTOP` and `PUNKTFUNK_COMPOSITOR`, which `mgmt/display.rs` puts VERBATIM into
+    // `XDG_CURRENT_DESKTOP` and `YUNHUAN_COMPOSITOR`, which `mgmt/display.rs` puts VERBATIM into
     // the `/display/monitors` response — so on a Windows host the console's only explanation for an
     // empty monitor picker was Linux troubleshooting (sweep §13.17). The operator pin is gated with
     // it: naming a Wayland compositor on Windows cannot be honoured either.
@@ -342,7 +342,7 @@ pub fn detect() -> Result<Compositor> {
     }
 }
 
-/// The error for a `PUNKTFUNK_COMPOSITOR` value that names no backend.
+/// The error for a `YUNHUAN_COMPOSITOR` value that names no backend.
 ///
 /// `cinnamon`/`muffin` get their own answer rather than the bare list: it is the value a Mint or
 /// LMDE user reaches for first, and the plain list invites them to try the next-closest name
@@ -357,15 +357,15 @@ fn unknown_pin_error(v: &str) -> anyhow::Error {
         "cinnamon" | "muffin"
     ) {
         return anyhow::anyhow!(
-            "PUNKTFUNK_COMPOSITOR='{v}' is not a backend and cannot become one: Cinnamon's \
+            "YUNHUAN_COMPOSITOR='{v}' is not a backend and cannot become one: Cinnamon's \
              compositor Muffin has no virtual-output API (no `RecordVirtual`), so it cannot make a \
              screen for a client. Do NOT substitute 'mutter' — Muffin is a Mutter fork but serves \
-             none of that interface. Use PUNKTFUNK_COMPOSITOR=gamescope to stream games through a \
+             none of that interface. Use YUNHUAN_COMPOSITOR=gamescope to stream games through a \
              headless gamescope, which needs no desktop compositor. See \
              https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde"
         );
     }
-    anyhow::anyhow!("unknown PUNKTFUNK_COMPOSITOR '{v}' ({ACCEPTED})")
+    anyhow::anyhow!("unknown YUNHUAN_COMPOSITOR '{v}' ({ACCEPTED})")
 }
 
 /// The last-resort `XDG_CURRENT_DESKTOP` sniff, as a **pure function of the (uppercased) value** so
@@ -392,7 +392,7 @@ fn compositor_from_xdg(desktop: &str) -> Result<Compositor> {
         anyhow::bail!(
             "Cinnamon (XDG_CURRENT_DESKTOP='{desktop}') cannot host a virtual display: its \
              compositor Muffin has no virtual-output API, so Punktfunk cannot create a screen \
-             for a client on it. Stream games instead by setting PUNKTFUNK_COMPOSITOR=gamescope \
+             for a client on it. Stream games instead by setting YUNHUAN_COMPOSITOR=gamescope \
              in host.env — the host then spawns its own headless gamescope per connect and needs \
              no desktop session. See \
              https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde"
@@ -408,7 +408,7 @@ fn compositor_from_xdg(desktop: &str) -> Result<Compositor> {
     } else {
         anyhow::bail!(
             "could not detect compositor: no live graphical session for this uid and \
-             XDG_CURRENT_DESKTOP='{desktop}'; set PUNKTFUNK_COMPOSITOR"
+             XDG_CURRENT_DESKTOP='{desktop}'; set YUNHUAN_COMPOSITOR"
         )
     }
 }
@@ -444,7 +444,7 @@ pub fn rebuild_probe_active() -> bool {
 /// The monitor this host mirrors instead of creating a virtual display, or `None` for the normal
 /// virtual-display path.
 ///
-/// Precedence: **`PUNKTFUNK_CAPTURE_MONITOR` wins over the stored policy.** An appliance pins in
+/// Precedence: **`YUNHUAN_CAPTURE_MONITOR` wins over the stored policy.** An appliance pins in
 /// `host.env` and must stay pinned there — a console click (or a stale settings file) should not be
 /// able to re-aim a machine whose operator declared the answer in its unit's environment. With the
 /// env unset, the console's persisted choice applies, which is what makes a picker possible at all:
@@ -530,7 +530,7 @@ pub fn open(compositor: Compositor) -> Result<Box<dyn VirtualDisplay>> {
     }
 }
 
-/// Open the **mirror** backend for a specific monitor, bypassing the `PUNKTFUNK_CAPTURE_MONITOR`
+/// Open the **mirror** backend for a specific monitor, bypassing the `YUNHUAN_CAPTURE_MONITOR`
 /// pin that [`open`] consults. For tools that name the head explicitly (`punktfunk-host
 /// mirror-test`) — the pin can't serve them, since `pf_host_config` parses the environment once at
 /// startup, so a tool setting the variable for itself would be reading a snapshot taken before it.
@@ -588,7 +588,7 @@ pub mod policy;
 pub mod monitors;
 
 // The monitor-mirror backend: stream a head the compositor ALREADY has (the
-// `PUNKTFUNK_CAPTURE_MONITOR` pin) instead of creating one. Implements `VirtualDisplay` so the
+// `YUNHUAN_CAPTURE_MONITOR` pin) instead of creating one. Implements `VirtualDisplay` so the
 // session machinery is unchanged, but reports `DisplayOwnership::External` so none of the
 // virtual-display lifecycle policy is applied to someone else's monitor.
 #[cfg(target_os = "linux")]
@@ -611,7 +611,7 @@ pub mod registry;
 pub(crate) mod layout;
 
 /// Resolve a [`policy::Topology`] to a concrete value (never [`policy::Topology::Auto`]). `Auto`
-/// reproduces today's default: **extend** under an explicit `PUNKTFUNK_COMPOSITOR` pin (the CI/test
+/// reproduces today's default: **extend** under an explicit `YUNHUAN_COMPOSITOR` pin (the CI/test
 /// posture, where the host isn't the sole desktop), else **exclusive** (Windows + the auto-detected
 /// Linux desktop path, where "stream this desktop" means promoting the virtual output to sole).
 pub fn resolve_topology(t: policy::Topology) -> policy::Topology {
@@ -629,7 +629,7 @@ pub fn resolve_topology(t: policy::Topology) -> policy::Topology {
 
 /// The concrete display topology for the current session — what the per-compositor backends (and the
 /// Windows isolate gate) apply at create time. Precedence, mirroring the rest of the policy surface:
-/// the **console policy** when configured, else the legacy **`PUNKTFUNK_{KWIN,MUTTER}_VIRTUAL_PRIMARY`**
+/// the **console policy** when configured, else the legacy **`YUNHUAN_{KWIN,MUTTER}_VIRTUAL_PRIMARY`**
 /// env (an operator's explicit choice — `1`→exclusive, `0`→extend), else the **Auto** default
 /// ([`resolve_topology`]: exclusive on the auto-detected desktop / Windows, extend under a compositor
 /// pin). Always resolved (never [`policy::Topology::Auto`]). This is the Stage-2 replacement for the
@@ -647,8 +647,8 @@ pub fn effective_topology() -> policy::Topology {
     // `getenv` UB no matter that these particular keys are ones nobody writes.
     let legacy = with_env_lock(|| {
         [
-            "PUNKTFUNK_KWIN_VIRTUAL_PRIMARY",
-            "PUNKTFUNK_MUTTER_VIRTUAL_PRIMARY",
+            "YUNHUAN_KWIN_VIRTUAL_PRIMARY",
+            "YUNHUAN_MUTTER_VIRTUAL_PRIMARY",
         ]
         .iter()
         .find_map(|k| std::env::var(k).ok())
@@ -685,7 +685,7 @@ pub fn gamescope_splash_client() -> anyhow::Result<()> {
 /// 1. the resolved gamescope binary offers 10-bit PQ capture formats (our `pipewire-hdr` build —
 ///    probed once per process from the `--version` banner), and
 /// 2. this host **spawns** gamescope rather than attaching to a foreign one
-///    (`PUNKTFUNK_GAMESCOPE_NODE`): an attach inherits whatever flags someone else's session was
+///    (`YUNHUAN_GAMESCOPE_NODE`): an attach inherits whatever flags someone else's session was
 ///    started with, so it can promise nothing. (Attach-mode HDR needs the distro's gamescope
 ///    patched — the upstream-PR follow-up.)
 ///
@@ -726,7 +726,7 @@ pub fn gamescope_composites_cursor() -> bool {
 /// `GAMESCOPE_BIN` wrapper (or PATH shim), so the flags are ours.
 ///
 /// **Ask the resolved ROUTE, never the env.** This used to test the spawn-vs-attach term by reading
-/// `PUNKTFUNK_GAMESCOPE_NODE`, which worked only while `apply_input_env` PUBLISHED its decision into
+/// `YUNHUAN_GAMESCOPE_NODE`, which worked only while `apply_input_env` PUBLISHED its decision into
 /// that key. Phase 2.3 deleted the publication (routing.rs: "Nothing is written back to the two
 /// knobs") and left the key as an operator override — rung 2 of a 6-rung ladder — so the session
 /// that reaches [`GamescopeRoute::Attach`] at the ladder's rung 5 instead (a foreign gamescope on an
@@ -783,7 +783,7 @@ fn gamescope_ours_and(#[cfg(target_os = "linux")] probe: fn() -> bool) -> bool {
 ///
 /// Two ways to land on a foreign session, and both must count:
 ///
-/// * `mirror_pinned` — a `PUNKTFUNK_CAPTURE_MONITOR` pin routes [`open`] to the mirror backend,
+/// * `mirror_pinned` — a `YUNHUAN_CAPTURE_MONITOR` pin routes [`open`] to the mirror backend,
 ///   whose gamescope arm attaches to the node the RUNNING session already publishes without
 ///   consulting the sub-mode ladder at all. On a Bazzite/SteamOS box that session is Game Mode's,
 ///   i.e. by definition not ours.
@@ -922,7 +922,7 @@ mod tests {
         assert_eq!(compositor_from_xdg("SWAY").unwrap(), Compositor::Wlroots);
     }
 
-    /// Cinnamon must NOT fall into the generic "set PUNKTFUNK_COMPOSITOR" arm: Muffin has no
+    /// Cinnamon must NOT fall into the generic "set YUNHUAN_COMPOSITOR" arm: Muffin has no
     /// virtual-output API, so there is no value of that variable which makes a Cinnamon desktop
     /// host a virtual display. The error has to name gamescope — the one route that works on an
     /// LMDE/Mint box — or the user is sent hunting for a setting that does not exist.
@@ -966,7 +966,7 @@ mod tests {
     #[test]
     fn unknown_desktop_keeps_the_generic_error() {
         let err = compositor_from_xdg("XFCE").unwrap_err().to_string();
-        assert!(err.contains("PUNKTFUNK_COMPOSITOR"), "{err}");
+        assert!(err.contains("YUNHUAN_COMPOSITOR"), "{err}");
         assert!(!err.contains("Muffin"), "{err}");
     }
 
@@ -1000,7 +1000,7 @@ mod tests {
     /// [`gamescope_composites_cursor`]. Both answers are IRREVOCABLE once the punktfunk/1 Welcome
     /// has gone out (bit depth is fixed there; the session plan's cursor decision feeds the encoder
     /// open), so an over-promise here is not recoverable at runtime — which is why the regression
-    /// this pins mattered: the term used to be read off `PUNKTFUNK_GAMESCOPE_NODE`, a key nothing
+    /// this pins mattered: the term used to be read off `YUNHUAN_GAMESCOPE_NODE`, a key nothing
     /// writes any more, so every foreign session answered "ours".
     #[test]
     fn only_a_session_we_start_can_promise_gamescope_capabilities() {

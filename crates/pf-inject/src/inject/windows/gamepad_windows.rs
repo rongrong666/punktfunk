@@ -15,7 +15,7 @@
 use super::gamepad_raii::{sw_create_cb, PadChannel, SwCreateCtx};
 use crate::pad_slots::PadSlots;
 use anyhow::{anyhow, Result};
-use punktfunk_core::input::{GamepadEvent, MAX_PADS};
+use yunhuan_core::input::{GamepadEvent, MAX_PADS};
 use std::ffi::c_void;
 use std::sync::atomic::{fence, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -254,7 +254,7 @@ impl XusbWinPad {
 }
 
 // The abandoned-rumble force-off window is shared with the UHID/UMDF pump —
-// `uhid_manager::rumble_idle_timeout()` (`PUNKTFUNK_RUMBLE_IDLE_MS` hatch, default 2.5 s). XInput
+// `uhid_manager::rumble_idle_timeout()` (`YUNHUAN_RUMBLE_IDLE_MS` hatch, default 2.5 s). XInput
 // vibration is level-triggered — it persists until the game sets it to zero — so a game that
 // latches a rumble and then stops calling `XInputSetState` (a residual left at a menu / loading
 // screen, or a plain forgotten stop) would otherwise drone to the client forever (measured: a

@@ -47,7 +47,7 @@ pub(super) fn codec_guid(codec: Codec) -> nv::GUID {
 }
 
 /// Resolved per-frame slice count for a session (latency plan §7 LN1, Phase 3): the
-/// `PUNKTFUNK_NVENC_SLICES` env override wins (1..=32; **1 = the explicit single-slice
+/// `YUNHUAN_NVENC_SLICES` env override wins (1..=32; **1 = the explicit single-slice
 /// escape**, needed now that a backend can default higher), else the backend's
 /// `default_slices` — on Linux direct-NVENC the Phase-3 default of 4 CLAMPED to the session's
 /// negotiated client-decoder ceiling (`VIDEO_CAP_MULTI_SLICE` / GameStream's
@@ -61,7 +61,7 @@ pub(super) fn resolve_slices(codec: Codec, default_slices: u32) -> u32 {
     if !matches!(codec, Codec::H264 | Codec::H265) {
         return 1;
     }
-    std::env::var("PUNKTFUNK_NVENC_SLICES")
+    std::env::var("YUNHUAN_NVENC_SLICES")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|n| (1..=32).contains(n))
@@ -69,7 +69,7 @@ pub(super) fn resolve_slices(codec: Codec, default_slices: u32) -> u32 {
 }
 
 /// Resolved sub-frame readback (`enableSubFrameWrite` + `reportSliceOffsets`; sync sessions
-/// only, see [`build_init_params`]): `PUNKTFUNK_NVENC_SUBFRAME` tri-state — `0` = never (the
+/// only, see [`build_init_params`]): `YUNHUAN_NVENC_SUBFRAME` tri-state — `0` = never (the
 /// default-on escape), `1` = force (even where the caps probe says unsupported — an operator
 /// explicitly testing), unset = the backend's `default_on` — which is the GPU's
 /// `SUBFRAME_READBACK` caps-probe result on **both** backends now (Linux since Phase 3, Windows
@@ -77,14 +77,14 @@ pub(super) fn resolve_slices(codec: Codec, default_slices: u32) -> u32 {
 /// been stale since that flip, which mattered because it made the AUTO-plus-sub-frame dead
 /// combination look Linux-only when it is fleet-wide.
 pub(super) fn resolve_subframe(default_on: bool) -> bool {
-    match std::env::var("PUNKTFUNK_NVENC_SUBFRAME").as_deref() {
+    match std::env::var("YUNHUAN_NVENC_SUBFRAME").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
         _ => default_on,
     }
 }
 
-/// Whether the operator EXPLICITLY forced sub-frame readback on (`PUNKTFUNK_NVENC_SUBFRAME=1`)
+/// Whether the operator EXPLICITLY forced sub-frame readback on (`YUNHUAN_NVENC_SUBFRAME=1`)
 /// — the log-severity input to [`resolve_split_subframe`]: a forced knob being overridden
 /// deserves a `warn`, a default being tuned an `info`. Callers LATCH this once next to their
 /// resolved subframe state (an env re-read at reconfigure would violate the "open and
@@ -96,7 +96,7 @@ pub(super) fn resolve_subframe(default_on: bool) -> bool {
 #[cfg(any(target_os = "linux", windows))]
 pub(super) fn subframe_env_forced() -> bool {
     matches!(
-        std::env::var("PUNKTFUNK_NVENC_SUBFRAME").as_deref(),
+        std::env::var("YUNHUAN_NVENC_SUBFRAME").as_deref(),
         Ok("1")
     )
 }
@@ -123,7 +123,7 @@ pub(super) fn subframe_env_forced() -> bool {
 ///   [`build_init_params`] from this `subframe` alone;
 /// * the READER ([`Encoder::poll_chunk`]'s `subframe_chunks` latch) additionally requires
 ///   `slices >= 2`, and [`resolve_slices`] returns 1 for AV1 **unconditionally** — before the
-///   `PUNKTFUNK_NVENC_SLICES` override is even read, because AV1 partitions via tiles rather
+///   `YUNHUAN_NVENC_SLICES` override is even read, because AV1 partitions via tiles rather
 ///   than slices.
 ///
 /// So an AV1 session armed the driver to publish its output unit by unit and then read it with
@@ -192,7 +192,7 @@ pub(super) fn resolve_split_subframe(
         if subframe_forced {
             tracing::warn!(
                 split_mode,
-                "PUNKTFUNK_NVENC_SUBFRAME=1 cannot be honoured on AV1 — its sub-frame units are \
+                "YUNHUAN_NVENC_SUBFRAME=1 cannot be honoured on AV1 — its sub-frame units are \
                  TILES and the chunked reader cuts on Annex-B slice boundaries, so arming the \
                  writer would ship only the first tile of every frame; sub-frame readback \
                  disabled for this session (split encode is unaffected)"
@@ -213,16 +213,16 @@ pub(super) fn resolve_split_subframe(
         if subframe_forced {
             tracing::warn!(
                 split_mode,
-                "HEVC forced split-encode and PUNKTFUNK_NVENC_SUBFRAME=1 are mutually \
+                "HEVC forced split-encode and YUNHUAN_NVENC_SUBFRAME=1 are mutually \
                  unsupported (nvEncodeAPI.h) — sub-frame readback disabled for this session; \
-                 set PUNKTFUNK_SPLIT_ENCODE=0 to choose sub-frame instead"
+                 set YUNHUAN_SPLIT_ENCODE=0 to choose sub-frame instead"
             );
         } else {
             tracing::info!(
                 split_mode,
                 "HEVC forced split-encode supersedes default-on sub-frame readback (mutually \
                  unsupported per nvEncodeAPI.h; split is the 4K120 throughput lever) — set \
-                 PUNKTFUNK_SPLIT_ENCODE=0 to choose sub-frame instead"
+                 YUNHUAN_SPLIT_ENCODE=0 to choose sub-frame instead"
             );
         }
         return (split_mode, false);
@@ -238,7 +238,7 @@ pub(super) fn resolve_split_subframe(
         tracing::debug!(
             "NVENC: split-encode AUTO with sub-frame readback on — the driver cannot split HEVC \
              in this combination, so this session runs SINGLE-ENGINE (measured). Set \
-             PUNKTFUNK_NVENC_SUBFRAME=0 to trade sub-frame for a real split."
+             YUNHUAN_NVENC_SUBFRAME=0 to trade sub-frame for a real split."
         );
     }
     (split_mode, subframe)
@@ -336,7 +336,7 @@ mod split_subframe_tests {
     /// rejected 835/836 AUs, and only NVIDIA's lenient hardware decoder hid it.
     ///
     /// The `true` argument here is `subframe_forced` — even an operator's explicit
-    /// `PUNKTFUNK_NVENC_SUBFRAME=1` cannot buy a working AV1 sub-frame session, so it is
+    /// `YUNHUAN_NVENC_SUBFRAME=1` cannot buy a working AV1 sub-frame session, so it is
     /// refused (loudly) rather than honoured into a truncated stream.
     #[test]
     fn av1_keeps_split_but_never_arms_subframe() {
@@ -368,7 +368,7 @@ mod split_subframe_tests {
     ///
     /// The reader's gate is `subframe_chunks = slices >= 2 && subframe_on && sync`. For AV1
     /// [`resolve_slices`] returns 1 *by construction* (it early-returns for non-H.26x before
-    /// reading `PUNKTFUNK_NVENC_SLICES`, which is also what makes this test independent of the
+    /// reading `YUNHUAN_NVENC_SLICES`, which is also what makes this test independent of the
     /// environment it runs in), so the reader can never arm — and therefore the writer must
     /// never arm either.
     ///
@@ -640,7 +640,7 @@ pub(super) fn store_split_verdict(key: SplitKey, mode: u32) {
 #[cfg(any(target_os = "linux", windows))]
 /// Drop every cached verdict. Test-only: the cache is process-global, so an on-hardware test that
 /// runs an arbitration would otherwise leak its verdict into every later test that opens the same
-/// config with `PUNKTFUNK_SPLIT_ENCODE` unset — which is exactly the shape the D5 legs use.
+/// config with `YUNHUAN_SPLIT_ENCODE` unset — which is exactly the shape the D5 legs use.
 // Linux-only: its sole caller is `nvenc_cuda`'s arbitration on-hw test. Ungated it is dead
 // code on Windows — the same item-level trap, now four times over.
 #[cfg(all(test, target_os = "linux"))]
@@ -654,7 +654,7 @@ mod tests {
     use crate::{clamp_to_engines, max_forced_split_mode, resolve_split_mode};
     use nv::NV_ENC_SPLIT_ENCODE_MODE as M;
 
-    // These assume PUNKTFUNK_SPLIT_ENCODE is unset (CI); an operator override deliberately wins.
+    // These assume YUNHUAN_SPLIT_ENCODE is unset (CI); an operator override deliberately wins.
 
     /// `encodeCodecConfig` is a C union, so the HEVC 4:4:4 arm must be codec-gated or it stamps
     /// `hevcConfig` bytes onto another codec's config. Before the gate this branch was reached on
@@ -762,7 +762,7 @@ mod tests {
         // ⚠ BEHAVIOUR FLIP, deliberate: the config the Main10 veto was measured on (7.6 ms
         // forced-2 vs 2.8 ms single-engine on Ada) now clears the pixel-rate bar and SPLITS. The
         // datapoint is one sample at low bits/frame; re-measuring it on Ada is the first on-glass
-        // item, and PUNKTFUNK_SPLIT_ENCODE=0 is the escape if it regresses.
+        // item, and YUNHUAN_SPLIT_ENCODE=0 is the escape if it regresses.
         assert_eq!(
             resolve_split_mode(Codec::H265, 10, five_k_240, 2),
             M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32
@@ -1199,7 +1199,7 @@ pub(super) unsafe fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: Lo
     // Shrink the VBV with the bitrate (NVENC validates it against the same level ceiling), but only
     // when the GPU advertises custom-VBV support — else keep the preset default.
     if c.custom_vbv {
-        // ~1-frame VBV by default; PUNKTFUNK_VBV_FRAMES scales it (parity with AMF/VAAPI/QSV).
+        // ~1-frame VBV by default; YUNHUAN_VBV_FRAMES scales it (parity with AMF/VAAPI/QSV).
         let vbv = ((c.bitrate as f64 / c.fps.max(1) as f64) * crate::vbv_frames_env())
             .clamp(1.0, u32::MAX as f64) as u32;
         cfg.rcParams.vbvBufferSize = vbv;

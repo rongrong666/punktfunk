@@ -52,7 +52,7 @@ pub const AUDIO_FORMATS: &[(&str, &str)] = &[
 /// string. Deriving the pair FROM the stored value is what stops the menu row and the format ever
 /// disagreeing.
 pub fn audio_format_wire(setting: &str) -> Option<(u32, u8)> {
-    use punktfunk_core::audio::pcm::BITS_24;
+    use yunhuan_core::audio::pcm::BITS_24;
     match setting {
         AUDIO_FORMAT_LOSSLESS_48 => Some((48_000, BITS_24)),
         AUDIO_FORMAT_LOSSLESS_96 => Some((96_000, BITS_24)),

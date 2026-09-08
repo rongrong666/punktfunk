@@ -19,7 +19,7 @@ publish = false
 # Just `punktfunk_core::Mode` (win_display.rs), which lives in the ungated `config` module — the
 # `quic` feature this used to request dragged quinn/tokio/rcgen/hmac/spake2/opus/rustls into a leaf
 # crate's declared closure for one type.
-punktfunk-core = { path = "../punktfunk-core", default-features = false }
+yunhuan-core = { path = "../yunhuan-core", default-features = false }
 pf-paths = { path = "../pf-paths" }
 tracing = "0.1"
 # The pnp-disabled-monitors state file (a `Vec<String>` of instance ids) is serialized as JSON.

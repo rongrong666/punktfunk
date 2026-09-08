@@ -28,7 +28,7 @@ pub(crate) use setup::{codec_label, codec_mime};
 use sync_loop::run_sync;
 
 use ndk::native_window::NativeWindow;
-use punktfunk_core::client::NativeClient;
+use yunhuan_core::client::NativeClient;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -55,7 +55,7 @@ const RENDERED_CAP: usize = 64;
 /// How long the decoder may be FED while producing nothing before we treat it as un-anchored and
 /// ask the host for a fresh IDR.
 ///
-/// The shared gate's per-AU streak ([`punktfunk_core::reanchor::ReanchorGate::on_no_output`]) can't
+/// The shared gate's per-AU streak ([`yunhuan_core::reanchor::ReanchorGate::on_no_output`]) can't
 /// be used verbatim here: it counts one-in/one-out decodes (the desktop clients' `LOW_DELAY`
 /// libavcodec path and Apple's VideoToolbox), while MediaCodec is pipelined — inputs and outputs
 /// don't pair up, so "this AU produced no output" isn't a thing this loop can observe. A wall-clock
@@ -131,7 +131,7 @@ pub(crate) struct DecodeOptions {
     ///
     /// ⚠ Only a seed: `preferredDisplayModeId` is a REQUEST the system may refuse, so the mode
     /// named here is not necessarily the one the panel ends up in. The measured timeline spacing
-    /// corrects it in both directions ([`punktfunk_core::phase::PanelGrid`]).
+    /// corrects it in both directions ([`yunhuan_core::phase::PanelGrid`]).
     pub panel_hz: i32,
     /// The video `SurfaceView`'s on-screen pixel size (the aspect-fitted display footprint), from
     /// Kotlin at `surfaceCreated`. The ASurfaceControl backend composites its layer in this

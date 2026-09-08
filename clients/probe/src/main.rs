@@ -14,7 +14,7 @@
 //! virtual microphone source (record it host-side to hear the tone). `--touch-test` drags a
 //! synthetic finger in a circle → host libei `ei_touchscreen` injection. `--rich-input-test`
 //! drives a virtual DualSense touchpad + motion over the 0xCC plane (host on
-//! `PUNKTFUNK_GAMEPAD=dualsense`) and logs the 0xCD HID-output feedback (lightbar / adaptive
+//! `YUNHUAN_GAMEPAD=dualsense`) and logs the 0xCD HID-output feedback (lightbar / adaptive
 //! triggers) that comes back.
 //!
 //! `--pin <64-hex>` pins the host's certificate fingerprint (the host logs it at startup);
@@ -44,21 +44,21 @@
 //!         [--launch APP] [--name NAME] [--speed-test KBPS:MS]
 //!         [--input-test | --mic-test [--mic-burst] | --touch-test | --rich-input-test]
 //!         [--pin HEX | --pair PIN] [--compositor NAME] [--gamepad NAME] | --discover [SECS]`
-//! Env: `PUNKTFUNK_CLIENT_10BIT=1` / `PUNKTFUNK_CLIENT_444=1` advertise the 10-bit / 4:4:4 caps.
+//! Env: `YUNHUAN_CLIENT_10BIT=1` / `YUNHUAN_CLIENT_444=1` advertise the 10-bit / 4:4:4 caps.
 #![forbid(unsafe_code)]
 
 use anyhow::{anyhow, Context, Result};
-use punktfunk_core::config::GamepadPref;
-use punktfunk_core::config::Role;
-use punktfunk_core::input::{InputEvent, InputKind};
-use punktfunk_core::packet::FLAG_PROBE;
-use punktfunk_core::quic::{
+use yunhuan_core::config::GamepadPref;
+use yunhuan_core::config::Role;
+use yunhuan_core::input::{InputEvent, InputKind};
+use yunhuan_core::packet::FLAG_PROBE;
+use yunhuan_core::quic::{
     endpoint, io, window_loss_ppm, BitrateChanged, CursorRenderMode, Hello, LossReport,
     ProbeRequest, ProbeResult, Reconfigure, Reconfigured, RequestKeyframe, SetBitrate, Start,
     Welcome,
 };
-use punktfunk_core::transport::UdpTransport;
-use punktfunk_core::{CompositorPref, Mode, PunktfunkError, Session};
+use yunhuan_core::transport::UdpTransport;
+use yunhuan_core::{CompositorPref, Mode, PunktfunkError, Session};
 use std::io::Write;
 
 struct Args {
@@ -74,7 +74,7 @@ struct Args {
     /// `--touch-test` — drag a synthetic finger in a circle (proves the touch path).
     touch_test: bool,
     /// `--rich-input-test` — drive the DualSense touchpad + motion over 0xCC (host needs
-    /// `PUNKTFUNK_GAMEPAD=dualsense`); also logs the 0xCD HID-output feedback that comes back.
+    /// `YUNHUAN_GAMEPAD=dualsense`); also logs the 0xCD HID-output feedback that comes back.
     rich_input_test: bool,
     /// `--quit` — close the connection with the deliberate-quit code (`QUIT_CLOSE_CODE`) at end of
     /// stream, so the host tears its virtual display down immediately (skips keep-alive linger). A
@@ -109,7 +109,7 @@ struct Args {
     /// `--audio-format opus|lossless48|lossless96|<rate>/<bits>` — what to ask the host for on the
     /// audio plane. `opus` (default) sends the UNSPECIFIED sentinel and keeps the legacy `0xC9`
     /// wire; anything else asks for the lossless `0xD3` plane at that rate and depth. The rate set
-    /// is [`punktfunk_core::audio::pcm::rate_is_supported`] — the probe does not restate it.
+    /// is [`yunhuan_core::audio::pcm::rate_is_supported`] — the probe does not restate it.
     audio_format: Option<(u32, u8)>,
     /// `--audio-out FILE` — write the DECODED audio to `FILE` as raw interleaved `f32` little-endian
     /// at the resolved rate and channel count, for offline analysis.
@@ -181,7 +181,7 @@ fn hex(fp: &[u8; 32]) -> String {
 /// paired.
 fn load_or_create_identity() -> Result<(String, String)> {
     let home = std::env::var("HOME").context("HOME unset")?;
-    let dir = std::path::PathBuf::from(home).join(".config/punktfunk");
+    let dir = std::path::PathBuf::from(home).join(".config/yunhuan");
     let (cp, kp) = (dir.join("client-cert.pem"), dir.join("client-key.pem"));
     if let (Ok(c), Ok(k)) = (std::fs::read_to_string(&cp), std::fs::read_to_string(&kp)) {
         // Re-lock a store an older build left world-readable (this key is shared with the other
@@ -292,25 +292,25 @@ fn parse_args() -> Args {
         remode,
         rebitrate,
         pair: get("--pair").map(String::from),
-        name: get("--name").unwrap_or("punktfunk-probe").to_string(),
+        name: get("--name").unwrap_or("yunhuan-probe").to_string(),
         compositor,
         gamepad,
         bitrate_kbps: get("--bitrate").and_then(|s| s.parse().ok()).unwrap_or(0),
-        audio_channels: punktfunk_core::audio::normalize_channels(
+        audio_channels: yunhuan_core::audio::normalize_channels(
             get("--audio-channels")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(2),
         ),
         audio_format: match get("--audio-format").unwrap_or("opus") {
             "opus" => None,
-            "lossless48" => Some((punktfunk_core::audio::SAMPLE_RATE_HZ, 24)),
+            "lossless48" => Some((yunhuan_core::audio::SAMPLE_RATE_HZ, 24)),
             "lossless96" => Some((96_000, 24)),
             spec => {
                 let (r, b) = spec.split_once('/').unwrap_or((spec, "24"));
                 match (r.parse::<u32>(), b.parse::<u8>()) {
                     (Ok(r), Ok(b))
-                        if punktfunk_core::audio::pcm::rate_is_supported(r)
-                            && punktfunk_core::audio::pcm::depth_is_supported(b) =>
+                        if yunhuan_core::audio::pcm::rate_is_supported(r)
+                            && yunhuan_core::audio::pcm::depth_is_supported(b) =>
                     {
                         Some((r, b))
                     }
@@ -326,10 +326,10 @@ fn parse_args() -> Args {
         },
         audio_out: get("--audio-out").map(String::from),
         preferred_codec: match get("--codec").unwrap_or("auto") {
-            "h264" | "avc" => punktfunk_core::quic::CODEC_H264,
-            "hevc" | "h265" => punktfunk_core::quic::CODEC_HEVC,
-            "av1" => punktfunk_core::quic::CODEC_AV1,
-            "pyrowave" => punktfunk_core::quic::CODEC_PYROWAVE,
+            "h264" | "avc" => yunhuan_core::quic::CODEC_H264,
+            "hevc" | "h265" => yunhuan_core::quic::CODEC_HEVC,
+            "av1" => yunhuan_core::quic::CODEC_AV1,
+            "pyrowave" => yunhuan_core::quic::CODEC_PYROWAVE,
             _ => 0, // auto — no preference
         },
         launch: get("--launch").map(str::to_string),
@@ -360,14 +360,16 @@ fn now_ns() -> u64 {
 /// bitstream is dumped verbatim, so an H.264 software-host session should be saved as `.h264`.
 fn codec_ext(codec: u8) -> &'static str {
     match codec {
-        punktfunk_core::quic::CODEC_H264 => "h264",
-        punktfunk_core::quic::CODEC_AV1 => "av1",
-        punktfunk_core::quic::CODEC_PYROWAVE => "pyrowave",
+        yunhuan_core::quic::CODEC_H264 => "h264",
+        yunhuan_core::quic::CODEC_AV1 => "av1",
+        yunhuan_core::quic::CODEC_PYROWAVE => "pyrowave",
         _ => "h265",
     }
 }
 
 fn main() {
+    // punktfunk→yunhuan env bridge first (see yunhuan_core::env).
+    yunhuan_core::env::apply_legacy_env_prefix();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -392,7 +394,7 @@ fn run(args: Args) -> Result<()> {
             .rsplit_once(':')
             .context("--connect host:port")?;
         let identity = load_or_create_identity()?;
-        let fp = punktfunk_core::client::NativeClient::pair(
+        let fp = yunhuan_core::client::NativeClient::pair(
             host,
             port.parse().context("port")?,
             (&identity.0, &identity.1),
@@ -501,7 +503,7 @@ async fn session(args: Args) -> Result<()> {
     );
     let ep = ep.map_err(|e| anyhow!("QUIC client endpoint: {e}"))?;
     let conn = ep
-        .connect(remote, "punktfunk")
+        .connect(remote, "yunhuan")
         .context("connect")?
         .await
         .context("QUIC handshake (a pin mismatch fails here)")?;
@@ -523,7 +525,7 @@ async fn session(args: Args) -> Result<()> {
     io::write_msg(
         &mut send,
         &Hello {
-            abi_version: punktfunk_core::WIRE_VERSION,
+            abi_version: yunhuan_core::WIRE_VERSION,
             mode: args.mode,
             compositor: args.compositor,
             gamepad: args.gamepad,
@@ -535,8 +537,8 @@ async fn session(args: Args) -> Result<()> {
             launch: args.launch.clone(),
             // This headless tool just dumps the bitstream (no decode), so it can always claim
             // 10-bit / 4:4:4 support. Gated by env so latency runs stay on the 8-bit 4:2:0 baseline:
-            // PUNKTFUNK_CLIENT_10BIT=1 advertises VIDEO_CAP_10BIT (host Main10 path);
-            // PUNKTFUNK_CLIENT_444=1 advertises VIDEO_CAP_444 (host HEVC 4:4:4 path) — verify the
+            // YUNHUAN_CLIENT_10BIT=1 advertises VIDEO_CAP_10BIT (host Main10 path);
+            // YUNHUAN_CLIENT_444=1 advertises VIDEO_CAP_444 (host HEVC 4:4:4 path) — verify the
             // resulting chroma with `ffprobe` on the `--out` .h265.
             video_caps: {
                 // Always ask for per-AU host timings (0xCF) — this is a measurement tool, and the
@@ -545,21 +547,21 @@ async fn session(args: Args) -> Result<()> {
                 // qualifies for `--speed-test` bursts; without the bit the host declines them.
                 // STREAMED_AU: the same shared reassembler accepts sentinel-headed streamed
                 // blocks, and the probe is exactly the tool that measures the overlap win.
-                let mut caps = punktfunk_core::quic::VIDEO_CAP_HOST_TIMING
-                    | punktfunk_core::quic::VIDEO_CAP_PROBE_SEQ
-                    | punktfunk_core::quic::VIDEO_CAP_STREAMED_AU;
-                if std::env::var_os("PUNKTFUNK_CLIENT_10BIT").is_some() {
-                    caps |= punktfunk_core::quic::VIDEO_CAP_10BIT;
+                let mut caps = yunhuan_core::quic::VIDEO_CAP_HOST_TIMING
+                    | yunhuan_core::quic::VIDEO_CAP_PROBE_SEQ
+                    | yunhuan_core::quic::VIDEO_CAP_STREAMED_AU;
+                if std::env::var_os("YUNHUAN_CLIENT_10BIT").is_some() {
+                    caps |= yunhuan_core::quic::VIDEO_CAP_10BIT;
                 }
-                if std::env::var_os("PUNKTFUNK_CLIENT_444").is_some() {
-                    caps |= punktfunk_core::quic::VIDEO_CAP_444;
+                if std::env::var_os("YUNHUAN_CLIENT_444").is_some() {
+                    caps |= yunhuan_core::quic::VIDEO_CAP_444;
                 }
-                // PUNKTFUNK_CLIENT_CHACHA20=1 advertises VIDEO_CAP_CHACHA20 — drives the
+                // YUNHUAN_CLIENT_CHACHA20=1 advertises VIDEO_CAP_CHACHA20 — drives the
                 // host's ChaCha20-Poly1305 session-cipher resolution (the soft-AES armv7
                 // negotiation, design/chacha20-session-cipher.md §7) without a webOS build;
                 // the negotiated cipher is reported in the welcome log line below.
-                if std::env::var_os("PUNKTFUNK_CLIENT_CHACHA20").is_some() {
-                    caps |= punktfunk_core::quic::VIDEO_CAP_CHACHA20;
+                if std::env::var_os("YUNHUAN_CLIENT_CHACHA20").is_some() {
+                    caps |= yunhuan_core::quic::VIDEO_CAP_CHACHA20;
                 }
                 caps
             },
@@ -568,31 +570,31 @@ async fn session(args: Args) -> Result<()> {
             audio_channels: args.audio_channels,
             // The probe just dumps the bitstream (no decode), so it advertises every codec — HEVC
             // (the host default) AND H.264 (so it can drive a GPU-less software host,
-            // `PUNKTFUNK_ENCODER=software`) AND AV1. The host picks one and reports it in
+            // `YUNHUAN_ENCODER=software`) AND AV1. The host picks one and reports it in
             // `Welcome::codec`; the dump extension follows that.
-            video_codecs: punktfunk_core::quic::CODEC_H264
-                | punktfunk_core::quic::CODEC_HEVC
-                | punktfunk_core::quic::CODEC_AV1
+            video_codecs: yunhuan_core::quic::CODEC_H264
+                | yunhuan_core::quic::CODEC_HEVC
+                | yunhuan_core::quic::CODEC_AV1
                 // PyroWave only on request: a PyroWave-default host would otherwise pick it
                 // for every probe run, changing the dump format under long-standing recipes.
-                | if args.preferred_codec == punktfunk_core::quic::CODEC_PYROWAVE {
-                    punktfunk_core::quic::CODEC_PYROWAVE
+                | if args.preferred_codec == yunhuan_core::quic::CODEC_PYROWAVE {
+                    yunhuan_core::quic::CODEC_PYROWAVE
                 } else {
                     0
                 },
             // `--codec` soft preference (0 = auto). The host honors it when it can emit it.
             preferred_codec: args.preferred_codec,
-            // PUNKTFUNK_CLIENT_PEAK_NITS=<nits> advertises a synthetic display volume — the host
+            // YUNHUAN_CLIENT_PEAK_NITS=<nits> advertises a synthetic display volume — the host
             // writes it into the virtual display's EDID (CTA HDR block), so the EDID-forwarding
             // path can be validated headlessly (check the host's monitor caps / ADD log line).
-            display_hdr: punktfunk_core::client::display_hdr_env_override(),
+            display_hdr: yunhuan_core::client::display_hdr_env_override(),
             // No CLIENT_CAP_CURSOR by default: this headless tool renders nothing — advertising
             // it would just strip the pointer from the dumped bitstream. `--cursor-capture`
             // advertises it deliberately and then flips the channel to the capture model, so the
             // HOST composites and the dump is where the pointer must appear.
             client_caps: {
                 let mut c = if args.cursor_capture {
-                    punktfunk_core::quic::CLIENT_CAP_CURSOR
+                    yunhuan_core::quic::CLIENT_CAP_CURSOR
                 } else {
                     0
                 };
@@ -603,14 +605,14 @@ async fn session(args: Args) -> Result<()> {
                 // format without this bit is a request the host is right to ignore. Set both, or
                 // neither.
                 if args.audio_format.is_some() {
-                    c |= punktfunk_core::quic::CLIENT_CAP_AUDIO_HIRES;
+                    c |= yunhuan_core::quic::CLIENT_CAP_AUDIO_HIRES;
                 }
                 c
             },
             // Like STREAMED_AU above: the shared-core reassembler pins geometry per-frame, so
             // the probe accepts a mid-session shard change (and jumbo growth) up to the
             // receive ceiling — and it's exactly the tool to measure both.
-            max_shard_payload: punktfunk_core::config::max_shard_payload() as u16,
+            max_shard_payload: yunhuan_core::config::max_shard_payload() as u16,
             // `0`/`0` is UNSPECIFIED. For the shipping clients that distinction decides the
             // capability bit — `advertised_client_caps` sets it when either field is non-zero,
             // because it keys on "the caller specified a format", so that 48 kHz/16-bit (the
@@ -636,10 +638,10 @@ async fn session(args: Args) -> Result<()> {
         bit_depth = welcome.bit_depth,
         color = ?welcome.color,
         hdr = welcome.color.is_hdr(),
-        chroma_444 = welcome.chroma_format == punktfunk_core::quic::CHROMA_IDC_444,
+        chroma_444 = welcome.chroma_format == yunhuan_core::quic::CHROMA_IDC_444,
         chroma_format_idc = welcome.chroma_format,
         codec = codec_ext(welcome.codec),
-        cipher = if welcome.cipher == punktfunk_core::quic::CIPHER_CHACHA20_POLY1305 {
+        cipher = if welcome.cipher == yunhuan_core::quic::CIPHER_CHACHA20_POLY1305 {
             "chacha20-poly1305"
         } else {
             "aes-128-gcm"
@@ -663,7 +665,7 @@ async fn session(args: Args) -> Result<()> {
     // Wall-clock skew handshake on the still-private control stream (before --remode/--speed-test
     // take it): align our clock to the host's so the per-frame capture→received latency is valid
     // across machines. `None` ⇒ an old host that doesn't answer — fall back to a shared clock (0).
-    let first_skew = punktfunk_core::quic::clock_sync(&mut send, &mut recv).await;
+    let first_skew = yunhuan_core::quic::clock_sync(&mut send, &mut recv).await;
     let clock_offset_ns = match &first_skew {
         Some(skew) => {
             tracing::info!(
@@ -685,7 +687,7 @@ async fn session(args: Args) -> Result<()> {
         let first = first_skew.as_ref().ok_or_else(|| {
             anyhow!("clock-resync: host never answered the connect-time handshake")
         })?;
-        let second = punktfunk_core::quic::clock_sync(&mut send, &mut recv)
+        let second = yunhuan_core::quic::clock_sync(&mut send, &mut recv)
             .await
             .ok_or_else(|| anyhow!("clock-resync: host did not answer the re-probe"))?;
         let disagree_ns = (second.offset_ns - first.offset_ns).unsigned_abs();
@@ -817,7 +819,7 @@ async fn session(args: Args) -> Result<()> {
         // Per-packet wire size to express delivered bytes as link bytes (header + shard + crypto);
         // every shard is zero-padded to shard_payload so all data packets are this exact size.
         let crypto_overhead = if welcome.encrypt {
-            punktfunk_core::packet::CRYPTO_OVERHEAD as u64
+            yunhuan_core::packet::CRYPTO_OVERHEAD as u64
         } else {
             0
         };
@@ -1068,7 +1070,7 @@ async fn session(args: Args) -> Result<()> {
                     }
                     // Gamepad plane: tap A + sweep the left stick on pad 0 (the host
                     // accumulates these into its virtual xpad; needs /dev/uinput access).
-                    use punktfunk_core::input::gamepad::{AXIS_LS_X, BTN_A};
+                    use yunhuan_core::input::gamepad::{AXIS_LS_X, BTN_A};
                     let pad_events = [
                         (InputKind::GamepadButton, BTN_A, 1),
                         (InputKind::GamepadButton, BTN_A, 0),
@@ -1150,7 +1152,7 @@ async fn session(args: Args) -> Result<()> {
                         pcm[f * 2 + 1] = s;
                     }
                     if let Ok(n) = enc.encode_float(&pcm, &mut out) {
-                        let d = punktfunk_core::quic::encode_mic_datagram(seq, now_ns(), &out[..n]);
+                        let d = yunhuan_core::quic::encode_mic_datagram(seq, now_ns(), &out[..n]);
                         if conn2.send_datagram(d.into()).is_err() {
                             break 'stream;
                         }
@@ -1210,12 +1212,12 @@ async fn session(args: Args) -> Result<()> {
     // Rich-input plane: instantiate pad 0 on the host (a gamepad event creates the virtual
     // DualSense), then drive its touchpad (drag a finger across) + motion (gyro wobble) over the
     // 0xCC plane. Proves the rich client→host path; the 0xCD feedback is logged by the receive
-    // loop below. Requires the host on the DualSense backend (`PUNKTFUNK_GAMEPAD=dualsense`).
+    // loop below. Requires the host on the DualSense backend (`YUNHUAN_GAMEPAD=dualsense`).
     if args.rich_input_test {
         let conn2 = conn.clone();
         tokio::spawn(async move {
-            use punktfunk_core::input::gamepad::{AXIS_LS_X, MOTION_ACCEL_LSB_PER_G};
-            use punktfunk_core::quic::RichInput;
+            use yunhuan_core::input::gamepad::{AXIS_LS_X, MOTION_ACCEL_LSB_PER_G};
+            use yunhuan_core::quic::RichInput;
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             // A neutral gamepad axis event makes the host create the virtual DualSense pad 0.
             let arrive = InputEvent {
@@ -1281,13 +1283,13 @@ async fn session(args: Args) -> Result<()> {
     let rumble_pkts = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let hidout_pkts = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // Set when a self-terminating v2 rumble envelope (0xCA with the seq+ttl tail) arrives — the
-    // Rust-side contract check for `PUNKTFUNK_TEST_FEEDBACK` (asserted at report time). A legacy v1
+    // Rust-side contract check for `YUNHUAN_TEST_FEEDBACK` (asserted at report time). A legacy v1
     // datagram leaves it false, so this only ever fails when a v2 tail we EXPECTED went missing.
     let saw_v2_rumble = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Per-AU host timings (0xCF) → the stream loop, which matches them to received AUs by pts
     // and reports the host/network split. try_send: overflow drops samples, never blocks QUIC.
     let (host_timing_tx, host_timing_rx) =
-        std::sync::mpsc::sync_channel::<punktfunk_core::quic::HostTiming>(512);
+        std::sync::mpsc::sync_channel::<yunhuan_core::quic::HostTiming>(512);
     {
         let (a, ab, r, h) = (
             audio_pkts.clone(),
@@ -1312,8 +1314,8 @@ async fn session(args: Args) -> Result<()> {
             use std::sync::atomic::Ordering::Relaxed;
             let mut hdr_logged = false;
             let mut rumble_logged = false;
-            let lossless = audio_codec == punktfunk_core::quic::AUDIO_CODEC_PCM;
-            let layout = punktfunk_core::audio::layout_for(audio_channels, false);
+            let lossless = audio_codec == yunhuan_core::quic::AUDIO_CODEC_PCM;
+            let layout = yunhuan_core::audio::layout_for(audio_channels, false);
             let mut audio_dec = (!lossless)
                 .then(|| {
                     opus::MSDecoder::new(48_000, layout.streams, layout.coupled, layout.mapping)
@@ -1342,11 +1344,11 @@ async fn session(args: Args) -> Result<()> {
             };
             while let Ok(d) = conn2.read_datagram().await {
                 if let Some((_, _, pcm_wire)) =
-                    punktfunk_core::quic::decode_audio_pcm_datagram(&d).filter(|_| lossless)
+                    yunhuan_core::quic::decode_audio_pcm_datagram(&d).filter(|_| lossless)
                 {
                     a.fetch_add(1, Relaxed);
                     ab.fetch_add(pcm_wire.len() as u64, Relaxed);
-                    if punktfunk_core::audio::pcm::to_f32(pcm_wire, audio_bits, &mut lossless_pcm)
+                    if yunhuan_core::audio::pcm::to_f32(pcm_wire, audio_bits, &mut lossless_pcm)
                         .is_some()
                     {
                         if !audio_decoded_logged {
@@ -1362,7 +1364,7 @@ async fn session(args: Args) -> Result<()> {
                         }
                         write_pcm(&lossless_pcm, &mut audio_out);
                     }
-                } else if let Some((_, _, opus)) = punktfunk_core::quic::decode_audio_datagram(&d) {
+                } else if let Some((_, _, opus)) = yunhuan_core::quic::decode_audio_datagram(&d) {
                     a.fetch_add(1, Relaxed);
                     ab.fetch_add(opus.len() as u64, Relaxed);
                     // Decode + validate: the per-channel sample count must be a legal Opus frame
@@ -1387,7 +1389,7 @@ async fn session(args: Args) -> Result<()> {
                             Err(e) => tracing::debug!(error = %e, "probe audio decode"),
                         }
                     }
-                } else if let Some(u) = punktfunk_core::quic::decode_rumble_envelope(&d) {
+                } else if let Some(u) = yunhuan_core::quic::decode_rumble_envelope(&d) {
                     // Log the first rumble so a loopback test can see the self-terminating v2
                     // envelope tail (seq + TTL) arrived, not just the level. `lt`/`rt` are the v3
                     // impulse-trigger levels: printed beside the envelope because the wire-leg
@@ -1406,25 +1408,25 @@ async fn session(args: Args) -> Result<()> {
                         );
                     }
                     // Record that a v2 tail was present — the Rust-side seq/ttl contract check for
-                    // PUNKTFUNK_TEST_FEEDBACK (asserted at report time).
+                    // YUNHUAN_TEST_FEEDBACK (asserted at report time).
                     if u.envelope.is_some() {
                         saw_v2.store(true, Relaxed);
                     }
                     r.fetch_add(1, Relaxed);
-                } else if let Some(meta) = punktfunk_core::quic::decode_hdr_meta_datagram(&d) {
+                } else if let Some(meta) = yunhuan_core::quic::decode_hdr_meta_datagram(&d) {
                     // HDR static metadata (0xCE). Log the first receipt so a loopback test can
                     // assert the host sent it for an HDR session.
                     if !hdr_logged {
                         hdr_logged = true;
                         tracing::info!(?meta, "HDR static metadata (0xCE)");
                     }
-                } else if let Some(hid) = punktfunk_core::quic::HidOutput::decode(&d) {
+                } else if let Some(hid) = yunhuan_core::quic::HidOutput::decode(&d) {
                     // The DualSense feedback plane (lightbar / player LEDs / adaptive triggers).
                     // Log the first few so a playtest can see triggers/LEDs arrive without spam.
                     if h.fetch_add(1, Relaxed) < 12 {
                         tracing::info!(?hid, "DualSense HID output (0xCD)");
                     }
-                } else if let Some(t) = punktfunk_core::quic::decode_host_timing_datagram(&d) {
+                } else if let Some(t) = yunhuan_core::quic::decode_host_timing_datagram(&d) {
                     // Per-AU host timing (0xCF) — forwarded to the stream loop for the
                     // host/network latency split.
                     let _ = ht_tx.try_send(t);
@@ -1457,7 +1459,7 @@ async fn session(args: Args) -> Result<()> {
         // explicit stop needed (the flag is never set).
         if let Ok(sock) = transport.try_clone_socket() {
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            punktfunk_core::transport::spawn_data_punch(sock, stop);
+            yunhuan_core::transport::spawn_data_punch(sock, stop);
         }
         let mut session =
             Session::new(cfg, Box::new(transport)).map_err(|e| anyhow!("client session: {e:?}"))?;
@@ -1594,7 +1596,7 @@ async fn session(args: Args) -> Result<()> {
             s.flush().ok();
         }
 
-        // PUNKTFUNK_PERF: cumulative receive-path stage split for the whole run — where the
+        // YUNHUAN_PERF: cumulative receive-path stage split for the whole run — where the
         // receive core's time went (kernel drain vs AES-GCM open vs reassembly+FEC). This is
         // the measurement tool's view of the client-pump wall the 2026-07-14 sweeps pinned.
         if let Some(p) = session.take_pump_perf() {
@@ -1607,7 +1609,7 @@ async fn session(args: Args) -> Result<()> {
                 pkts_per_batch = p.packets.checked_div(p.batches.max(1)).unwrap_or(0),
                 decrypt_ns_pkt = per_pkt(p.decrypt_ns),
                 reasm_ns_pkt = per_pkt(p.reasm_ns),
-                "receive stage split (whole run, PUNKTFUNK_PERF)"
+                "receive stage split (whole run, YUNHUAN_PERF)"
             );
         }
 
@@ -1702,17 +1704,17 @@ async fn session(args: Args) -> Result<()> {
     }
 
     // Rust-side rumble-envelope contract check: when the host was told to script a feedback burst
-    // (PUNKTFUNK_TEST_FEEDBACK, shared by a loopback harness), fail if no self-terminating v2 tail
+    // (YUNHUAN_TEST_FEEDBACK, shared by a loopback harness), fail if no self-terminating v2 tail
     // (seq + TTL) arrived — a regression that reverted the host to v1 level datagrams increments the
     // rumble counter identically and would otherwise pass silently. Only tightens an otherwise-OK run
     // (a video failure stays the primary error). The level + hidout planes are asserted end-to-end by
     // the Apple loopback; this covers the seq/ttl tail on the Rust/Linux path.
-    let result = if std::env::var("PUNKTFUNK_TEST_FEEDBACK").as_deref() == Ok("1")
+    let result = if std::env::var("YUNHUAN_TEST_FEEDBACK").as_deref() == Ok("1")
         && result.is_ok()
         && !saw_v2_rumble.load(std::sync::atomic::Ordering::Relaxed)
     {
         Err(anyhow::anyhow!(
-            "PUNKTFUNK_TEST_FEEDBACK: expected a v2 rumble envelope (0xCA seq+ttl tail), received none"
+            "YUNHUAN_TEST_FEEDBACK: expected a v2 rumble envelope (0xCA seq+ttl tail), received none"
         ))
     } else {
         result
@@ -1721,7 +1723,7 @@ async fn session(args: Args) -> Result<()> {
     // `--quit` closes with the deliberate-quit code so the host skips the keep-alive linger; a normal
     // exit uses code 0 (an unwanted-disconnect close → the host lingers for a reconnect).
     let close_code = if args.quit {
-        punktfunk_core::quic::QUIT_CLOSE_CODE
+        yunhuan_core::quic::QUIT_CLOSE_CODE
     } else {
         0
     };

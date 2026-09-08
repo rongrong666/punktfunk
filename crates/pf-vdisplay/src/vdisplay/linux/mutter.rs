@@ -16,7 +16,7 @@
 //!
 //! Requires a running Mutter (`gnome-shell` session, or `gnome-shell --headless` for the
 //! headless host) on the session bus. GNOME is detected via `XDG_CURRENT_DESKTOP=GNOME` or
-//! forced with `PUNKTFUNK_COMPOSITOR=mutter`.
+//! forced with `YUNHUAN_COMPOSITOR=mutter`.
 //!
 //! **Per-client scaling** (`identity` policy §5.4): GNOME persists per-monitor scale to
 //! `monitors.xml` keyed by connector+vendor+product+**serial**, but Mutter mints a fresh serial
@@ -838,7 +838,7 @@ async fn connect(
     // + NVIDIA. At ≤60 Hz we let Mutter derive the refresh from the PipeWire framerate (its 60 Hz
     // default is already correct), so the custom-mode path only runs when it buys something.
     // (A high-refresh virtual CRTC used to SIGSEGV gnome-shell on teardown, which is why this was
-    // once gated behind PUNKTFUNK_MUTTER_VIRTUAL_REFRESH; the stop-screencast-before-any-monitor-
+    // once gated behind YUNHUAN_MUTTER_VIRTUAL_REFRESH; the stop-screencast-before-any-monitor-
     // reconfig teardown below fixed the crash, so pinning the client's refresh is now the default.)
     let mut rec: HashMap<&str, Value> = HashMap::new();
     rec.insert(
@@ -882,7 +882,7 @@ async fn connect(
 // `org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig`.
 //
 // Which shape is `crate::effective_topology()`'s call, not this module's: the console policy first,
-// then the legacy `PUNKTFUNK_{KWIN,MUTTER}_VIRTUAL_PRIMARY` env, then the Auto default. `Primary`
+// then the legacy `YUNHUAN_{KWIN,MUTTER}_VIRTUAL_PRIMARY` env, then the Auto default. `Primary`
 // keeps the physicals on as secondaries; `Exclusive` omits them, so Mutter disables them for the
 // session; `Extend` skips this block entirely.
 //
@@ -1659,7 +1659,7 @@ mod tests {
     ///
     /// Needs a running `gnome-shell` on the session bus. Run it as:
     /// ```text
-    /// PUNKTFUNK_MUTTER_VIRTUAL_PRIMARY=0 \
+    /// YUNHUAN_MUTTER_VIRTUAL_PRIMARY=0 \
     ///   cargo test -p pf-vdisplay -- --ignored --nocapture live_mutter_create_drop
     /// ```
     /// **Set that variable** unless you mean to exercise the exclusive topology: without it the

@@ -14,7 +14,7 @@ description = "punktfunk host input injection: per-OS keyboard/mouse injectors +
 publish = false
 
 [dependencies]
-punktfunk-core = { path = "../punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../yunhuan-core", features = ["quic"] }
 pf-driver-proto = { path = "../pf-driver-proto" }
 pf-host-config = { path = "../pf-host-config" }
 pf-paths = { path = "../pf-paths" }
@@ -42,13 +42,13 @@ wayland-backend = "0.3"
 reis = { version = "0.7.1", features = ["tokio"] }
 futures-util = "0.3"
 # `macros` is for the `tokio::select!` in the libei and steam_usbip worker loops. It used to be
-# absent and compile anyway, borrowed from punktfunk-core's `quic` feature via unification — i.e. an
+# absent and compile anyway, borrowed from yunhuan-core's `quic` feature via unification — i.e. an
 # unrelated crate dropping it would have broken this one.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "macros"] }
 # Builds/validates the xkb keymap uploaded to the virtual keyboard + tracks modifier state.
 xkbcommon = "0.9"
 # Vendored + trimmed usbip server core — presents a virtual Steam Deck over USB/IP for Steam Input.
-usbip-sim = { path = "../punktfunk-host/vendor/usbip-sim" }
+usbip-sim = { path = "../yunhuan-host/vendor/usbip-sim" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # The streamed-output desktop rect (CCD source rect) absolute input maps into — the same

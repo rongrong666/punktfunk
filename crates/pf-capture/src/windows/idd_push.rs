@@ -504,7 +504,7 @@ pub struct IddPushCapturer {
     max_hb_age_us: u64,
     /// The Phase A.2 micro-probe engine (refcounted process singleton) — its window read rides
     /// every stall report so the verdict matrix can name the disturbance class. `None` when
-    /// `PUNKTFUNK_STALL_PROBES=0` opted the box out (the engine costs standing threads); the
+    /// `YUNHUAN_STALL_PROBES=0` opted the box out (the engine costs standing threads); the
     /// verdict matrix already treats an absent probe window as never-stalled, so reports just
     /// lose the corroborating legs, never invent them.
     probes: Option<Arc<probes::ProbeEngine>>,
@@ -1961,7 +1961,7 @@ impl Capturer for IddPushCapturer {
         }
     }
 
-    fn hdr_meta(&self) -> Option<punktfunk_core::quic::HdrMeta> {
+    fn hdr_meta(&self) -> Option<yunhuan_core::quic::HdrMeta> {
         // While the display is HDR we emit BT.2020 PQ (Rgb10a2) → the encoder forces HEVC Main10 + the
         // PQ VUI; pair that with a mastering-display SEI so any decoder tone-maps from a real grade. The
         // driver doesn't (yet) forward the OS's IDDCX_HDR10_METADATA, so use the generic HDR10 baseline
@@ -1972,7 +1972,7 @@ impl Capturer for IddPushCapturer {
     fn pipeline_depth(&self) -> usize {
         // 2 = one frame deferred: submit N+1 (capture + convert/copy into a fresh out-ring texture) while
         // NVENC encodes N on the ASIC. We hand a rotating `OUT_RING` of output textures, so this is safe.
-        // `PUNKTFUNK_IDD_DEPTH` overrides (1 disables pipelining). The ceiling is `OUT_RING - 1`, NOT
+        // `YUNHUAN_IDD_DEPTH` overrides (1 disables pipelining). The ceiling is `OUT_RING - 1`, NOT
         // `OUT_RING`: `d` frames in flight need `d + 1` textures, because the rotation has to hand out a
         // slot that is not one of the `d` still being encoded. Clamping to `OUT_RING` admitted depth 3 on
         // a 3-slot ring, where `repeat_last`'s rotation lands back on the slot NVENC is reading and the

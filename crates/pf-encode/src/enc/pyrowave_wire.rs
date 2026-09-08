@@ -248,7 +248,7 @@ pub(crate) fn build_au(
 ///   allowance. Cutting an AU into dozens of chunks therefore erodes the pacing this host does to
 ///   stop line-rate bursts from overrunning the NIC — the failure mode the pacer exists for.
 const STREAM_CHUNK_TARGET_BYTES: usize = 256 * 1024;
-/// Clamp on the `PUNKTFUNK_PYROWAVE_CHUNK_KIB` override (see [`stream_chunk_step`]).
+/// Clamp on the `YUNHUAN_PYROWAVE_CHUNK_KIB` override (see [`stream_chunk_step`]).
 const STREAM_CHUNK_MIN_KIB: usize = 4;
 const STREAM_CHUNK_MAX_KIB: usize = 8192;
 
@@ -263,9 +263,9 @@ const STREAM_CHUNK_MAX_KIB: usize = 8192;
 /// (`client/pump/handshake.rs`), so this is a live behaviour change for every one of them. The
 /// netem loss-harness leg (2 % on `lo`, FEC pinned off — the Phase-4 recipe) comparing
 /// partial-delivery rates streamed vs whole-AU is the prerequisite for flipping the default;
-/// until it has run, `PUNKTFUNK_PYROWAVE_STREAMED_AU=1` is how you get it.
+/// until it has run, `YUNHUAN_PYROWAVE_STREAMED_AU=1` is how you get it.
 ///
-/// The client's `VIDEO_CAP_STREAMED_AU` and the host's `PUNKTFUNK_STREAMED_AU` remain the outer
+/// The client's `VIDEO_CAP_STREAMED_AU` and the host's `YUNHUAN_STREAMED_AU` remain the outer
 /// gates (`stream.rs`) — this only decides whether the ENCODER offers chunks at all.
 fn stream_armed() -> bool {
     static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -273,7 +273,7 @@ fn stream_armed() -> bool {
     // mid-session would flip the wire shape under an open `StreamedAu`.
     *ARMED.get_or_init(|| {
         matches!(
-            std::env::var("PUNKTFUNK_PYROWAVE_STREAMED_AU").as_deref(),
+            std::env::var("YUNHUAN_PYROWAVE_STREAMED_AU").as_deref(),
             Ok("1")
         )
     })
@@ -294,7 +294,7 @@ fn chunk_step(window: usize, target: usize) -> usize {
 /// runs datagram-aligned (`stream.rs` sets `plan.wire_chunk = Some(session.shard_payload())`), so
 /// nothing is lost — but the invariant this file promises stays true instead of nearly true.
 ///
-/// `PUNKTFUNK_PYROWAVE_CHUNK_KIB` overrides the target (clamped to
+/// `YUNHUAN_PYROWAVE_CHUNK_KIB` overrides the target (clamped to
 /// [`STREAM_CHUNK_MIN_KIB`]..=[`STREAM_CHUNK_MAX_KIB`]); garbage falls back to the default.
 pub(crate) fn stream_chunk_step(wire_chunk: Option<usize>) -> Option<usize> {
     let window = wire_chunk.filter(|&w| w > 0)?;
@@ -303,7 +303,7 @@ pub(crate) fn stream_chunk_step(wire_chunk: Option<usize>) -> Option<usize> {
     }
     static TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let target = *TARGET.get_or_init(|| {
-        std::env::var("PUNKTFUNK_PYROWAVE_CHUNK_KIB")
+        std::env::var("YUNHUAN_PYROWAVE_CHUNK_KIB")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|k| (STREAM_CHUNK_MIN_KIB..=STREAM_CHUNK_MAX_KIB).contains(k))
@@ -314,7 +314,7 @@ pub(crate) fn stream_chunk_step(wire_chunk: Option<usize>) -> Option<usize> {
 }
 
 /// Hands a **finished** datagram-aligned AU out in window-aligned pieces for the streamed-AU wire
-/// ([`crate::Encoder::poll_chunk`], `punktfunk_core::quic::VIDEO_CAP_STREAMED_AU`). Shared by both
+/// ([`crate::Encoder::poll_chunk`], `yunhuan_core::quic::VIDEO_CAP_STREAMED_AU`). Shared by both
 /// pyrowave backends so the cut rule cannot drift between Linux and Windows — the Windows backend
 /// cannot even be compiled from a Linux/macOS dev box, so logic written into it directly ships
 /// unverified.

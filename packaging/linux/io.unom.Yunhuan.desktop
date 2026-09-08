@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=云环云电脑
+Comment=Stream a remote yunhuan host
+Exec=yunhuan-client %u
+Icon=io.unom.Yunhuan
+Terminal=false
+Categories=Network;Game;
+Keywords=streaming;remote;game;moonlight;
+StartupNotify=true
+MimeType=x-scheme-handler/yunhuan;x-scheme-handler/punktfunk;

@@ -9,7 +9,7 @@
 //! * **CPU upload** ([`CpuInner`]): the portal hands packed RGB/BGR CPU frames; we swscale to
 //!   BT.709-limited NV12 and `av_hwframe_transfer_data` it into a pooled VA surface. Works on any
 //!   VAAPI GPU with no capture changes (the capturer falls back to CPU frames on non-NVIDIA).
-//! * **Zero-copy dmabuf** ([`DmabufInner`], `PUNKTFUNK_ZEROCOPY=1`): the capturer hands a packed-RGB
+//! * **Zero-copy dmabuf** ([`DmabufInner`], `YUNHUAN_ZEROCOPY=1`): the capturer hands a packed-RGB
 //!   dmabuf. We wrap it as an `AV_PIX_FMT_DRM_PRIME` frame and push it through a tiny filter graph
 //!   `buffer(drm_prime) → hwmap=derive_device=vaapi → scale_vaapi=format=nv12 → buffersink`, so
 //!   the import AND the RGB→NV12 colour conversion run on the GPU's video engine — no host CSC, no
@@ -40,7 +40,7 @@ use super::libav::{
 use ffmpeg::ffi; // = ffmpeg_sys_next
 
 /// The render node a VAAPI/DRM device should open, from [`pf_gpu::linux_render_node`]: a
-/// matched web-console GPU preference pins it, else `PUNKTFUNK_RENDER_NODE`, else the single-GPU
+/// matched web-console GPU preference pins it, else `YUNHUAN_RENDER_NODE`, else the single-GPU
 /// default.
 fn render_node() -> CString {
     let p = pf_gpu::linux_render_node().to_string_lossy().into_owned();
@@ -103,10 +103,10 @@ fn lp_key_for(node: &str, codec: Codec, ten_bit: bool) -> LpKey {
     (node.to_owned(), codec.label(), ten_bit)
 }
 
-/// `PUNKTFUNK_VAAPI_LOW_POWER` pins the entrypoint mode (`1` = low-power only, `0` = full-feature
+/// `YUNHUAN_VAAPI_LOW_POWER` pins the entrypoint mode (`1` = low-power only, `0` = full-feature
 /// only); unset → try full-feature first, fall back to low-power.
 fn low_power_override() -> Option<bool> {
-    parse_low_power(&std::env::var("PUNKTFUNK_VAAPI_LOW_POWER").ok()?)
+    parse_low_power(&std::env::var("YUNHUAN_VAAPI_LOW_POWER").ok()?)
 }
 
 /// [`low_power_override`]'s value grammar (device-free for the unit tests). Anything outside the
@@ -186,7 +186,7 @@ fn explicit_profile(codec: Codec, ten_bit: bool) -> Option<&'static str> {
     (ten_bit && codec == Codec::H265).then_some("main10")
 }
 
-/// `PUNKTFUNK_VAAPI_ASYNC_DEPTH` grammar: 1..=8 accepted verbatim; unset, junk, and out-of-range
+/// `YUNHUAN_VAAPI_ASYNC_DEPTH` grammar: 1..=8 accepted verbatim; unset, junk, and out-of-range
 /// values all resolve to depth 1 — the lowest-latency structure (see the `async_depth` note at the
 /// call site for why 1 is the default and what depth ≥ 2 trades).
 fn async_depth(raw: Option<&str>) -> u32 {
@@ -244,7 +244,7 @@ fn ten_bit_probe_eligible(codec: Codec) -> bool {
 /// ONLY the low-power VDEnc entrypoint (ffmpeg's `vaapi_encode` defaults `low_power=0` and errors
 /// "no usable encoding entrypoint" there; LP additionally needs the HuC firmware, loaded by
 /// default on those kernels). AMD keeps its first-try full-feature open byte-for-byte unchanged.
-/// The resolved mode is cached per codec; `PUNKTFUNK_VAAPI_LOW_POWER` pins it.
+/// The resolved mode is cached per codec; `YUNHUAN_VAAPI_LOW_POWER` pins it.
 /// Safety contract is [`open_vaapi_encoder_mode`]'s (borrowed `device_ref`/`frames_ref`).
 #[allow(clippy::too_many_arguments)]
 unsafe fn open_vaapi_encoder(
@@ -371,7 +371,7 @@ unsafe fn open_vaapi_encoder_mode(
     // where depth 2 restores throughput at that one-frame cost. NOTE: the per-frame block tracks
     // GPU CLOCKS — a paced 60 fps trickle lets the VCN downclock (~8 ms/frame vs ~4.4 ms hot);
     // see `gpuclocks` for the session clock pin that removes the ramp tax.
-    let depth = async_depth(std::env::var("PUNKTFUNK_VAAPI_ASYNC_DEPTH").ok().as_deref());
+    let depth = async_depth(std::env::var("YUNHUAN_VAAPI_ASYNC_DEPTH").ok().as_deref());
     opts.set("async_depth", &depth.to_string());
     if low_power {
         opts.set("low_power", "1"); // VDEnc — the only encode entrypoint on modern Intel
@@ -769,7 +769,7 @@ struct DmabufInner {
     width: u32,
     height: u32,
     fourcc: u32,
-    /// Frames submitted — drives the sampled `PUNKTFUNK_PERF` breakdown of the synchronous
+    /// Frames submitted — drives the sampled `YUNHUAN_PERF` breakdown of the synchronous
     /// submit (import+push vs CSC pull vs encoder send), the stage that dominates AMD/Intel
     /// host latency (7.9 ms p50 at 1440p on the 780M).
     frames: u64,
@@ -999,7 +999,7 @@ impl DmabufInner {
             dmabuf.fourcc,
             self.fourcc
         );
-        // Sampled breakdown of this synchronous submit under PUNKTFUNK_PERF: push = descriptor
+        // Sampled breakdown of this synchronous submit under YUNHUAN_PERF: push = descriptor
         // build + buffersrc (the per-frame DRM→VA import happens inside hwmap on the pull path),
         // pull = buffersink (VPP CSC + any sync), send = avcodec_send_frame. One line per ~2 s.
         let sample = pf_host_config::config().perf && self.frames % 120 == 0;
@@ -1212,7 +1212,7 @@ impl VaapiEncoder {
             tracing::warn!("VAAPI 4:4:4 encode not implemented — encoding 4:2:0");
         }
         ffmpeg::init().context("ffmpeg init")?;
-        if std::env::var_os("PUNKTFUNK_FFMPEG_DEBUG").is_some() {
+        if std::env::var_os("YUNHUAN_FFMPEG_DEBUG").is_some() {
             // SAFETY: `av_log_set_level` sets libav's global integer log level; `48` (= AV_LOG_DEBUG)
             // is a valid level and there are no pointer args. libav was just initialized by the
             // `ffmpeg::init()` above, so the call is always sound.
@@ -1286,7 +1286,7 @@ impl Encoder for VaapiEncoder {
             },
             FramePayload::Cuda(_) => bail!(
                 "VAAPI encoder received a CUDA frame — that payload is NVENC-only; \
-                 unset PUNKTFUNK_ZEROCOPY or don't force PUNKTFUNK_ENCODER=vaapi on an NVIDIA host"
+                 unset YUNHUAN_ZEROCOPY or don't force YUNHUAN_ENCODER=vaapi on an NVIDIA host"
             ),
         }?;
         self.in_flight += 1;
@@ -1403,7 +1403,7 @@ mod tests {
         assert_eq!(entrypoint_ladder(None, 2), &[true]);
         // A corrupt/unknown cache value degrades to the full ladder, never to a wrong pin.
         assert_eq!(entrypoint_ladder(None, 77), &[false, true]);
-        // The pin beats the cache in BOTH directions — what makes PUNKTFUNK_VAAPI_LOW_POWER a
+        // The pin beats the cache in BOTH directions — what makes YUNHUAN_VAAPI_LOW_POWER a
         // real escape hatch from a stale latch.
         for cached in [0u8, 1, 2, 77] {
             assert_eq!(entrypoint_ladder(Some(true), cached), &[true]);
@@ -1421,7 +1421,7 @@ mod tests {
         }
     }
 
-    /// `PUNKTFUNK_VAAPI_LOW_POWER` grammar: the two lowercase literal sets pin; anything else —
+    /// `YUNHUAN_VAAPI_LOW_POWER` grammar: the two lowercase literal sets pin; anything else —
     /// including uppercase — means "no pin" (the ladder runs). Case-sensitivity is pinned as
     /// shipped behavior.
     #[test]
@@ -1449,7 +1449,7 @@ mod tests {
         assert_ne!(base, lp_key_for("/dev/dri/renderD128", Codec::H265, true));
     }
 
-    /// `PUNKTFUNK_VAAPI_ASYNC_DEPTH` grammar: 1..=8 verbatim; unset, junk, zero, and past-the-cap
+    /// `YUNHUAN_VAAPI_ASYNC_DEPTH` grammar: 1..=8 verbatim; unset, junk, zero, and past-the-cap
     /// all resolve to the lowest-latency depth 1.
     #[test]
     fn async_depth_grammar() {

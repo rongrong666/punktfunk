@@ -20,7 +20,7 @@ pub const PROTO_VERSION: u32 = 1;
 pub enum ImportKind {
     /// Tiled dmabuf → EGL/GL de-tile blit → BGRx CUDA buffer.
     Tiled,
-    /// Tiled dmabuf → EGL/GL NV12 convert → two-plane CUDA buffer (`PUNKTFUNK_NV12`).
+    /// Tiled dmabuf → EGL/GL NV12 convert → two-plane CUDA buffer (`YUNHUAN_NV12`).
     TiledNv12,
     /// LINEAR dmabuf → Vulkan bridge → BGRx CUDA buffer (gamescope's only offer).
     Linear,

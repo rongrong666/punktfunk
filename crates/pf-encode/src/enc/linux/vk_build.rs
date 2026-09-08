@@ -483,7 +483,7 @@ unsafe fn make_frame_common(
     f.bs_ptr = BsPtr(
         device.map_memory(f.bs_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())? as *const u8,
     );
-    // PUNKTFUNK_PERF: a 2-slot timestamp pool bracketing this slot's compute batch (CSC split).
+    // YUNHUAN_PERF: a 2-slot timestamp pool bracketing this slot's compute batch (CSC split).
     if with_ts {
         f.ts_pool = device.create_query_pool(
             &vk::QueryPoolCreateInfo::default()

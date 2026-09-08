@@ -12,7 +12,7 @@
 //!   *stable identity* — PCI vendor:device + occurrence + name — NOT by LUID (Windows LUIDs are
 //!   reassigned every boot) or adapter index (enumeration order can change across driver updates).
 //! - **Selection** ([`selected_gpu`] / [`pick`]): the one place that turns (inventory, preference,
-//!   `PUNKTFUNK_RENDER_ADAPTER`) into the render/encode GPU. Precedence: **manual preference >
+//!   `YUNHUAN_RENDER_ADAPTER`) into the render/encode GPU. Precedence: **manual preference >
 //!   env substring > auto (max dedicated VRAM)**, with graceful fall-through — a preferred GPU
 //!   that vanished (unplugged eGPU, disabled iGPU) logs a warning and auto-selects so the host
 //!   keeps streaming, and the mgmt API surfaces the fallback instead of hiding it.
@@ -441,7 +441,7 @@ pub fn prefs() -> &'static GpuPrefStore {
 pub enum PickSource {
     /// The operator's manual preference matched a present GPU.
     Preference,
-    /// `PUNKTFUNK_RENDER_ADAPTER` substring matched.
+    /// `YUNHUAN_RENDER_ADAPTER` substring matched.
     Env,
     /// Auto: max dedicated VRAM (Windows) / platform default (Linux display).
     Auto,
@@ -616,7 +616,7 @@ pub fn manual_selection() -> Option<GpuInfo> {
     gpus.into_iter().nth(i)
 }
 
-/// The VAAPI/DRM render node for this host: matched manual preference > `PUNKTFUNK_RENDER_NODE`
+/// The VAAPI/DRM render node for this host: matched manual preference > `YUNHUAN_RENDER_NODE`
 /// (a deliberate live env read — see `config.rs` module docs) > `/dev/dri/renderD128`.
 #[cfg(target_os = "linux")]
 pub fn linux_render_node() -> PathBuf {
@@ -625,7 +625,7 @@ pub fn linux_render_node() -> PathBuf {
     {
         return node;
     }
-    std::env::var("PUNKTFUNK_RENDER_NODE")
+    std::env::var("YUNHUAN_RENDER_NODE")
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
@@ -721,7 +721,7 @@ pub fn active() -> Option<(ActiveGpu, u32)> {
 /// Pick the render GPU LUID the Windows pipeline is created on: the IDD-push capturer's
 /// shared-texture ring, the IddCx `SET_RENDER_ADAPTER` pin, and (via the captured frame's device)
 /// NVENC/AMF/QSV all follow this one decision — see [`selected_gpu`] for the precedence (operator
-/// preference > `PUNKTFUNK_RENDER_ADAPTER` substring > max `DedicatedVideoMemory`). A configured
+/// preference > `YUNHUAN_RENDER_ADAPTER` substring > max `DedicatedVideoMemory`). A configured
 /// preference that doesn't match a present GPU falls back to auto selection (with a warning) rather
 /// than returning `None`, so a stale preference never stops the host from streaming.
 ///

@@ -9,8 +9,8 @@
 use crate::hidout_dedup::HidoutDedup;
 use crate::pad_slots::PadSlots;
 use anyhow::Result;
-use punktfunk_core::input::{GamepadEvent, GamepadFrame, MAX_PADS};
-use punktfunk_core::quic::{HidOutput, RichInput};
+use yunhuan_core::input::{GamepadEvent, GamepadFrame, MAX_PADS};
+use yunhuan_core::quic::{HidOutput, RichInput};
 use std::time::{Duration, Instant};
 
 /// What one feedback pass extracted from a pad's driver/kernel channel. `rumble` rides the
@@ -229,14 +229,14 @@ const RUMBLE_IDLE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// sending.
 const MOTION_IDLE_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// The abandoned-rumble force-off window, env-hatched: `PUNKTFUNK_RUMBLE_IDLE_MS` overrides
+/// The abandoned-rumble force-off window, env-hatched: `YUNHUAN_RUMBLE_IDLE_MS` overrides
 /// [`RUMBLE_IDLE_TIMEOUT`]; `0` disables the watchdog entirely (the pre-watchdog behavior, for
 /// bisecting field reports). Non-zero overrides are floored just above SDL's ~2 s resend so the
 /// hatch cannot cut legitimately-held rumble (see the INVARIANT above). Shared by the UHID/UMDF
 /// pump, the Windows XUSB manager, and the Linux uinput FF mixer.
 pub(crate) fn rumble_idle_timeout() -> Option<Duration> {
     static VAL: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
-    *VAL.get_or_init(|| match std::env::var("PUNKTFUNK_RUMBLE_IDLE_MS") {
+    *VAL.get_or_init(|| match std::env::var("YUNHUAN_RUMBLE_IDLE_MS") {
         Ok(v) => match v.trim().parse::<u64>() {
             Ok(0) => None,
             Ok(ms) => Some(Duration::from_millis(ms.max(2100))),

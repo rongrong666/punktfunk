@@ -13,7 +13,7 @@
 //!   scales. Reconfiguring someone's physical display to match a phone would be the same class of
 //!   rudeness as blanking it (§7.3).
 //!
-//! Selection is a **host-level pin** (`PUNKTFUNK_CAPTURE_MONITOR`), not a per-session choice —
+//! Selection is a **host-level pin** (`YUNHUAN_CAPTURE_MONITOR`), not a per-session choice —
 //! the host-pinned decision of record (§5.3), which is also what makes the input anchor below
 //! sound: one pin for the whole host, so the shared injector can't be re-aimed per session.
 

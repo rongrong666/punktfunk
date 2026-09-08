@@ -230,15 +230,15 @@ fn perform_kick(m: &mut VirtualMouse, aim: KickAim) {
 /// the devnode for the process lifetime and pumps the channel at a slow tick (delivery is eager at
 /// open; the pump only handles a late WUDFHost + feeds the attach diagnostics).
 ///
-/// `PUNKTFUNK_NO_VIRTUAL_MOUSE=1` opts out (diagnostics, or an operator who objects to a virtual
+/// `YUNHUAN_NO_VIRTUAL_MOUSE=1` opts out (diagnostics, or an operator who objects to a virtual
 /// pointer device).
 pub(crate) fn ensure_resident() {
     use std::sync::OnceLock;
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        if std::env::var_os("PUNKTFUNK_NO_VIRTUAL_MOUSE").is_some_and(|v| v != "0") {
+        if std::env::var_os("YUNHUAN_NO_VIRTUAL_MOUSE").is_some_and(|v| v != "0") {
             tracing::info!(
-                "virtual HID mouse disabled (PUNKTFUNK_NO_VIRTUAL_MOUSE) — with no physical \
+                "virtual HID mouse disabled (YUNHUAN_NO_VIRTUAL_MOUSE) — with no physical \
                  pointer attached, Windows will not draw a cursor into the stream"
             );
             return;

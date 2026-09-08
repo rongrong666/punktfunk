@@ -56,11 +56,11 @@
 //!
 //! # Invocation
 //!
-//! `PUNKTFUNK_AU_FAULT=<mode>[:<period>]` on any desktop client —
+//! `YUNHUAN_AU_FAULT=<mode>[:<period>]` on any desktop client —
 //! `drop`, `truncate`, `flip`, default period 60 (once a second at 60 fps):
 //!
 //! ```text
-//! PUNKTFUNK_AU_FAULT=drop:120 PUNKTFUNK_DECODER=native-vulkan punktfunk-session --connect host
+//! YUNHUAN_AU_FAULT=drop:120 YUNHUAN_DECODER=native-vulkan punktfunk-session --connect host
 //! ```
 //!
 //! Every `period`-th AU is faulted, counting from the first one the decoder is
@@ -69,7 +69,7 @@
 //!
 //! # What the injector is NOT in the same lane as
 //!
-//! `PUNKTFUNK_AU_DUMP` (the client's `au_dump` fixture capture) writes the AU as
+//! `YUNHUAN_AU_DUMP` (the client's `au_dump` fixture capture) writes the AU as
 //! it arrives from the wire, and this injector runs LATER — at the native
 //! backend's decode entry, the last point before pf-bitstream. So on a faulted
 //! run the dumped fixture is the CLEAN bitstream, not the one the decoder saw;
@@ -128,7 +128,7 @@ pub struct AuFault {
 }
 
 impl AuFault {
-    /// Parse a `PUNKTFUNK_AU_FAULT` spec: `<mode>[:<period>]`. `None` for anything
+    /// Parse a `YUNHUAN_AU_FAULT` spec: `<mode>[:<period>]`. `None` for anything
     /// unrecognized, which is what keeps the injector inert — a typo must leave a
     /// user's stream alone rather than half-arm it.
     pub fn from_spec(spec: &str) -> Option<AuFault> {

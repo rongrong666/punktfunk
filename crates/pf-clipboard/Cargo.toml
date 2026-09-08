@@ -3,7 +3,7 @@
 # *direct* `org.gnome.Mutter.RemoteDesktop.Session` clipboard on Linux, the Win32 clipboard
 # (delayed rendering) on Windows — behind one `HostClipboard`, plus the backend-agnostic session
 # coordinator bridging it to the QUIC clipboard plane. The wire protocol and the client half live
-# in `punktfunk-core`; the orchestrator consumes only the portable facade (policy / `ClipCoordCmd` /
+# in `yunhuan-core`; the orchestrator consumes only the portable facade (policy / `ClipCoordCmd` /
 # `start`), so it stays free of platform cfg.
 [package]
 name = "pf-clipboard"
@@ -15,10 +15,10 @@ description = "punktfunk host shared clipboard: per-OS session-clipboard backend
 publish = false
 
 [dependencies]
-punktfunk-core = { path = "../punktfunk-core", features = ["quic"] }
+yunhuan-core = { path = "../yunhuan-core", features = ["quic"] }
 anyhow = "1"
 tracing = "0.1"
-# Backend features mirror punktfunk-core's quinn exactly — quinn's default `rustls-ring` would
+# Backend features mirror yunhuan-core's quinn exactly — quinn's default `rustls-ring` would
 # drag a second crypto stack into every build that links this crate.
 quinn = { version = "0.11", default-features = false, features = [
     "log",

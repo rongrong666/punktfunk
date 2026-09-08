@@ -37,7 +37,7 @@ use gl::*;
 /// context. Same constant the Vulkan bridge selects its physical device by.
 const PCI_VENDOR_NVIDIA: u32 = 0x10de;
 
-/// The NVIDIA DRM render node: `PUNKTFUNK_ZEROCOPY_RENDER_NODE` > the first `/dev/dri/renderD*`
+/// The NVIDIA DRM render node: `YUNHUAN_ZEROCOPY_RENDER_NODE` > the first `/dev/dri/renderD*`
 /// whose sysfs PCI vendor is NVIDIA > `/dev/dri/renderD128`.
 ///
 /// The fallback used to be the *whole* selection, which quietly assumed NVIDIA owns the first
@@ -53,7 +53,7 @@ const PCI_VENDOR_NVIDIA: u32 = 0x10de;
 /// name the iGPU. The answer needed here is not "which GPU should we use" but "where is CUDA".
 fn nvidia_render_node() -> std::path::PathBuf {
     use std::path::{Path, PathBuf};
-    if let Some(p) = std::env::var_os("PUNKTFUNK_ZEROCOPY_RENDER_NODE").filter(|s| !s.is_empty()) {
+    if let Some(p) = std::env::var_os("YUNHUAN_ZEROCOPY_RENDER_NODE").filter(|s| !s.is_empty()) {
         return PathBuf::from(p);
     }
     // No NVIDIA node found — sysfs may simply not be mounted (a container without /sys). Keep the
@@ -296,7 +296,7 @@ impl Drop for GlBlit {
 }
 
 /// Per-size GL machinery to convert a dmabuf EGLImage into an NV12 (BT.709 limited-range) pair —
-/// the [`GlBlit`] analogue for the `PUNKTFUNK_NV12` path. Two passes share `src_tex`: a full-res Y
+/// the [`GlBlit`] analogue for the `YUNHUAN_NV12` path. Two passes share `src_tex`: a full-res Y
 /// pass into a CUDA-registrable `GL_R8` texture and a half-res UV pass into a `GL_RG8` texture.
 /// Feeding NVENC native NV12 deletes its internal RGB→YUV CSC (which otherwise runs on the SM that a
 /// saturating game pins at 100%); the convert here replaces the BGRx swizzle [`GlBlit`] did, at ~the
@@ -495,7 +495,7 @@ impl Drop for Nv12Blit {
 }
 
 /// Per-size GL machinery to convert a dmabuf EGLImage into planar **YUV444** (BT.709; studio or
-/// full range per `PUNKTFUNK_444_FULLRANGE`) — the [`Nv12Blit`] analogue for a 4:4:4 session.
+/// full range per `YUNHUAN_444_FULLRANGE`) — the [`Nv12Blit`] analogue for a 4:4:4 session.
 /// Three full-res passes share `src_tex`, each into its own CUDA-registrable `GL_R8` texture
 /// (Y/U/V — no subsampling, so no half-res pass and no siting question). The pooled destination
 /// is ONE stacked allocation (`BufferPool::new_yuv444`), which keeps the worker↔host wire
@@ -527,7 +527,7 @@ impl Yuv444Blit {
                 "YUV444 convert needs even dimensions (got {width}x{height})"
             );
             let full_range =
-                std::env::var("PUNKTFUNK_444_FULLRANGE").is_ok_and(|v| v.trim() == "1");
+                std::env::var("YUNHUAN_444_FULLRANGE").is_ok_and(|v| v.trim() == "1");
             let (y_src, u_src, v_src) = yuv444_frag_sources(full_range);
             // Declared before every GL name so it drops LAST on unwind — after the CUDA registrations
             // (declared below) have unregistered themselves.
@@ -579,7 +579,7 @@ impl Yuv444Blit {
             let pool = cuda::BufferPool::new_yuv444(width, height)?;
             guard.defuse();
             if full_range {
-                tracing::info!("YUV444 zero-copy convert: FULL range (PUNKTFUNK_444_FULLRANGE=1)");
+                tracing::info!("YUV444 zero-copy convert: FULL range (YUNHUAN_444_FULLRANGE=1)");
             }
             Ok(Yuv444Blit {
                 programs,
@@ -684,7 +684,7 @@ pub struct EglImporter {
     egl_image_target: EglImageTargetFn,
     /// Lazily-created GL blit machinery (recreated if the frame size changes).
     blit: Option<GlBlit>,
-    /// Lazily-created NV12 convert machinery (`PUNKTFUNK_NV12` path; recreated on size change).
+    /// Lazily-created NV12 convert machinery (`YUNHUAN_NV12` path; recreated on size change).
     nv12_blit: Option<Nv12Blit>,
     /// Lazily-created planar-YUV444 convert machinery (4:4:4 sessions; recreated on size change).
     yuv444_blit: Option<Yuv444Blit>,
@@ -1042,7 +1042,7 @@ impl EglImporter {
     }
 
     /// Like [`import`](Self::import), but de-tiles **and converts** the dmabuf to NV12 (BT.709
-    /// limited range) on the GPU — the `PUNKTFUNK_NV12` path — so NVENC can encode native YUV with
+    /// limited range) on the GPU — the `YUNHUAN_NV12` path — so NVENC can encode native YUV with
     /// no internal RGB→YUV CSC. The returned [`DeviceBuffer`] carries both NV12 planes
     /// (`DeviceBuffer::is_nv12`). Only the tiled EGL/GL path supports this (LINEAR/Vulkan stays RGB).
     pub fn import_nv12(
@@ -1166,7 +1166,7 @@ impl EglImporter {
 
     /// Convert the dmabuf `image` to NV12 (Y in an R8 texture, UV in an RG8 texture) and copy both
     /// planes into a pooled NV12 [`DeviceBuffer`]. (Re)creates the per-size convert machinery as
-    /// needed. The `PUNKTFUNK_NV12` analogue of [`blit_and_copy`].
+    /// needed. The `YUNHUAN_NV12` analogue of [`blit_and_copy`].
     fn blit_and_copy_nv12(
         &mut self,
         image: *mut c_void,

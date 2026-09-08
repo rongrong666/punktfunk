@@ -143,10 +143,10 @@ impl VkBridge {
             // Global-priority queue (latency plan §7 LN4, PyroWave's `ac0e7332` lever for the
             // VkBridge): the LINEAR/gamescope CSC dispatch shares the SM/compute cores with the
             // game, so ask for an elevated global priority to get scheduled ahead of it.
-            // `PUNKTFUNK_VK_QUEUE_PRIORITY` = off | high | realtime (default realtime); the
+            // `YUNHUAN_VK_QUEUE_PRIORITY` = off | high | realtime (default realtime); the
             // create loop downgrades REALTIME→HIGH→none on NOT_PERMITTED (and retries a plain
             // create on INITIALIZATION_FAILED) so a refused class never fails the bridge.
-            let gp_ext = std::env::var("PUNKTFUNK_VK_QUEUE_PRIORITY")
+            let gp_ext = std::env::var("YUNHUAN_VK_QUEUE_PRIORITY")
                 .ok()
                 .as_deref()
                 .map_or(Some(vk::QueueGlobalPriorityKHR::REALTIME), |v| match v {

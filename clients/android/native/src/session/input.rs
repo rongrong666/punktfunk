@@ -10,8 +10,8 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteBuffer, JFloatArray, JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::EnvUnowned;
-use punktfunk_core::input::{InputEvent, InputKind};
-use punktfunk_core::quic::{
+use yunhuan_core::input::{InputEvent, InputKind};
+use yunhuan_core::quic::{
     PenSample, PenTool, RichInput, HID_REPORT_MAX, HOST_CAP_PEN, HOST_CAP_TEXT_INPUT,
     PEN_ANGLE_UNKNOWN, PEN_BATCH_MAX, PEN_DISTANCE_UNKNOWN, PEN_TILT_UNKNOWN,
 };
@@ -375,7 +375,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendGamepad
 /// actually reach the game, or would be decoded and dropped by a host backend with no motion plane.
 ///
 /// The whole question is answered here rather than in Kotlin so the reasoning lives in exactly one
-/// place — [`punktfunk_core::config::pad_motion_reaches`], which carries the argument and the tests.
+/// place — [`yunhuan_core::config::pad_motion_reaches`], which carries the argument and the tests.
 /// A third transcription of it would be a third thing to get subtly wrong, and every way of getting
 /// it wrong is silent: too strict kills a working gyro, too lax keeps ~250 Hz of samples flowing
 /// into a host that drops every one.
@@ -396,8 +396,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadMotionRe
     // values read behind `&self`.
     let h = unsafe { &*(handle as *const SessionHandle) };
     let declared =
-        punktfunk_core::config::GamepadPref::from_u8(declared_pref.clamp(0, u8::MAX as jint) as u8);
-    punktfunk_core::config::pad_motion_reaches(
+        yunhuan_core::config::GamepadPref::from_u8(declared_pref.clamp(0, u8::MAX as jint) as u8);
+    yunhuan_core::config::pad_motion_reaches(
         declared,
         h.client.requested_gamepad,
         h.client.resolved_gamepad,

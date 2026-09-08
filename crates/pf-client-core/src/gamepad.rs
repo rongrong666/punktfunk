@@ -36,10 +36,10 @@
 // re-exported here so every desktop `gamepad::MenuEvent` spelling stays valid.
 pub use crate::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
 use crate::menu_nav::{MenuNav, MenuSample};
-use punktfunk_core::client::{ActuatorQuirks, NativeClient};
-use punktfunk_core::config::GamepadPref;
-use punktfunk_core::input::{gamepad as wire, InputEvent, InputKind};
-use punktfunk_core::quic::{HidOutput, RichInput};
+use yunhuan_core::client::{ActuatorQuirks, NativeClient};
+use yunhuan_core::config::GamepadPref;
+use yunhuan_core::input::{gamepad as wire, InputEvent, InputKind};
+use yunhuan_core::quic::{HidOutput, RichInput};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -541,16 +541,16 @@ impl Drop for GamepadPump {
     }
 }
 
-/// The lowest wire pad index (0..[`MAX_PADS`](punktfunk_core::input::MAX_PADS)) not already held
+/// The lowest wire pad index (0..[`MAX_PADS`](yunhuan_core::input::MAX_PADS)) not already held
 /// by a slot, or `None` when every index is taken. Assigning lowest-free keeps slot indices
 /// stable across hot-plug churn: a pad that disconnects frees only its own index, so the others
 /// never renumber (a game must not see its players shuffle when one pad drops).
 fn lowest_free_index(taken: &[u8]) -> Option<u8> {
-    (0..punktfunk_core::input::MAX_PADS as u8).find(|i| !taken.contains(i))
+    (0..yunhuan_core::input::MAX_PADS as u8).find(|i| !taken.contains(i))
 }
 
 /// Send one per-transition gamepad event tagged with its wire pad index (`flags`). The core
-/// input task folds these per-pad into the seq'd [`GamepadState`](punktfunk_core::input::InputKind::GamepadState)
+/// input task folds these per-pad into the seq'd [`GamepadState`](yunhuan_core::input::InputKind::GamepadState)
 /// snapshots the host applies (keyed on this same `flags` index), so the only thing multi-pad
 /// forwarding must get right here is the index — one controller per slot, one slot per index.
 fn send(connector: &NativeClient, kind: InputKind, code: u32, x: i32, pad: u8) {
@@ -646,8 +646,8 @@ impl Ds5Feedback {
     const PAD_LIGHTS: usize = 44 - Self::REPORT_ID_LEN;
     const LED_RGB: usize = 45 - Self::REPORT_ID_LEN;
     /// One adaptive-trigger parameter block: a mode byte plus 10 parameters. Mirrors
-    /// `PUNKTFUNK_HID_EFFECT_MAX`, which is the same number at the C-ABI boundary.
-    const TRIGGER_LEN: usize = punktfunk_core::abi::PUNKTFUNK_HID_EFFECT_MAX as usize;
+    /// `YUNHUAN_HID_EFFECT_MAX`, which is the same number at the C-ABI boundary.
+    const TRIGGER_LEN: usize = yunhuan_core::abi::YUNHUAN_HID_EFFECT_MAX as usize;
 
     fn trigger_packet(which: u8, effect: &[u8]) -> [u8; 47] {
         let mut p = [0u8; 47];
@@ -735,7 +735,7 @@ impl Ds5Feedback {
     /// 0.000000, inaudible), then reconnecting: this packet alone restored the speaker
     /// (pad-mic 0.000349, and audible to the user).
     ///
-    /// Overridable per-run with `PUNKTFUNK_PAD_SPEAKER_PATH` / `PUNKTFUNK_PAD_SPEAKER_VOLUME`
+    /// Overridable per-run with `YUNHUAN_PAD_SPEAKER_PATH` / `YUNHUAN_PAD_SPEAKER_VOLUME`
     /// so a field report can bisect it without a rebuild.
     fn speaker_enable_packet(volume: u8, path: u8) -> [u8; 47] {
         let mut p = [0u8; 47];
@@ -761,7 +761,7 @@ impl Ds5Feedback {
 }
 
 /// One forwarded controller during an attached session: the open SDL handle, its stable wire
-/// pad index (0..[`MAX_PADS`](punktfunk_core::input::MAX_PADS)), and the per-pad wire/feedback
+/// pad index (0..[`MAX_PADS`](yunhuan_core::input::MAX_PADS)), and the per-pad wire/feedback
 /// state that used to be single-scalar on the Worker. Opening the device is what grabs the
 /// hardware (SDL's HIDAPI drivers take the hidraw node from the system), so slots exist only
 /// while a session is attached — idle/menu never populates them (see the module doc).
@@ -1187,7 +1187,7 @@ impl Worker {
         let Some(index) = lowest_free_index(&taken) else {
             tracing::warn!(
                 id,
-                max = punktfunk_core::input::MAX_PADS,
+                max = yunhuan_core::input::MAX_PADS,
                 "gamepad slots full — controller not forwarded"
             );
             return;
@@ -1276,8 +1276,8 @@ impl Worker {
                         // own speaker instead of the headphone jack it powers up on, and give
                         // it a volume. Without this the speaker stream is routed perfectly and
                         // heard by nobody — see `speaker_enable_packet`.
-                        let path = env_u8("PUNKTFUNK_PAD_SPEAKER_PATH").unwrap_or(0x20);
-                        let volume = env_u8("PUNKTFUNK_PAD_SPEAKER_VOLUME").unwrap_or(0x7F);
+                        let path = env_u8("YUNHUAN_PAD_SPEAKER_PATH").unwrap_or(0x20);
+                        let volume = env_u8("YUNHUAN_PAD_SPEAKER_VOLUME").unwrap_or(0x7F);
                         if let Err(e) = slot
                             .pad
                             .send_effect(&Ds5Feedback::speaker_enable_packet(volume, path))
@@ -2202,7 +2202,7 @@ impl Worker {
                         // the wrong question: under `Auto` the Hello carries the active pad's kind,
                         // so a couch with an X-Box pad on 0 and a DualSense on 1 echoes X-Box 360
                         // while the host builds pad 1 a DualSense with a working gyro.
-                        if !punktfunk_core::config::pad_motion_reaches(
+                        if !yunhuan_core::config::pad_motion_reaches(
                             slot.declared,
                             c.requested_gamepad,
                             c.resolved_gamepad,
@@ -2671,7 +2671,7 @@ mod slot_tests {
         // Order-independent.
         assert_eq!(lowest_free_index(&[2, 0]), Some(1));
         // Full: every wire index taken → no slot.
-        let all: Vec<u8> = (0..punktfunk_core::input::MAX_PADS as u8).collect();
+        let all: Vec<u8> = (0..yunhuan_core::input::MAX_PADS as u8).collect();
         assert_eq!(lowest_free_index(&all), None);
         // One free near the top is still found.
         let mut but_seven = all.clone();

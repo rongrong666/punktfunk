@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-/// DNS-SD service type punktfunk hosts advertise (host side: `punktfunk_host::discovery`).
+/// DNS-SD service type punktfunk hosts advertise (host side: `yunhuan_host::discovery`).
 const SERVICE_TYPE: &str = "_punktfunk._udp.local.";
 /// Wire protocol id in the `proto` TXT record; a host advertising anything else is skipped.
 const PROTO: &str = "punktfunk/1";

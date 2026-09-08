@@ -30,7 +30,7 @@ const ICONS: &[(&str, &[u8])] = &[
 
 fn dir() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("punktfunk").join("os-icons"))
+    Some(PathBuf::from(base).join("yunhuan").join("os-icons"))
 }
 
 /// Materialize the embedded PNGs to disk (idempotent; size mismatch rewrites, so an icon

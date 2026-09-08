@@ -61,7 +61,7 @@ type FrameSlot = Arc<std::sync::Mutex<Option<CapturedFrame>>>;
 #[derive(Clone, Copy)]
 struct CaptureOpts {
     /// Allow GPU zero-copy capture (dmabuf→CUDA/VA). `false` forces the CPU mmap path even when
-    /// `PUNKTFUNK_ZEROCOPY` is set — the session plan passes `gpu = false` when 4:4:4 has no
+    /// `YUNHUAN_ZEROCOPY` is set — the session plan passes `gpu = false` when 4:4:4 has no
     /// zero-copy convert available (see `SessionPlan::output_format`).
     allow_zerocopy: bool,
     /// 4:4:4 session: tiled dmabufs convert to planar YUV444 on the GPU (`ImportKind::Tiled444`)
@@ -332,7 +332,7 @@ impl PortalCapturer {
     /// output's screencast node, `preferred_mode` seeds format negotiation, and `keepalive` owns the
     /// output (dropping the capturer releases it). `allow_zerocopy` mirrors
     /// [`OutputFormat::gpu`](pf_frame::OutputFormat): `false` forces the CPU mmap path, `true` keeps
-    /// the GPU zero-copy path subject to `PUNKTFUNK_ZEROCOPY`. `want_444` (a 4:4:4 session) makes the
+    /// the GPU zero-copy path subject to `YUNHUAN_ZEROCOPY`. `want_444` (a 4:4:4 session) makes the
     /// zero-copy worker convert tiled dmabufs to planar YUV444 on the GPU instead of NV12/RGB.
     /// `want_hdr` runs the 10-bit PQ/BT.2020 offer instead of the SDR set — see
     /// [`crate::open_virtual_output`] for who is allowed to pass it. `cursor_id0_hides` declares
@@ -467,15 +467,15 @@ fn spawn_pipewire(
     // inner `mod pipewire` shadows the crate name at this scope.
     let (quit_tx, quit_rx) = ::pipewire::channel::channel::<()>();
     let zerocopy = allow_zerocopy && pf_zerocopy::enabled();
-    // HDR cannot ride the SHM path (see `want_hdr` above): under PUNKTFUNK_FORCE_SHM the HDR
+    // HDR cannot ride the SHM path (see `want_hdr` above): under YUNHUAN_FORCE_SHM the HDR
     // offer is dropped — SDR capture, loudly.
-    // The shared parser, not a bare `== "1"` compare — matching `PUNKTFUNK_PIPEWIRE_NV12` below.
-    // A bare compare silently ignored `PUNKTFUNK_FORCE_SHM=true`/`=on`/`=yes`, so the knob looked
+    // The shared parser, not a bare `== "1"` compare — matching `YUNHUAN_PIPEWIRE_NV12` below.
+    // A bare compare silently ignored `YUNHUAN_FORCE_SHM=true`/`=on`/`=yes`, so the knob looked
     // set and did nothing.
-    let force_shm = pf_host_config::env_on("PUNKTFUNK_FORCE_SHM").unwrap_or(false);
+    let force_shm = pf_host_config::env_on("YUNHUAN_FORCE_SHM").unwrap_or(false);
     let want_hdr = if want_hdr && force_shm {
         tracing::warn!(
-            "HDR capture requested but PUNKTFUNK_FORCE_SHM=1 — the SHM path is 8-bit only; \
+            "HDR capture requested but YUNHUAN_FORCE_SHM=1 — the SHM path is 8-bit only; \
              offering SDR"
         );
         false
@@ -502,9 +502,9 @@ fn spawn_pipewire(
         raw_dmabuf_import_disabled: pf_zerocopy::raw_dmabuf_import_disabled(),
         gpu_import_disabled: pf_zerocopy::gpu_import_disabled(),
         gpu_dmabuf_negotiation_failed: pf_zerocopy::gpu_dmabuf_negotiation_disabled(),
-        // Default ON; `PUNKTFUNK_PIPEWIRE_NV12=0` (or any falsy spelling — the shared parser, not a
+        // Default ON; `YUNHUAN_PIPEWIRE_NV12=0` (or any falsy spelling — the shared parser, not a
         // bare `!= "0"` string compare) restores the packed-RGB negotiation.
-        native_nv12_env_on: pf_host_config::env_on("PUNKTFUNK_PIPEWIRE_NV12").unwrap_or(true),
+        native_nv12_env_on: pf_host_config::env_on("YUNHUAN_PIPEWIRE_NV12").unwrap_or(true),
         hdr_cuda_ok: policy.hdr_cuda_ok,
     });
     // The capturer's timeout diagnosis reads the SAME resolved bool the thread acts on.
@@ -711,11 +711,11 @@ impl Capturer for PortalCapturer {
     /// primaries, D65 white, 1000 / 0.005 cd/m², CLL unknown) — the same fallback Windows uses
     /// when a display reports nothing. The native stream loop prefers the client display's own
     /// volume when the client sent one (`Hello::display_hdr`).
-    fn hdr_meta(&self) -> Option<punktfunk_core::quic::HdrMeta> {
+    fn hdr_meta(&self) -> Option<yunhuan_core::quic::HdrMeta> {
         if !self.signals.hdr_negotiated.load(Ordering::Relaxed) {
             return None;
         }
-        Some(punktfunk_core::quic::HdrMeta {
+        Some(yunhuan_core::quic::HdrMeta {
             // ST.2086 order G, B, R; (x, y) chromaticity in 1/50000 units.
             display_primaries: [[8500, 39850], [6550, 2300], [35400, 14600]],
             white_point: [15635, 16450],                 // D65
@@ -742,7 +742,7 @@ enum TimeoutVerdict {
 /// Which offer a first-frame timeout implicates — the diagnosis behind
 /// [`PortalCapturer::next_frame_timed_out`], split out pure so the latch policy is testable.
 /// Mirrors the negotiation state exactly: a negotiated format clears every offer (the compositor
-/// accepted, it just produced nothing), and a forced `PUNKTFUNK_ZEROCOPY=1` keeps both dmabuf
+/// accepted, it just produced nothing), and a forced `YUNHUAN_ZEROCOPY=1` keeps both dmabuf
 /// arms erroring loudly instead of implicating them (the operator asked for exactly that path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TimeoutOffer {
@@ -930,7 +930,7 @@ impl PortalCapturer {
                         // modifiers refuses them identically on every retry, so latch the offer off
                         // and let the pipeline rebuild renegotiate the CPU path instead of
                         // re-running this same 10 s timeout on every reconnect. A forced
-                        // PUNKTFUNK_ZEROCOPY=1 keeps erroring loudly instead (same rule as the raw
+                        // YUNHUAN_ZEROCOPY=1 keeps erroring loudly instead (same rule as the raw
                         // arm).
                         if convicted {
                             pf_zerocopy::note_gpu_dmabuf_negotiation_failed();
@@ -1076,7 +1076,7 @@ mod first_frame_timeout_tests {
 
     #[test]
     fn a_forced_zerocopy_keeps_both_dmabuf_arms_erroring_loudly_instead_of_implicated() {
-        // PUNKTFUNK_ZEROCOPY=1 is the operator insisting on the path — the timeout falls through
+        // YUNHUAN_ZEROCOPY=1 is the operator insisting on the path — the timeout falls through
         // to the generic diagnosis (and so never latches), exactly as the old else-if chain did.
         assert_eq!(
             classify_first_frame_timeout(false, false, true, true, true),

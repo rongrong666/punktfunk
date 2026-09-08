@@ -29,10 +29,10 @@ use pf_inject::dualshock4_proto::{
 use pf_inject::steam_proto::SteamState;
 use pf_inject::steam_remap::motion_wire_to_deck;
 use pf_inject::switch_proto::SwitchState;
-use punktfunk_core::input::gamepad::{
+use yunhuan_core::input::gamepad::{
     MOTION_ACCEL_LSB_PER_G, MOTION_GYRO_LSB_PER_DEG_S, MOTION_NEUTRAL_ACCEL,
 };
-use punktfunk_core::quic::RichInput;
+use yunhuan_core::quic::RichInput;
 
 /// The Sony IMU-calibration feature report, whose layout is the same for the DualSense (report
 /// `0x05`) and the USB DualShock 4 (report `0x02`): report id, three signed bias words, six
