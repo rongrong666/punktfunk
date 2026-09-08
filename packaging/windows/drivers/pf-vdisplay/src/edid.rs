@@ -14,6 +14,9 @@
 //! patches that serial and recomputes BOTH block checksums (base byte 127 + extension byte 255). The
 //! preferred-timing DTD is patched to the SESSION's mode when it fits the encoding (fallback:
 //! 1080p60), and the range-limits descriptor is sized to cover everything the driver can advertise
+//! (min-V 1 Hz / min-H 1 kHz: Windows REFUSES to activate a display path whose mode falls outside the
+//! declared range — a 15/20 Hz session died at `SetDisplayConfig` rc=0x1f with min-V 23, field report
+//! 2026-08-28; sub-15 Hz rates also need min-H below their ~7-15 kHz line rate)
 //! — but the modes the OS OFFERS still come from the monitor's stored mode list
 //! (`monitor.rs` / `callbacks.rs`), not from parsing this EDID.
 //!
@@ -42,7 +45,7 @@ const BASE: [u8; 128] = [
     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x3A, // std timings, DTD 1 (placeholder preferred timing)
     0x80, 0x18, 0x71, 0x38, 0x2D, 0x40, 0x58, 0x2C,
     0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1E,
-    0x00, 0x00, 0x00, 0xFD, 0x08, 0x17, 0xF0, 0x0F, // range-limits: offsets H-max+255, 23-240 Hz, min-H 15 kHz...
+    0x00, 0x00, 0x00, 0xFD, 0x08, 0x01, 0xF0, 0x01, // range-limits: offsets H-max+255, 1-240 Hz, min-H 1 kHz...
     0xFF, 0xFF, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, // ...max-H 255+255=510 kHz, max clock 2550 MHz (was 150 — below the driver's own 1080p120 default)
     0x20, 0x20, 0x00, 0x00, 0x00, 0xFC, 0x00, 0x50, // name descriptor "Punktfunk"
     0x75, 0x6E, 0x6B, 0x74, 0x66, 0x75, 0x6E, 0x6B,
