@@ -7,7 +7,7 @@
 
 use ash::vk;
 use pf_client_core::gamepad::{MenuEvent, MenuPulse};
-use punktfunk_core::config::GamepadPref;
+use yunhuan_core::config::GamepadPref;
 
 /// The presenter's device, shared with the overlay so its renderer (Skia's
 /// `DirectContext`) creates resources on the same VkDevice/queue. Handles stay valid for
@@ -47,7 +47,7 @@ pub struct FrameCtx<'a> {
     pub width: u32,
     pub height: u32,
     /// UI scale for the stream chrome: the window's display scale (DPI × the display's content
-    /// scale — `1.0` at 96 dpi / 100 %), times the `PUNKTFUNK_OSD_SCALE` preference. Because the
+    /// scale — `1.0` at 96 dpi / 100 %), times the `YUNHUAN_OSD_SCALE` preference. Because the
     /// overlay renders in *physical* pixels, a fixed-pixel OSD shrinks as panel density rises —
     /// unreadable at 14 px on a 4K laptop at 200 %. Every chrome metric is multiplied by this.
     /// Sanitized and clamped by the run loop (`overlay_scale`), so it is always finite and > 0.
@@ -80,6 +80,34 @@ pub struct FrameCtx<'a> {
     pub pad_pref: Option<GamepadPref>,
     /// Every connected pad (the console settings' "Use controller" row).
     pub pads: &'a [pf_client_core::gamepad::PadInfo],
+    /// The stream control menu's live state (the top-center drop-down button and, while
+    /// open, its translucent panel). `None` = hidden entirely: no live stream / no
+    /// capture. The pointer being captured does NOT hide it — a locked cursor aims at it
+    /// through the run loop's virtual cursor.
+    pub menu: Option<MenuModel>,
+    /// The menu's virtual cursor position in swapchain pixels — `Some` while the pointer
+    /// is captured-relative (captured AND not the desktop model), `None` in real-pointer
+    /// modes where the OS cursor serves. Its only consumer is the full-width top-strip
+    /// click zone decision (`menu_layout`'s `captured_relative`): the opening click in
+    /// captured-relative mode is synthesized at this position. Never DRAWN — the panel
+    /// always runs with a real cursor (the run loop's auto desktop-model flip on open).
+    pub menu_cursor: Option<(f32, f32)>,
+}
+
+/// The stream control menu's live state (top-center button + translucent panel). `None` =
+/// hidden: no live stream, or the session has no capture to drive it with.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MenuModel {
+    /// The negotiated codec (a `yunhuan_core::quic::CODEC_*` bit) — the highlighted chip.
+    pub codec: u8,
+    /// Stats OSD is not Off (the 统计浮层 switch).
+    pub stats_on: bool,
+    /// The video content rect's TOP edge in swapchain pixels (0 when no frame has landed
+    /// yet). The button anchors flush to THIS, not the window's top border: on a
+    /// letterboxed window the black-bar band above the content is dead space the
+    /// host-reported cursor can never enter, so a button there is unclickable (field
+    /// report). 0 on a non-letterboxed window — the old look, unchanged.
+    pub content_top: f32,
 }
 
 /// One overlay image ready to composite: RGBA, PREMULTIPLIED alpha, already in
@@ -130,6 +158,15 @@ pub trait Overlay {
     /// iteration; return `None` when idle.
     fn take_action(&mut self) -> Option<OverlayAction> {
         None
+    }
+
+    /// The stream control menu's panel is open (pf-console-ui's top-center drop-down).
+    /// The run loop reads this live, per event: while the panel is open in
+    /// captured-relative mode, pointer motion is the menu's and is NOT forwarded to the
+    /// host — the host's composited cursor freezes (usually behind the panel) and the
+    /// overlay's software arrow is the only moving cursor.
+    fn stream_menu_open(&self) -> bool {
+        false
     }
 
     /// A session lifecycle edge (browse mode scene driving).

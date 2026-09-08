@@ -19,8 +19,8 @@ fn main() {
             // The version-info strings Windows surfaces for the bare exe — UAC prompts,
             // Task Manager and Properties→Details all show FileDescription (without one
             // the exe appears as its raw filename).
-            .set("FileDescription", "Punktfunk Session")
-            .set("ProductName", "Punktfunk")
+            .set("FileDescription", "云环云电脑 Session")
+            .set("ProductName", "云环云电脑")
             .compile()
             .expect("embed windows icon resource");
     }

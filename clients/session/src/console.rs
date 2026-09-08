@@ -11,7 +11,7 @@
 //! raises [`ConsoleCmd`]s; worker threads here run everything that blocks — mDNS
 //! discovery, reachability probes, the SPAKE2 pairing ceremony, wake-on-LAN loops,
 //! library fetches, known-hosts persistence — and write results into the shared
-//! models. `PUNKTFUNK_FAKE_LIBRARY=<file.json>` feeds canned entries with no host
+//! models. `YUNHUAN_FAKE_LIBRARY=<file.json>` feeds canned entries with no host
 //! (portrait paths starting with `/` load from disk), the GPU-only dev path.
 
 use crate::session_main::{
@@ -52,7 +52,7 @@ pub fn run(target: Option<&str>) -> u8 {
     // Resolve the entry point: a paired target opens straight into its library; an
     // unpaired/unknown one lands on Home with the target seeded into the list (one A
     // from pairing). The fake-library hook fabricates a paired host with no network.
-    let fake = std::env::var_os("PUNKTFUNK_FAKE_LIBRARY").is_some();
+    let fake = std::env::var_os("YUNHUAN_FAKE_LIBRARY").is_some();
     let known = trust::KnownHosts::load();
     let mut seed: Option<HostRow> = None;
     let (entry, window_label) = match target {
@@ -167,8 +167,8 @@ pub fn run(target: Option<&str>) -> u8 {
 
     let opts = pf_presenter::SessionOpts {
         window_title: window_label.map_or_else(
-            || "Punktfunk".to_string(),
-            |label| format!("Punktfunk · {label}"),
+            || "云环云电脑".to_string(),
+            |label| format!("云环云电脑 · {label}"),
         ),
         fullscreen: fullscreen_mode(),
         window_pos: window_pos(),
@@ -212,7 +212,7 @@ pub fn run(target: Option<&str>) -> u8 {
         // its stdout, so it keeps persisting the size itself.
         match_window: crate::session_main::match_window(&settings_at_start, true),
         render_scale: settings_at_start.render_scale,
-        render_scale_max_dim: punktfunk_core::render_scale::max_dimension(&settings_at_start.codec),
+        render_scale_max_dim: yunhuan_core::render_scale::max_dimension(&settings_at_start.codec),
     };
 
     let result =
@@ -288,6 +288,11 @@ pub fn run(target: Option<&str>) -> u8 {
                 // to the enum keeps failing loudly here instead of falling into a
                 // wildcard that silently drops it.
                 OverlayAction::CopyText(_) => ActionOutcome::Handled,
+                // The stream control menu's actions — likewise run-loop-side (the run
+                // loop drains them itself, in every mode, before they could reach this
+                // callback). Listed for the same fail-loudly reason as CopyText above.
+                OverlayAction::SetStatsOverlay(_)
+                | OverlayAction::SetCodec(_) => ActionOutcome::Handled,
                 OverlayAction::Quit => ActionOutcome::Quit,
             }
         });
@@ -1016,7 +1021,7 @@ fn spawn_fetch(
     std::thread::Builder::new()
         .name("punktfunk-library".into())
         .spawn(move || {
-            if let Ok(path) = std::env::var("PUNKTFUNK_FAKE_LIBRARY") {
+            if let Ok(path) = std::env::var("YUNHUAN_FAKE_LIBRARY") {
                 load_fake(&shared, &path);
                 return;
             }

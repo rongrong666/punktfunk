@@ -18,7 +18,8 @@
 
 use crate::input::{Capture, FingerPhase};
 use crate::overlay::{
-    FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerButton, PointerInput, SessionPhase,
+    FrameCtx, MenuModel, Overlay, OverlayAction, OverlayFrame, PointerButton, PointerInput,
+    SessionPhase,
 };
 use crate::present_pace::{
     Cadence, CadenceProbe, FrameStore, LatchClock, PresentGate, SourcePacer, MARGIN_MAX_NS,
@@ -32,8 +33,8 @@ use pf_client_core::session::{self, SessionEvent, SessionHandle, SessionParams, 
 use pf_client_core::trust::{MouseMode, PresentPriority, StatsVerbosity, TouchMode};
 use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodedFrame, DecodedImage};
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::config::{CompositorPref, Mode};
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::config::{CompositorPref, Mode};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Mod;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,7 +84,7 @@ pub struct SessionOpts {
     /// Presentation intent ([`Settings::present_priority`] resolved): `Latency` keeps the
     /// shipped arrival pacing (newest-wins, present the moment a frame can go out);
     /// `Smooth { buffer }` runs the smoothing FIFO drained one frame per latch slot
-    /// (design/desktop-presentation-rebuild.md). `PUNKTFUNK_PRESENTER=arrival` overrides
+    /// (design/desktop-presentation-rebuild.md). `YUNHUAN_PRESENTER=arrival` overrides
     /// the whole engine back to the legacy drain for field A/B without a rebuild.
     pub present_priority: PresentPriority,
     /// Tear-free presentation ([`Settings::vsync`], default on). Off asks for a tearing
@@ -123,7 +124,7 @@ pub struct SessionOpts {
     /// Render-resolution multiplier applied to the window pixel size under Match-window (the
     /// fixed-mode path scales in the binary's `session_params`). `> 1` supersamples (host renders
     /// larger, the presenter downscales); `1.0` = the window's native pixels. See
-    /// [`punktfunk_core::render_scale`].
+    /// [`yunhuan_core::render_scale`].
     pub render_scale: f64,
     /// The codec's per-axis ceiling for the render-scale clamp (4096 for H.264, else 8192).
     pub render_scale_max_dim: u32,
@@ -578,6 +579,11 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     #[cfg(windows)]
     crate::win32::set_app_user_model_id();
     sdl3::hint::set("SDL_JOYSTICK_THREAD", "1");
+    // Alt+F4 must be a forwarded key and nothing more: SDL's default answers a captured
+    // WM_SYSKEYDOWN F4 with a synthetic window-close request, which is a LOCAL effect of a key
+    // the user aimed at the host. Off means the stream window never interprets it (the app's own
+    // close paths — Event::Quit, the chords — are untouched).
+    sdl3::hint::set("SDL_WINDOWS_CLOSE_ON_ALT_F4", "0");
     // Hold SDL's Valve HIDAPI drivers off BEFORE SDL_Init: the Deck driver clears the pad's
     // digital mappings at *enumeration*, which is part of bringing the gamepad subsystem up, so a
     // hint set after `sdl.gamepad()` — where this used to live, inside GamepadService::pumped —
@@ -597,7 +603,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     // identity and the session window gets the default-Wayland icon (the Linux analog of
     // the AppUserModelID adoption above).
     sdl3::hint::set("SDL_APP_ID", "io.unom.Punktfunk");
-    // `PUNKTFUNK_DRM_CARD=<n>` → SDL's KMSDRM device index, for a compositor-less (kiosk/embedded)
+    // `YUNHUAN_DRM_CARD=<n>` → SDL's KMSDRM device index, for a compositor-less (kiosk/embedded)
     // run. SDL enumerates /dev/dri/card* and takes the first one it can open, which on a
     // multi-GPU box is regularly the WRONG one: measured on a two-card machine it chose the card
     // a live compositor already held DRM master on and failed at swapchain creation, while the
@@ -605,17 +611,17 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     // inside the process (detecting "already mastered" needs the ioctl that taking master IS), so
     // this stays an explicit operator choice rather than fragile auto-detection.
     // Ignored unless the kmsdrm backend is actually in use.
-    if let Ok(card) = std::env::var("PUNKTFUNK_DRM_CARD") {
+    if let Ok(card) = std::env::var("YUNHUAN_DRM_CARD") {
         if card.chars().all(|c| c.is_ascii_digit()) && !card.is_empty() {
             tracing::info!(
                 card,
-                "PUNKTFUNK_DRM_CARD: pinning SDL's KMSDRM device index"
+                "YUNHUAN_DRM_CARD: pinning SDL's KMSDRM device index"
             );
             sdl3::hint::set("SDL_KMSDRM_DEVICE_INDEX", &card);
         } else {
             tracing::warn!(
                 card,
-                "PUNKTFUNK_DRM_CARD must be a card NUMBER (e.g. 0) — ignoring"
+                "YUNHUAN_DRM_CARD must be a card NUMBER (e.g. 0) — ignoring"
             );
         }
     }
@@ -673,17 +679,17 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     // A valid black frame immediately — the window is honest while the connect runs.
     presenter.present(&window, FrameInput::Redraw, None)?;
 
-    // `PUNKTFUNK_PRESENTER=arrival` — the legacy drain, the intent engine's field-A/B
+    // `YUNHUAN_PRESENTER=arrival` — the legacy drain, the intent engine's field-A/B
     // kill switch (the Android sysprop pattern: no rebuild to bisect a pacing suspicion).
-    let arrival_override = std::env::var("PUNKTFUNK_PRESENTER").ok().as_deref() == Some("arrival");
+    let arrival_override = std::env::var("YUNHUAN_PRESENTER").ok().as_deref() == Some("arrival");
     let present_priority = if arrival_override {
-        tracing::info!("PUNKTFUNK_PRESENTER=arrival — presentation pacing disabled");
+        tracing::info!("YUNHUAN_PRESENTER=arrival — presentation pacing disabled");
         PresentPriority::Latency
     } else {
         opts.present_priority
     };
     let pacing_active = !arrival_override;
-    let present_debug = std::env::var_os("PUNKTFUNK_PRESENT_DEBUG").is_some();
+    let present_debug = std::env::var_os("YUNHUAN_PRESENT_DEBUG").is_some();
     // Present completions wake the loop exactly like decoded frames: a glass-gate
     // reopen or a smoothness slot must not wait out the event timeout.
     {
@@ -702,7 +708,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     // Operator preference on top of the display's own DPI scale — for a TV across the room, or to
     // shrink chrome that a compositor reports an aggressive scale for. Read once (a preference,
     // not session state); the DPI part is re-read per frame.
-    let osd_scale_pref = std::env::var("PUNKTFUNK_OSD_SCALE")
+    let osd_scale_pref = std::env::var("YUNHUAN_OSD_SCALE")
         .ok()
         .and_then(|s| s.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -797,11 +803,39 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     // for its callbacks at several of the `apply_capture` sites.
     let inhibit_shortcuts = opts.inhibit_shortcuts;
     let mut stats_verbosity = opts.stats_verbosity;
+    // The user's explicit mouse-model choice (the M chord), remembered across in-process
+    // session REBUILDS (codec-fallback / menu codec redial): a fresh `Capture` is built per
+    // `Connected`, and without this it would silently revert to the launch-time settings —
+    // the field report's "game entry flipped my desktop mode to capture and exiting never
+    // restored it". `None` = no manual choice yet — the launch settings rule. The M3
+    // host-hint still outranks it after a rebuild (its edge re-fires off the fresh
+    // `last_hint`; the menu's auto-flip never writes here — it is temporary by design.
+    let mut user_mouse_desktop: Option<bool> = None;
     let mut overlay_frame: Option<OverlayFrame> = None;
     // SDL text input tracks the overlay's editing state (started = IME/`TextInput`
     // events on desktop, and the door Steam's on-screen keyboard types through under
     // gamescope). Toggled edge-wise — start/stop are not free on Wayland.
     let mut text_input_on = false;
+    // The stream control menu's VIRTUAL cursor, in window pixels: while the pointer is
+    // captured-relative (locked + hidden, mouse events carry only deltas) this is what
+    // aims at the menu's button. Re-synced to the window center whenever the real cursor
+    // is free — SDL's relative mode warps the real cursor to the center on engage, so
+    // the center is where the virtual one picks up from.
+    let mut menu_cursor = (0.0f32, 0.0f32);
+    // One-shot latches for the menu diagnostics (INFO — the client log doesn't carry
+    // debug): the virtual-cursor source at the 0xD0 sync site, and the first
+    // captured-relative click's route + verdict in the MouseButtonDown arm.
+    let mut menu_sync_logged = false;
+    let mut menu_sync_sample_logged = false;
+    let mut menu_click_logged = false;
+    // The menu panel's auto mouse-model flip (open = press M for the user, close = flip
+    // back): `menu_auto_desktop` = WE put the session into the desktop model when the
+    // panel opened; `menu_auto_released` = we RELEASED capture instead (the abs_ok=false
+    // fallback). Both restore only if the state is still ours (a mid-panel M/Q from the
+    // user wins and is left alone).
+    let mut menu_open_prev = false;
+    let mut menu_auto_desktop = false;
+    let mut menu_auto_released = false;
 
     let outcome = 'main: loop {
         // --- SDL events (input, window, gamepads) ---------------------------------------
@@ -832,9 +866,33 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 // …and the same for mouse/touch, which the console hit-tests in its own
                 // pixel space. Consumed while the console is up; ignored while streaming,
                 // where these belong to `Capture` below.
-                if let Some(input) = overlay_pointer(&event, &window) {
-                    if o.handle_pointer(input) {
-                        continue;
+                //
+                // Except: in captured-relative mode SDL's MOUSE x/y are frozen garbage
+                // (the locked position — typically the window center), so this routing
+                // would hit-test a cursor that isn't there — and with the menu panel
+                // open, the junk-coordinate click lands OUTSIDE the panel, closing and
+                // consuming it before the synthesized virtual-cursor click in the
+                // MouseButtonDown arm below ever runs (field report: chip clicks dead in
+                // capture mode). So captured-relative mouse input reaches the overlay
+                // ONLY through that synthesized path. Fingers keep routing (their
+                // coordinates are real); uncaptured and desktop-model paths are
+                // unchanged (their coordinates are meaningful).
+                let junk_mouse_coords = stream
+                    .as_ref()
+                    .and_then(|st| st.capture.as_ref())
+                    .is_some_and(|cap| cap.captured() && !cap.desktop())
+                    && matches!(
+                        event,
+                        Event::MouseMotion { .. }
+                            | Event::MouseButtonDown { .. }
+                            | Event::MouseButtonUp { .. }
+                            | Event::MouseWheel { .. }
+                    );
+                if !junk_mouse_coords {
+                    if let Some(input) = overlay_pointer(&event, &window) {
+                        if o.handle_pointer(input) {
+                            continue;
+                        }
                     }
                 }
             }
@@ -987,6 +1045,11 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                             );
                                         }
                                         flipped = true;
+                                        // The user's standing choice — rebuilt sessions
+                                        // (a redial builds a fresh `Capture` at
+                                        // `Connected`) re-apply it instead of the
+                                        // launch-time setting.
+                                        user_mouse_desktop = Some(desktop);
                                         tracing::info!(desktop, "chord: mouse mode");
                                     }
                                     None => tracing::info!(
@@ -1046,6 +1109,20 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         }
                         continue;
                     }
+                    // Ctrl+Alt+End (the RDP convention): the client's Ctrl+Alt+Del — the real
+                    // SAS is taken by Winlogon below every user-mode hook, so this alias sends
+                    // the host a SecureAttention request instead. Deliberately NOT the
+                    // Ctrl+Alt+Shift prefix (that's the client's own chord family), and it fires
+                    // captured or not: as a command chord it always targets the host.
+                    let ctrl_alt = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+                        && keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
+                    if ctrl_alt && !chord && sc == Scancode::End {
+                        if let Some(cap) = stream.as_ref().and_then(|s| s.capture.as_ref()) {
+                            cap.send_secure_attention();
+                            tracing::info!("chord: Ctrl+Alt+End — sent SecureAttention (SAS) to the host");
+                        }
+                        continue;
+                    }
                     if let Some(cap) = stream.as_mut().and_then(|s| s.capture.as_mut()) {
                         cap.on_key_down(sc);
                     }
@@ -1082,7 +1159,36 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                     });
                                 }
                             } else {
-                                cap.on_motion(xrel, yrel);
+                                // The menu's virtual cursor tracks the same deltas while
+                                // captured-relative — the real cursor is locked/hidden, so
+                                // this is the position the overlay draws its software
+                                // cursor at while the panel is open, and the coordinate
+                                // the synthesized clicks hit-test against.
+                                if cap.captured() {
+                                    menu_cursor = menu_cursor_integrate(
+                                        menu_cursor,
+                                        xrel,
+                                        yrel,
+                                        window.size_in_pixels(),
+                                    );
+                                }
+                                // While the menu panel is open in CAPTURED-RELATIVE mode,
+                                // pointer motion is the menu's and is NOT forwarded — but
+                                // note the panel's auto-flip (below, the reconcile) puts the
+                                // session into the desktop model on open, so this state is
+                                // only reachable when the host can't do absolute input (or
+                                // the user M-flipped back mid-panel). On the desktop model
+                                // motion MUST keep forwarding — the host cursor in the video
+                                // is the user's aiming cursor and must track the hand.
+                                // (`on_motion` is a no-op uncaptured, so gating on
+                                // `cap.captured()` too keeps the free-cursor path
+                                // byte-identical.)
+                                let menu_owns_motion = cap.captured()
+                                    && !cap.desktop()
+                                    && overlay.as_ref().is_some_and(|o| o.stream_menu_open());
+                                if !menu_owns_motion {
+                                    cap.on_motion(xrel, yrel);
+                                }
                             }
                         }
                     }
@@ -1105,12 +1211,55 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                 );
                             }
                         } else {
+                            // Captured-relative (locked/hidden cursor, deltas only): offer
+                            // the click to the overlay at the menu's VIRTUAL cursor first,
+                            // exactly as the real-coordinate routing above does — the
+                            // menu's hit-test works against its drawn rects unchanged. (The
+                            // desktop model keeps the real cursor, so it needs none of
+                            // this.) A consumed click is the menu's and never reaches the
+                            // host.
+                            let consumed = !cap.desktop()
+                                && overlay.as_mut().is_some_and(|o| {
+                                    o.handle_pointer(PointerInput::Down {
+                                        x: menu_cursor.0,
+                                        y: menu_cursor.1,
+                                        button: PointerButton::Primary,
+                                        touch: false,
+                                    })
+                                });
+                            // DIAG: the first captured-relative click's route + verdict
+                            // (debug — the INFO-level panel toggle lines cover "did it
+                            // open"; this is the hit-test detail under it).
+                            if !menu_click_logged && !cap.desktop() {
+                                menu_click_logged = true;
+                                tracing::debug!(
+                                    ?menu_cursor,
+                                    consumed,
+                                    "menu: first captured-relative click (synthesized)"
+                                );
+                            }
+                            if consumed {
+                                continue;
+                            }
                             cap.on_button_down(mouse_btn);
                         }
                     }
                 }
                 Event::MouseButtonUp { mouse_btn, .. } => {
                     if let Some(cap) = stream.as_mut().and_then(|s| s.capture.as_mut()) {
+                        // The synthesized gesture's matching up, offered the same way.
+                        // Consumed or not, the up is forwarded to the host exactly as
+                        // today — and a down the menu swallowed left nothing in
+                        // `held_buttons`, so its up is a wire no-op anyway.
+                        if cap.captured() && !cap.desktop() {
+                            if let Some(o) = overlay.as_mut() {
+                                o.handle_pointer(PointerInput::Up {
+                                    x: menu_cursor.0,
+                                    y: menu_cursor.1,
+                                    button: PointerButton::Primary,
+                                });
+                            }
+                        }
                         cap.on_button_up(mouse_btn);
                     }
                 }
@@ -1233,6 +1382,11 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     .capture
                     .as_ref()
                     .is_some_and(|cap| cap.captured() && cap.desktop());
+                // `desktop_active` deliberately does NOT know about the menu: with the
+                // panel open in captured-relative mode the pointer stays relative-locked
+                // (SDL hides the OS cursor — and pump's !desktop_active path only
+                // re-installs a system arrow if desktop mode had installed one), so no OS
+                // cursor appears; the overlay's arrow owns the screen.
                 chan.pump(c, &mouse, desktop_active, fit_scale);
                 // §8 mid-stream render flip: tell the host who renders the pointer whenever the
                 // local model changes. The host may composite one ONLY while we hold a grabbed,
@@ -1245,13 +1399,112 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 // compositing and keeps forwarding shape/state, so re-engaging is seamless.
                 // One edge-detected reconciler covers the chord, the M3 auto-flip, and
                 // engage/release alike.
+                //
+                // `menu_open` joins the "we draw it" side: while the menu panel is open in
+                // captured-relative mode the host stops compositing its (motion-suppressed,
+                // frozen) cursor into the video, and the menu's software arrow is the ONLY
+                // cursor on glass. On close this flips back and the host composites again.
+                // A non-negotiated host (no HOST_CAP_CURSOR) keeps the frozen duplicate —
+                // accepted degradation; the panel still works.
+                let menu_open = overlay.as_ref().is_some_and(|o| o.stream_menu_open());
                 let client_draws = match st.capture.as_ref() {
-                    Some(cap) => !cap.captured() || cap.desktop(),
+                    Some(cap) => !cap.captured() || cap.desktop() || menu_open,
                     None => true,
                 };
                 if chan.negotiated() && st.sent_client_draws != Some(client_draws) {
                     st.sent_client_draws = Some(client_draws);
                     let _ = c.set_cursor_render(client_draws);
+                }
+            }
+            // The virtual cursor's ground truth, synced once per iteration: the user aims
+            // by the cursor they SEE, and with the cursor channel negotiated that position
+            // arrives on the 0xD0 plane in host-framebuffer pixels — so track it instead of
+            // free-running on integrated deltas (field report: click-the-button misses from
+            // drift between the two). The per-motion integration in the MouseMotion arm
+            // stays as the within-frame responsiveness layer. Skipped while the menu panel
+            // is open: motion forwarding is suppressed then (the host position is frozen),
+            // and syncing would pin the arrow mid-panel. Without a negotiated channel
+            // nothing changes — integration free-runs and the full-width top-strip click
+            // zone forgives the drift.
+            let captured_relative = st
+                .capture
+                .as_ref()
+                .is_some_and(|cap| cap.captured() && !cap.desktop());
+            let menu_open = overlay.as_ref().is_some_and(|o| o.stream_menu_open());
+            // One-shot, at INFO (the client log doesn't carry debug), and OUTSIDE any
+            // frame/channel precondition: the field report's sessions had no cursor
+            // channel at all, and "which aim path is this" must be visible regardless.
+            if captured_relative && !menu_sync_logged {
+                menu_sync_logged = true;
+                let negotiated = st
+                    .cursor_chan
+                    .as_ref()
+                    .is_some_and(|ch| ch.negotiated());
+                tracing::info!(
+                    negotiated,
+                    path = if negotiated {
+                        "host 0xD0 sync"
+                    } else {
+                        "integrated deltas"
+                    },
+                    "menu: virtual cursor source (captured-relative)"
+                );
+            }
+            // The virtual cursor's ground truth, synced once per iteration: the user aims
+            // by the cursor they SEE, and with the cursor channel negotiated that position
+            // arrives on the 0xD0 plane in host-framebuffer pixels — so track it instead of
+            // free-running on integrated deltas (field report: click-the-button misses from
+            // drift between the two). The per-motion integration in the MouseMotion arm
+            // stays as the within-frame responsiveness layer. Skipped while the menu panel
+            // is open: by then the auto-flip has put the session in the desktop model (real
+            // coordinates), so captured-relative is false here anyway. Without a negotiated
+            // channel nothing changes — integration free-runs and the full-width top-strip
+            // click zone forgives the drift.
+            let captured_relative = st
+                .capture
+                .as_ref()
+                .is_some_and(|cap| cap.captured() && !cap.desktop());
+            let menu_open = overlay.as_ref().is_some_and(|o| o.stream_menu_open());
+            // One-shot diagnostic: which aim path this session's menu uses.
+            if captured_relative && !menu_sync_logged {
+                menu_sync_logged = true;
+                let negotiated = st.cursor_chan.as_ref().is_some_and(|ch| ch.negotiated());
+                tracing::debug!(
+                    negotiated,
+                    path = if negotiated {
+                        "host 0xD0 sync"
+                    } else {
+                        "integrated deltas"
+                    },
+                    "menu: virtual cursor source (captured-relative)"
+                );
+            }
+            if captured_relative && !menu_open {
+                if let (Some(chan), Some(video)) = (st.cursor_chan.as_ref(), st.last_video) {
+                    if chan.negotiated() {
+                        if let Some(cs) = chan.state() {
+                            menu_cursor = content_to_window_px(
+                                video,
+                                window.size_in_pixels(),
+                                cs.x as f32,
+                                cs.y as f32,
+                            );
+                            // One sample per run loop: if a click still misbehaves on
+                            // glass, this shows whether the host's reported x/y are in
+                            // the host-framebuffer space we assumed.
+                            if !menu_sync_sample_logged {
+                                menu_sync_sample_logged = true;
+                                tracing::debug!(
+                                    host_x = cs.x,
+                                    host_y = cs.y,
+                                    ?video,
+                                    surface = ?window.size_in_pixels(),
+                                    ?menu_cursor,
+                                    "menu: cursor sync sample (host 0xD0 plane)"
+                                );
+                            }
+                        }
+                    }
                 }
             }
             // M3 — host-driven mode flip: `relative_hint` set = a host app grabbed/hid the
@@ -1338,6 +1591,102 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
             }
         }
 
+        // --- Stream control menu: virtual cursor re-sync + panel mouse-model reconcile ----
+        // Re-sync the virtual cursor whenever the real one is free (not captured-relative)
+        // — SDL's relative mode warps the real cursor to the window center on engage, so
+        // the center is where the virtual one picks up from. While captured-relative it
+        // integrates motion deltas (the MouseMotion arm); its ONLY consumer is the opening
+        // click's hit-test at the top strip — the panel itself always runs with a real
+        // cursor (see the flip just below).
+        let captured_relative = stream
+            .as_ref()
+            .and_then(|st| st.capture.as_ref())
+            .is_some_and(|cap| cap.captured() && !cap.desktop());
+        if !captured_relative {
+            let (pw, ph) = window.size_in_pixels();
+            menu_cursor = (pw as f32 / 2.0, ph as f32 / 2.0);
+        }
+        // The panel's mouse-model reconcile (edge-triggered on `stream_menu_open`): the
+        // menu can't be aimed with a locked/hidden cursor, so OPENING it while
+        // captured-relative presses M for the user — flip to the desktop model through
+        // exactly the M-chord's path, `hint_override` included so the M3 host-hint can't
+        // drag it back mid-panel. CLOSING flips back — but only if the state is still
+        // ours: a user M or Q mid-panel wins and is left alone (the restore guards test
+        // the live state, so a redial's fresh `Capture` also refuses). Hosts without an
+        // absolute pointer (`abs_ok == false`, gamescope) can't flip — there the panel
+        // releases capture for its span (the Q path) and re-engages on close.
+        let menu_open = overlay.as_ref().is_some_and(|o| o.stream_menu_open());
+        if menu_open != menu_open_prev {
+            menu_open_prev = menu_open;
+            if let Some(st) = stream.as_mut() {
+                if let Some(cap) = st.capture.as_mut() {
+                    if menu_open {
+                        if cap.captured() && !cap.desktop() {
+                            if cap.abs_ok() {
+                                if cap.set_desktop(true) {
+                                    apply_capture(
+                                        &mut window,
+                                        &mouse,
+                                        true,
+                                        true,
+                                        inhibit_shortcuts,
+                                        cap.grants(),
+                                    );
+                                    menu_auto_desktop = true;
+                                    st.hint_override = true;
+                                    tracing::info!("menu: auto-switched to desktop mode for panel");
+                                }
+                            } else if cap.release(false) {
+                                apply_capture(
+                                    &mut window,
+                                    &mouse,
+                                    false,
+                                    false,
+                                    inhibit_shortcuts,
+                                    0,
+                                );
+                                menu_auto_released = true;
+                                tracing::info!(
+                                    "menu: host has no absolute pointer — released capture for panel"
+                                );
+                            }
+                        }
+                        // Uncaptured / desktop-model opens record nothing — nothing to restore.
+                    } else {
+                        if menu_auto_desktop {
+                            menu_auto_desktop = false;
+                            if cap.captured() && cap.desktop() {
+                                cap.set_desktop(false);
+                                apply_capture(
+                                    &mut window,
+                                    &mouse,
+                                    true,
+                                    false,
+                                    inhibit_shortcuts,
+                                    cap.grants(),
+                                );
+                                tracing::info!("menu: restored capture mouse model (panel closed)");
+                            }
+                        }
+                        if menu_auto_released {
+                            menu_auto_released = false;
+                            if !cap.captured() && cap.engage() {
+                                apply_capture(
+                                    &mut window,
+                                    &mouse,
+                                    true,
+                                    cap.desktop(),
+                                    inhibit_shortcuts,
+                                    cap.grants(),
+                                );
+                                tracing::info!("menu: re-engaged capture (panel closed)");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // --- Browse: menu navigation + overlay actions (console visible only) ------------
         if let ModeCtl::Browse(on_action) = &mut mode {
             // Menu events flow while no stream is engaged — including a connect in
@@ -1369,6 +1718,28 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         if let Err(e) = video.clipboard().set_clipboard_text(&text) {
                             tracing::warn!(error = %e, "copying to the clipboard");
                         }
+                    }
+                    // The stream control menu's actions (its top-center 功能 button draws
+                    // over browse-mode streams too). They must never reach the wildcard
+                    // below — `on_action` would misread one as a session start — so they
+                    // are handled here through the same helper the mode-independent drain
+                    // further down uses.
+                    action @ (OverlayAction::SetStatsOverlay(_) | OverlayAction::SetCodec(_)) => {
+                        menu_action(
+                            action,
+                            &mut stream,
+                            &mut stats_verbosity,
+                            &mut window,
+                            &mouse,
+                            inhibit_shortcuts,
+                            &presenter,
+                            &gamepad,
+                            &mut overlay,
+                            &events,
+                            present_priority,
+                            native.refresh_hz,
+                            &opts,
+                        );
                     }
                     action => {
                         let force_software = Arc::new(AtomicBool::new(false));
@@ -1436,6 +1807,34 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
             }
         }
 
+        // --- Stream control menu actions (EVERY mode) ----------------------------------
+        // The menu (pf-console-ui's top-center 功能 button) raises these in single mode
+        // too, where there is no shell and the Browse block above never runs — hence a
+        // drain of its own. In browse mode the block above pops actions first (its match
+        // handles the menu's through the same helper); anything left over lands here.
+        while let Some(action) = overlay.as_mut().and_then(|o| o.take_action()) {
+            if !menu_action(
+                action,
+                &mut stream,
+                &mut stats_verbosity,
+                &mut window,
+                &mouse,
+                inhibit_shortcuts,
+                &presenter,
+                &gamepad,
+                &mut overlay,
+                &events,
+                present_priority,
+                native.refresh_hz,
+                &opts,
+            ) {
+                // A shell action the Browse block's one-per-iteration drain left behind —
+                // two console clicks inside one SDL event batch. The Overlay trait offers
+                // no re-queue, so log it rather than drop it silently.
+                tracing::warn!("overlay action dropped: the shell outpaced the browse drain");
+            }
+        }
+
         // --- Session events --------------------------------------------------------------
         // `stream` may become None mid-drain (browse-mode session end) — re-borrow each
         // event, act, and stop draining on the terminal ones.
@@ -1472,7 +1871,18 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     // (an older host that didn't say) stays allowed: Windows hosts and
                     // pre-Welcome-compositor Linux hosts both take absolute.
                     let abs_ok = c.resolved_compositor != CompositorPref::Gamescope;
-                    if opts.mouse_mode == MouseMode::Desktop && !abs_ok {
+                    // The user's mid-session M-chord choice outranks the launch-time
+                    // setting when a rebuild (codec fallback / menu codec switch) lands a
+                    // fresh `Capture` here — otherwise every rebuild silently reverts to
+                    // capture (the game-entry field report). The M3 host-hint can still
+                    // override after this: the fresh StreamState's `last_hint` is None, so
+                    // the host's CURRENT intent applies as an edge right below.
+                    let mouse_mode = match user_mouse_desktop {
+                        Some(true) => MouseMode::Desktop,
+                        Some(false) => MouseMode::Capture,
+                        None => opts.mouse_mode,
+                    };
+                    if mouse_mode == MouseMode::Desktop && !abs_ok {
                         tracing::info!(
                             "desktop mouse mode unavailable on a gamescope host \
                              (relative-only input) — using capture"
@@ -1486,9 +1896,17 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         c.clone(),
                         opts.touch_mode,
                         opts.invert_scroll,
-                        opts.mouse_mode,
+                        mouse_mode,
                         abs_ok,
                         st.access.grants,
+                    );
+                    // The flip chain on glass, answerable from the log alone: what model
+                    // this (re)built capture runs, and whether it is the user's remembered
+                    // choice or the launch-time setting.
+                    tracing::info!(
+                        desktop = cap.desktop(),
+                        restored_choice = user_mouse_desktop.is_some(),
+                        "capture: mouse model for this session"
                     );
                     // Capture engages when the stream starts (ui_stream parity) — unless
                     // this session's access covers neither pointer nor keyboard (view-only
@@ -1664,77 +2082,24 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         retry_caps,
                         "decode ladder exhausted — reconnecting with reduced codec caps"
                     );
-                    gamepad.detach();
-                    if let Some(cap) = &mut st.capture {
-                        cap.release(true);
-                    }
-                    apply_capture(&mut window, &mouse, false, false, inhibit_shortcuts, 0);
                     // Widen the exclusion rather than replace it: a second fallback in the
                     // same run must not re-offer what the first one already ruled out.
                     let mut params = st.params.clone();
                     params.exclude_codecs |= exclude_codecs;
-                    // The mode this session ENDED on, not the one it dialled with: a
-                    // mid-session `Reconfigure` the host accepted lives only in the
-                    // connector, and `st.params` is a clone taken at launch — re-sending
-                    // it would silently undo the switch on the retry.
-                    if let Some(c) = &st.connector {
-                        params.mode = c.mode();
-                    }
-                    // ...and then the window follower on top, exactly as
-                    // `ActionOutcome::Start` does, so a retry lands on the size the
-                    // window is NOW rather than the size it was at launch.
-                    if opts.match_window.is_some() {
-                        apply_match_window(
-                            &mut params,
-                            &window,
-                            opts.render_scale,
-                            opts.render_scale_max_dim,
-                        );
-                    }
-                    // A FRESH demote flag, like `ActionOutcome::Start` builds — never the
-                    // old session's. `force_software` is a latch the presenter sets when
-                    // the hardware PRESENT path fails three times; inheriting it made an
-                    // HEVC→H.264 retry open a SOFTWARE H.264 decoder on a box with
-                    // perfectly good hardware H.264. It is shared with `params` because
-                    // both ends of it belong to this presenter.
-                    let force_software = Arc::new(AtomicBool::new(false));
-                    params.force_software = force_software.clone();
-                    // ⚠ `params.launch` rides along VERBATIM, and that is a deliberate
-                    // choice between two wrong answers, not an assumption of idempotence.
-                    // The host has no "already running → attach" branch on the launch
-                    // path (`punktfunk-host`'s `native/stream.rs` launches
-                    // unconditionally; its "launched ONCE" guarantee is scoped to
-                    // mid-stream rebuilds WITHIN a session), and the game survives the
-                    // session end under the default `GameOnSessionEnd::Keep`. So the
-                    // re-send is idempotent only where the LAUNCHER dedupes it —
-                    // `steam://rungameid` focuses the running copy, an Epic/AUMID URI
-                    // likewise — while a `gog:`/`custom:` target really does start a
-                    // second copy. Dropping the field instead is worse where it matters
-                    // most: on Linux the per-session gamescope is re-adopted through
-                    // `pf-vdisplay`'s display registry, whose reuse key INCLUDES the
-                    // launch command, so a retry without it would miss the lingering
-                    // display and orphan the running game inside it. Keeping it is the
-                    // only option that preserves that attach; the real fix is host-side
-                    // (an idempotency key on `Hello::launch`, or a running-title check
-                    // before the spawn) and is not M8's to make.
-                    //
-                    // Known and unfixed here for the same reason: the RETRY's game lease
-                    // cannot adopt a game that predates its own launch stamp (`procscan`
-                    // rejects anything started more than 2 s before it), so a reconnected
-                    // session has no game-exit detection for the rest of its life.
-                    if let Some(st) = stream.take() {
-                        st.shutdown();
-                    }
-                    if let Some(o) = overlay.as_mut() {
-                        o.session_phase(SessionPhase::Reconnecting(&msg));
-                    }
-                    stream = Some(StreamState::new(
+                    redial(
+                        &mut stream,
                         params,
-                        force_software,
-                        events.event_sender(),
+                        &msg,
+                        &gamepad,
+                        &mut window,
+                        &mouse,
+                        inhibit_shortcuts,
+                        &opts,
+                        &mut overlay,
+                        &events,
                         present_priority,
                         native.refresh_hz,
-                    ));
+                    );
                     break;
                 }
             }
@@ -1742,7 +2107,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
 
         // HUD/title follow the live mode slot on ANY accepted switch — also when the
         // match-window follower is off (a switch can come from elsewhere, e.g. the
-        // PUNKTFUNK_DEBUG_RECONFIGURE lever, or a host-side corrective rollback).
+        // YUNHUAN_DEBUG_RECONFIGURE lever, or a host-side corrective rollback).
         if let Some(st) = stream.as_mut() {
             hud_mode_tick(st, &mut window, &opts.window_title);
         }
@@ -1780,22 +2145,12 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
             let (pw, ph) = window.size_in_pixels();
             let (stats, hint) = match &stream {
                 Some(st) if st.connector.is_some() => {
-                    // No "click to capture" over a session with nothing to capture FOR
-                    // (view-only / controller-only — the chip says what this session is).
-                    let hint = match &st.capture {
-                        Some(cap) if !cap.captured() && cap.can_capture() => {
-                            Some(if gamepad.active().is_some() {
-                                HINT_WITH_PAD
-                            } else {
-                                HINT_KEYBOARD
-                            })
-                        }
-                        _ => None,
-                    };
+                    // The released-capture hint line ("点击串流画面捕获输入 · …") was removed at
+                    // the user's request — the bottom pill stays empty when released.
                     (
                         (stats_verbosity != StatsVerbosity::Off && !st.osd_text.is_empty())
                             .then_some(st.osd_text.as_str()),
-                        hint,
+                        None,
                     )
                 }
                 _ => (None, None),
@@ -1823,6 +2178,41 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
             // pump is what knows whether an uplink exists (it may have failed to open), and a
             // mirrored copy would be the thing that goes stale at session end.
             let mic_muted = stream.as_ref().is_some_and(|st| st.handle.mic.muted());
+            // The stream control menu (the top-center drop-down button): shown whenever
+            // the stream is live — including while the pointer is captured, when the
+            // virtual cursor (`menu_cursor` above the event loop) aims the clicks.
+            // Derived like `hint` above; wall tiles never reach this code path
+            // (in-process previews never call run_session).
+            let menu = stream.as_ref().and_then(|st| {
+                let c = st.connector.as_ref()?;
+                st.capture.as_ref()?; // no capture, no menu — the button would be unclickable
+                // The video content's top edge in swapchain pixels — the same centered
+                // aspect-fit origin `finger_to_content`/`content_to_window_px` use. The
+                // button anchors to it rather than the window border: on a letterboxed
+                // window the black-bar band above the content is dead space the
+                // host-reported cursor can never enter (field report: the button up
+                // there was unclickable). 0 until the first frame lands.
+                let content_top = st.last_video.map_or(0.0, |(vw, vh)| {
+                    let (pw, ph) = window.size_in_pixels();
+                    let fit = (pw as f32 / vw.max(1) as f32).min(ph as f32 / vh.max(1) as f32);
+                    (ph as f32 - vh as f32 * fit) / 2.0
+                });
+                Some(MenuModel {
+                    codec: c.codec,
+                    stats_on: stats_verbosity != StatsVerbosity::Off,
+                    content_top,
+                })
+            });
+            // The software-cursor position the overlay draws while the menu panel is open
+            // in captured-relative mode — the same coordinate the synthesized clicks
+            // hit-test at. `None` in real-pointer modes (uncaptured / desktop model): the
+            // OS cursor serves there. Recomputed HERE rather than copied from the re-sync
+            // block above — the menu-action drain in between can flip the mouse model.
+            let menu_cursor_pos = stream
+                .as_ref()
+                .and_then(|st| st.capture.as_ref())
+                .filter(|cap| cap.captured() && !cap.desktop())
+                .map(|_| menu_cursor);
             let ctx = FrameCtx {
                 width: pw,
                 height: ph,
@@ -1839,6 +2229,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 pad: pad.as_ref().map(|p| p.name.as_str()),
                 pad_pref: pad.as_ref().map(|p| p.pref),
                 pads: &pads,
+                menu,
+                menu_cursor: menu_cursor_pos,
             };
             match o.frame(&ctx) {
                 Ok(f) => overlay_frame = f,
@@ -2333,7 +2725,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     );
                 }
                 // The 1 Hz presenter line (the Apple `pf-present` analogue): emitted
-                // when anything moved, or always under PUNKTFUNK_PRESENT_DEBUG=1 —
+                // when anything moved, or always under YUNHUAN_PRESENT_DEBUG=1 —
                 // the field-triage instrument for the intent engine.
                 if pacing_active && (present_debug || q_drop + q_dry + gated + forced > 0) {
                     let cadence_health = st.pacer.health();
@@ -2455,7 +2847,7 @@ fn apply_match_window(
     let (pw, ph) = window.size_in_pixels();
     // × the render scale (even + codec-clamped), so match-window supersamples/undersamples exactly
     // like the fixed-mode path; 1.0 leaves the window's native pixels (the prior behaviour).
-    let (w, h) = punktfunk_core::render_scale::apply(pw, ph, render_scale, max_dim);
+    let (w, h) = yunhuan_core::render_scale::apply(pw, ph, render_scale, max_dim);
     params.mode.width = w;
     params.mode.height = h;
     tracing::info!(
@@ -2508,7 +2900,7 @@ fn resize_tick(
     // supersampled space the live mode is in; 1.0 leaves the window's native pixels. resize_decision
     // re-normalizes idempotently.
     let (pw, ph) = window.size_in_pixels();
-    let pixel_size = punktfunk_core::render_scale::apply(pw, ph, render_scale, max_dim);
+    let pixel_size = yunhuan_core::render_scale::apply(pw, ph, render_scale, max_dim);
     match resize_decision(
         Instant::now(),
         &mut st.resize_pending,
@@ -2688,7 +3080,7 @@ fn apply_capture(
     inhibit: bool,
     grants: u32,
 ) {
-    use punktfunk_core::quic::{GRANT_KEYBOARD, GRANT_POINTER};
+    use yunhuan_core::quic::{GRANT_KEYBOARD, GRANT_POINTER};
     let pointer = grants & GRANT_POINTER != 0;
     mouse.set_relative_mouse_mode(window, on && !desktop && pointer);
     // The local cursor hides only while the HOST's cursor stands in for it — without the
@@ -2880,7 +3272,19 @@ fn bump_stats_tier(
     stream: &mut Option<StreamState>,
     presenter: &Presenter,
 ) {
-    *verbosity = verbosity.next();
+    set_stats_tier(verbosity.next(), verbosity, stream, presenter);
+}
+
+/// Set the stats-overlay tier directly, re-rendering the OSD immediately from the last
+/// window (same latency argument as [`bump_stats_tier`], which is a thin wrapper over
+/// this). The stream control menu's 统计浮层 switch (Off ⇄ Compact) calls this.
+fn set_stats_tier(
+    tier: StatsVerbosity,
+    verbosity: &mut StatsVerbosity,
+    stream: &mut Option<StreamState>,
+    presenter: &Presenter,
+) {
+    *verbosity = tier;
     if let Some(st) = stream {
         st.osd_text = match &st.last_stats {
             Some(s) => stats_text(
@@ -2896,6 +3300,183 @@ fn bump_stats_tier(
             None => String::new(),
         };
     }
+}
+
+/// Re-dial the current session's host with adjusted launch params — the body shared by
+/// the decode-ladder fallback (`SessionEvent::CodecFallback`) and the stream control
+/// menu's codec switch (`OverlayAction::SetCodec`): detach the pad, release capture, fix
+/// the params up against live session state, shut the old session down, announce the
+/// Reconnecting phase, start fresh.
+///
+/// The caller prepares `params` from `st.params` first (a fallback WIDENS
+/// `exclude_codecs`; a menu switch sets `preferred_codec`) — everything from here on is
+/// identical between the two, so it lives here exactly once. On the fallback path the
+/// pump left nothing of its own running before the event fired (the mid-stream site
+/// joins the audio/pad/clipboard threads and drops the connector), so the new session
+/// starts clean, not overlapped.
+#[allow(clippy::too_many_arguments)]
+fn redial(
+    stream: &mut Option<StreamState>,
+    mut params: SessionParams,
+    msg: &str,
+    gamepad: &GamepadService,
+    window: &mut sdl3::video::Window,
+    mouse: &sdl3::mouse::MouseUtil,
+    inhibit_shortcuts: bool,
+    opts: &SessionOpts,
+    overlay: &mut Option<Box<dyn Overlay>>,
+    events: &sdl3::EventSubsystem,
+    present_priority: PresentPriority,
+    native_refresh_hz: u32,
+) {
+    gamepad.detach();
+    if let Some(cap) = stream.as_mut().and_then(|st| st.capture.as_mut()) {
+        cap.release(true);
+    }
+    apply_capture(window, mouse, false, false, inhibit_shortcuts, 0);
+    // The mode this session ENDED on, not the one it dialled with: a
+    // mid-session `Reconfigure` the host accepted lives only in the
+    // connector, and `st.params` is a clone taken at launch — re-sending
+    // it would silently undo the switch on the retry.
+    if let Some(c) = stream.as_ref().and_then(|st| st.connector.as_ref()) {
+        params.mode = c.mode();
+    }
+    // ...and then the window follower on top, exactly as
+    // `ActionOutcome::Start` does, so a retry lands on the size the
+    // window is NOW rather than the size it was at launch.
+    if opts.match_window.is_some() {
+        apply_match_window(
+            &mut params,
+            window,
+            opts.render_scale,
+            opts.render_scale_max_dim,
+        );
+    }
+    // A FRESH demote flag, like `ActionOutcome::Start` builds — never the
+    // old session's. `force_software` is a latch the presenter sets when
+    // the hardware PRESENT path fails three times; inheriting it made an
+    // HEVC→H.264 retry open a SOFTWARE H.264 decoder on a box with
+    // perfectly good hardware H.264. It is shared with `params` because
+    // both ends of it belong to this presenter.
+    let force_software = Arc::new(AtomicBool::new(false));
+    params.force_software = force_software.clone();
+    // ⚠ `params.launch` rides along VERBATIM, and that is a deliberate
+    // choice between two wrong answers, not an assumption of idempotence.
+    // The host has no "already running → attach" branch on the launch
+    // path (`punktfunk-host`'s `native/stream.rs` launches
+    // unconditionally; its "launched ONCE" guarantee is scoped to
+    // mid-stream rebuilds WITHIN a session), and the game survives the
+    // session end under the default `GameOnSessionEnd::Keep`. So the
+    // re-send is idempotent only where the LAUNCHER dedupes it —
+    // `steam://rungameid` focuses the running copy, an Epic/AUMID URI
+    // likewise — while a `gog:`/`custom:` target really does start a
+    // second copy. Dropping the field instead is worse where it matters
+    // most: on Linux the per-session gamescope is re-adopted through
+    // `pf-vdisplay`'s display registry, whose reuse key INCLUDES the
+    // launch command, so a retry without it would miss the lingering
+    // display and orphan the running game inside it. Keeping it is the
+    // only option that preserves that attach; the real fix is host-side
+    // (an idempotency key on `Hello::launch`, or a running-title check
+    // before the spawn) and is not M8's to make.
+    //
+    // Known and unfixed here for the same reason: the RETRY's game lease
+    // cannot adopt a game that predates its own launch stamp (`procscan`
+    // rejects anything started more than 2 s before it), so a reconnected
+    // session has no game-exit detection for the rest of its life.
+    if let Some(st) = stream.take() {
+        st.shutdown();
+    }
+    if let Some(o) = overlay.as_mut() {
+        o.session_phase(SessionPhase::Reconnecting(msg));
+    }
+    *stream = Some(StreamState::new(
+        params,
+        force_software,
+        events.event_sender(),
+        present_priority,
+        native_refresh_hz,
+    ));
+}
+
+/// The menu/log name for a `quic::CODEC_*` bit (`0` = auto) — mirrors the menu's 编码
+/// row and `trust::Settings::preferred_codec`'s string→bit mapping.
+fn codec_chip_name(bit: u8) -> &'static str {
+    use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
+    match bit {
+        0 => "auto",
+        CODEC_H264 => "H.264",
+        CODEC_HEVC => "HEVC",
+        CODEC_AV1 => "AV1",
+        CODEC_PYROWAVE => "PyroWave",
+        _ => "unknown",
+    }
+}
+
+/// One stream-control-menu action (the top-center 功能 button's panel), handled the same
+/// in every mode: the stats switch is immediate, the mouse flip mirrors the
+/// Ctrl+Alt+Shift+M chord, and a codec switch re-dials the session with the new
+/// preference. Returns false for actions that are not the menu's (the shell's — the
+/// browse dispatch routes those).
+#[allow(clippy::too_many_arguments)]
+fn menu_action(
+    action: OverlayAction,
+    stream: &mut Option<StreamState>,
+    stats_verbosity: &mut StatsVerbosity,
+    window: &mut sdl3::video::Window,
+    mouse: &sdl3::mouse::MouseUtil,
+    inhibit_shortcuts: bool,
+    presenter: &Presenter,
+    gamepad: &GamepadService,
+    overlay: &mut Option<Box<dyn Overlay>>,
+    events: &sdl3::EventSubsystem,
+    present_priority: PresentPriority,
+    native_refresh_hz: u32,
+    opts: &SessionOpts,
+) -> bool {
+    match action {
+        OverlayAction::SetStatsOverlay(on) => {
+            let tier = if on {
+                StatsVerbosity::Compact
+            } else {
+                StatsVerbosity::Off
+            };
+            set_stats_tier(tier, stats_verbosity, stream, presenter);
+            tracing::info!(tier = ?stats_verbosity, "menu: stats verbosity");
+        }
+        OverlayAction::SetCodec(bit) => {
+            let Some(st) = stream.as_ref() else { return true };
+            // No live connector = nothing to re-dial FROM (a connect still in flight
+            // keeps the preference it dialled with).
+            let Some(c) = &st.connector else { return true };
+            // Already on the asked-for codec — the panel just closes, no re-dial.
+            if bit != 0 && c.codec == bit {
+                return true;
+            }
+            let mut params = st.params.clone();
+            params.preferred_codec = bit;
+            // Never exclude the codec being asked FOR — a prior decode-ladder fallback
+            // in this run may have ruled it out.
+            params.exclude_codecs &= !bit;
+            let msg = format!("switching codec to {}", codec_chip_name(bit));
+            tracing::info!(codec = bit, "menu: {msg} — re-dialing");
+            redial(
+                stream,
+                params,
+                &msg,
+                gamepad,
+                window,
+                mouse,
+                inhibit_shortcuts,
+                opts,
+                overlay,
+                events,
+                present_priority,
+                native_refresh_hz,
+            );
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// The pure Contain-fit mapping (window pixels in, content pixels out) — split out so the
@@ -2917,6 +3498,30 @@ fn finger_to_content(
     let cx = ((f64::from(x) * pw - ox) / dw).clamp(0.0, 1.0) * dw;
     let cy = ((f64::from(y) * ph - oy) / dh).clamp(0.0, 1.0) * dh;
     (cx.round() as i32, cy.round() as i32, dw as u32, dh as u32)
+}
+
+/// One relative-motion step of the stream control menu's virtual cursor, clamped into the
+/// window — split out pure (mirroring [`finger_to_content`]) so the integrate + clamp is
+/// testable without a live SDL window. Captured-relative mouse events carry only deltas,
+/// so the cursor is a running sum; the clamp keeps a fast flick from parking it outside
+/// the rects the overlay hit-tests against.
+fn menu_cursor_integrate(cursor: (f32, f32), dx: f32, dy: f32, size: (u32, u32)) -> (f32, f32) {
+    (
+        (cursor.0 + dx).clamp(0.0, size.0 as f32),
+        (cursor.1 + dy).clamp(0.0, size.1 as f32),
+    )
+}
+
+/// The exact inverse of [`finger_to_content`]'s mapping: a CONTENT pixel (host
+/// framebuffer — what `CursorState::x/y` carry) → swapchain/window pixels, through the
+/// same centered aspect-fit. The menu's virtual cursor syncs to the host-reported cursor
+/// position through this — the user aims by the cursor they SEE, and that's the one.
+fn content_to_window_px(video: (u32, u32), surface: (u32, u32), cx: f32, cy: f32) -> (f32, f32) {
+    let (pw, ph) = (surface.0 as f32, surface.1 as f32);
+    let fit = (pw / video.0.max(1) as f32).min(ph / video.1.max(1) as f32);
+    let (dw, dh) = (video.0 as f32 * fit, video.1 as f32 * fit);
+    let (ox, oy) = ((pw - dw) / 2.0, (ph - dh) / 2.0);
+    (ox + cx * fit, oy + cy * fit)
 }
 
 /// The inverse direction of [`finger_to_content`] for the M3 reappear warp: a HOST-frame pixel
@@ -2946,7 +3551,7 @@ fn content_to_window(
 }
 
 /// The overlay chrome's UI scale (`FrameCtx::scale`): SDL's window display scale — DPI × the
-/// display's content scale, `1.0` at 96 dpi / 100 % — times the `PUNKTFUNK_OSD_SCALE` preference.
+/// display's content scale, `1.0` at 96 dpi / 100 % — times the `YUNHUAN_OSD_SCALE` preference.
 ///
 /// Sanitizing is not paranoia: `SDL_GetWindowDisplayScale` returns `0.0` when it cannot resolve the
 /// window's display (a headless/offscreen driver, or racing a monitor hotplug), and a 0 multiplier
@@ -3003,12 +3608,6 @@ struct PresentedWindow {
 /// How long an access toast holds the pill slot (an "Access ends in…" warning must be
 /// seen, not studied — the chip keeps the standing truth).
 const ACCESS_NOTICE_S: u64 = 6;
-
-/// The capture hints (`ui_stream` parity — the words the user reads while released).
-const HINT_KEYBOARD: &str = "点击串流画面捕获输入 · Ctrl+Alt+Shift+Q 释放 · \
-     Ctrl+Alt+Shift+M 鼠标模式 · Ctrl+Alt+Shift+D 断开连接 · Ctrl+Alt+Shift+S 统计信息";
-const HINT_WITH_PAD: &str = "点击串流画面捕获输入 · Ctrl+Alt+Shift+Q 释放 · \
-     Ctrl+Alt+Shift+D 断开连接 · 长按 L1 + R1 + Start + Select 退出";
 
 /// The unified stats window (design/stats-unification.md) as OSD text at the given tier
 /// (the Android client's vocabulary, each a strict superset of the previous):
@@ -3308,11 +3907,11 @@ mod tests {
         // …and it survives the even-floor the host's `validate_dimensions` forces, which is
         // where 1707×1067 lost its odd pixel and became the reported 1706×1066.
         assert_eq!(
-            punktfunk_core::render_scale::apply(m.width, m.height, 1.0, 8192),
+            yunhuan_core::render_scale::apply(m.width, m.height, 1.0, 8192),
             (2560, 1600)
         );
         assert_eq!(
-            punktfunk_core::render_scale::apply(1707, 1067, 1.0, 8192),
+            yunhuan_core::render_scale::apply(1707, 1067, 1.0, 8192),
             (1706, 1066),
             "the pre-fix mode, kept here so the regression is legible"
         );
@@ -3341,6 +3940,61 @@ mod tests {
         assert_eq!((m.width, m.height), (0, 0));
     }
 
+    /// The menu's virtual cursor: deltas integrate one-to-one, and the window edges clamp
+    /// — a fast flick can't park it outside the rects the overlay hit-tests against.
+    #[test]
+    fn menu_cursor_integrates_and_clamps() {
+        let size = (1280, 800);
+        assert_eq!(
+            menu_cursor_integrate((640.0, 400.0), 10.0, -20.0, size),
+            (650.0, 380.0)
+        );
+        // …and at the corners it stops dead instead of escaping the window.
+        assert_eq!(
+            menu_cursor_integrate((10.0, 10.0), -500.0, -500.0, size),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            menu_cursor_integrate((1270.0, 790.0), 500.0, 500.0, size),
+            (1280.0, 800.0)
+        );
+        // A zero-sized window (minimized) clamps everything to its origin.
+        assert_eq!(menu_cursor_integrate((50.0, 50.0), 5.0, 5.0, (0, 0)), (0.0, 0.0));
+    }
+
+    /// `content_to_window_px` inverts `finger_to_content` through the same centered
+    /// aspect-fit — the virtual cursor's host-position sync lands on the pixel the user
+    /// is looking at, letterbox and pillarbox included. (`finger_to_content` reports in
+    /// the FITTED rect's space — the `Abs` space, `dw`×`dh` — so the comparison divides
+    /// the fit back out.)
+    #[test]
+    fn content_to_window_roundtrips_through_the_letterbox() {
+        for (surface, video) in [
+            ((1920, 1080), (1920, 1080)), // exact fit
+            ((1920, 1080), (2560, 1440)), // downscale, no bars
+            ((1280, 720), (1920, 1080)),  // upscale
+            ((1920, 1080), (2560, 1080)), // pillarboxed (wide content)
+            ((1280, 800), (1920, 1080)),  // letterboxed (16:9 in 16:10)
+        ] {
+            let (pw, ph) = surface;
+            let fit = (pw as f32 / video.0 as f32).min(ph as f32 / video.1 as f32);
+            for (cx, cy) in [
+                (0.0, 0.0),
+                (100.0, 50.0),
+                (video.0 as f32 / 2.0, video.1 as f32 / 2.0),
+                (video.0 as f32 - 1.0, video.1 as f32 - 1.0),
+            ] {
+                let (wx, wy) = content_to_window_px(video, surface, cx, cy);
+                let (rx, ry, _, _) =
+                    finger_to_content(surface, video, wx / pw as f32, wy / ph as f32);
+                assert!(
+                    (rx as f32 - cx * fit).abs() <= 1.0 && (ry as f32 - cy * fit).abs() <= 1.0,
+                    "{surface:?}/{video:?} at ({cx}, {cy}) round-tripped to ({rx}, {ry}) in fitted space"
+                );
+            }
+        }
+    }
+
     /// The cadence cushion is bounded by the SOURCE's frame interval, and the negotiated
     /// stream mode is where that number comes from. Substituting the panel's period —
     /// the tempting simplification, since the presenter has one at hand — would let a
@@ -3363,7 +4017,7 @@ mod tests {
         // The common HiDPI settings pass straight through.
         assert_eq!(overlay_scale(1.5, 1.0), 1.5);
         assert_eq!(overlay_scale(2.0, 1.0), 2.0);
-        // PUNKTFUNK_OSD_SCALE multiplies the display's own scale, it doesn't replace it.
+        // YUNHUAN_OSD_SCALE multiplies the display's own scale, it doesn't replace it.
         assert_eq!(overlay_scale(2.0, 1.25), 2.5);
         // SDL reports 0.0 when it can't resolve the window's display (offscreen driver, or
         // racing a hotplug) — that must NOT collapse the panel to nothing.

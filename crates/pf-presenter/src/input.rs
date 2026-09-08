@@ -25,9 +25,9 @@
 use crate::keymap_sdl;
 use crate::touch::{Abs, Act, Gestures};
 use pf_client_core::trust::{MouseMode, TouchMode};
-use punktfunk_core::client::NativeClient;
-use punktfunk_core::input::{InputEvent, InputKind};
-use punktfunk_core::quic::{classify, GRANT_KEYBOARD, GRANT_POINTER};
+use yunhuan_core::client::NativeClient;
+use yunhuan_core::input::{InputEvent, InputKind};
+use yunhuan_core::quic::{classify, GRANT_KEYBOARD, GRANT_POINTER};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -213,6 +213,13 @@ impl Capture {
         self.desktop
     }
 
+    /// Whether the host injector accepts absolute pointer events — false means the desktop
+    /// mouse model is unavailable (gamescope), which the stream control menu reads to grey
+    /// out its 桌面 chip.
+    pub fn abs_ok(&self) -> bool {
+        self.abs_ok
+    }
+
     /// Flip capture ⇄ desktop (the Ctrl+Alt+Shift+M chord). `None` = the host can't take
     /// absolute pointer events (gamescope), so the chord has nothing to offer; otherwise
     /// the new desktop state. Motion gathered under the old model never crosses modes.
@@ -374,6 +381,22 @@ impl Capture {
                 0,
             );
         }
+    }
+
+    /// Ask the host to raise its Secure Attention Sequence (Ctrl+Alt+Del) — the chord the client
+    /// can never capture locally (Winlogon owns it below every user-mode hook). The wire is a
+    /// dedicated event kind, not synthesized key events; a host that can't (older build, no
+    /// sas.dll, policy-off) silently no-ops. Grant-gated like any key by `send()`.
+    pub fn send_secure_attention(&self) {
+        send(
+            &self.connector,
+            self.grants,
+            InputKind::SecureAttention,
+            0,
+            0,
+            0,
+            0,
+        );
     }
 
     pub fn on_key_up(&mut self, sc: sdl3::keyboard::Scancode) {

@@ -9,6 +9,11 @@
 /// An action the overlay raises out of its input handling (browse mode). Only actions
 /// the RUN LOOP must act on live here — starting/canceling sessions and quitting; data
 /// work (pairing, discovery, library fetches…) rides the console command bus instead.
+///
+/// Two sources feed this enum: the console SHELL (browse mode) and the stream control
+/// menu (pf-console-ui's stream chrome — the `Set*` variants below). The run loop must
+/// drain them in ALL modes, not just Browse: a plain `--connect` session has no shell at
+/// all, yet the menu's actions still need a drain or a chip click would go nowhere.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum OverlayAction {
     /// Start a session on this host. `launch` carries a library title id on the Hello
@@ -39,6 +44,12 @@ pub enum OverlayAction {
     /// rather than a console command because the clipboard belongs to SDL, which lives on
     /// the run loop's thread and nowhere else.
     CopyText(String),
+    /// The stream control menu (pf-console-ui's stream chrome): set the stats OSD —
+    /// true = Compact, false = Off.
+    SetStatsOverlay(bool),
+    /// Stream control menu: switch codec — a `quic::CODEC_*` bit (0 = auto). Codec is fixed at
+    /// the Welcome, so the run loop answers this with a full re-dial.
+    SetCodec(u8),
 }
 
 /// Which button a [`PointerInput`] press/release carries. A touchscreen contact always

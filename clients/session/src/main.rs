@@ -42,7 +42,7 @@ const WG_LOCAL_DATA_PORT: u16 = 9778;
 /// host" buttons; see `GamepadService::tap_guide`). Plain text, no JSON: `<verb>\n` in,
 /// `ok\n` / `err\n` back.
 ///
-/// The path is `$XDG_RUNTIME_DIR/punktfunk-session-ctl.sock` — inside the flatpak app
+/// The path is `$XDG_RUNTIME_DIR/yunhuan-session-ctl.sock` — inside the flatpak app
 /// runtime dir (`…/app/$FLATPAK_ID/`) when sandboxed, the ONE runtime path a flatpak and
 /// the host see identically, which is what lets the Decky backend (outside the sandbox)
 /// reach a flatpak-run session.
@@ -59,7 +59,7 @@ mod ctl_socket {
             p.push("app");
             p.push(id);
         }
-        Some(p.join("punktfunk-session-ctl.sock"))
+        Some(p.join("yunhuan-session-ctl.sock"))
     }
 
     /// Bind + serve on a background thread, once per process (later calls no-op). Any
@@ -114,7 +114,7 @@ mod session_main {
     use pf_client_core::gamepad::GamepadService;
     use pf_client_core::session::SessionParams;
     use pf_client_core::trust;
-    use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
+    use yunhuan_core::config::{CompositorPref, GamepadPref, Mode};
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::time::Duration;
@@ -367,11 +367,11 @@ mod session_main {
         // Render scale: multiply the resolved mode (even + codec-clamped) so the host renders
         // larger/smaller and the presenter resamples to the window. 1.0 = Native. Applied after the
         // Native/explicit resolution so it composes uniformly with both.
-        let (sw, sh) = punktfunk_core::render_scale::apply(
+        let (sw, sh) = yunhuan_core::render_scale::apply(
             mode.width,
             mode.height,
             settings.render_scale,
-            punktfunk_core::render_scale::max_dimension(&settings.codec),
+            yunhuan_core::render_scale::max_dimension(&settings.codec),
         );
         let mode = Mode {
             width: sw,
@@ -418,7 +418,7 @@ mod session_main {
             audio_channels: settings.audio_channels,
             // The lossless-audio opt-in, AS STORED — the pump is what filters it, because only it
             // knows whether this box's output device will open the rate and what the host
-            // answered. `PUNKTFUNK_AUDIO_HIRES` still overrides it there (a headless box or a
+            // answered. `YUNHUAN_AUDIO_HIRES` still overrides it there (a headless box or a
             // Gaming-Mode kiosk has no settings UI), which is why nothing is resolved here.
             audio_format: settings.audio_format.clone(),
             preferred_codec: settings.preferred_codec(),
@@ -447,7 +447,7 @@ mod session_main {
             // `--window-pos` monitor; advanced-color outputs only) — gated on the HDR
             // setting, since with 10-bit/HDR unadvertised above the volume is noise. No
             // portable Wayland/X11 query exists yet, so Linux keeps the host's EDID
-            // defaults; `PUNKTFUNK_CLIENT_PEAK_NITS` (read in the session pump) pins one
+            // defaults; `YUNHUAN_CLIENT_PEAK_NITS` (read in the session pump) pins one
             // manually on either OS and wins over both.
             #[cfg(windows)]
             display_hdr: settings
@@ -474,7 +474,7 @@ mod session_main {
             audio: true,
             // The Settings preference (auto → VAAPI where it exists; the presenter
             // demotes to software on boxes whose Vulkan can't import the dmabufs).
-            // PUNKTFUNK_DECODER still overrides inside the decoder for bisects.
+            // YUNHUAN_DECODER still overrides inside the decoder for bisects.
             decoder: settings.decoder.clone(),
             launch,
             vulkan,
@@ -566,7 +566,7 @@ mod session_main {
     ///
     /// RADV-only knob: ANV/NVIDIA/other drivers ignore `RADV_PERFTEST`, and a box where video
     /// decode is already the default just no-ops. Append rather than clobber so a user's own
-    /// `RADV_PERFTEST` survives; `PUNKTFUNK_DECODER=native-vaapi` still overrides the decoder
+    /// `RADV_PERFTEST` survives; `YUNHUAN_DECODER=native-vaapi` still overrides the decoder
     /// choice (the pre-M10 `vaapi` spelling reaches the same rung — it migrates, loudly).
     ///
     /// ⚠⚠ Called from the TOP of [`run`], ahead of the `--list-adapters` / `--probe-decode`
@@ -723,13 +723,13 @@ mod session_main {
                         println!("no Vulkan physical devices");
                     }
                     for (i, a) in adapters.iter().enumerate() {
-                        // The bracketed number is the PUNKTFUNK_VK_DEVICE value, and the
+                        // The bracketed number is the YUNHUAN_VK_DEVICE value, and the
                         // FIRST listed entry is what
                         // a default run presents on — the decoder shares that device, so
                         // on a hybrid box this line is usually the answer.
                         let kind = if a.discrete { "discrete" } else { "integrated" };
                         // `a.index`, NOT the loop position. This list is sorted
-                        // discrete-first for reading, but PUNKTFUNK_VK_DEVICE indexes the
+                        // discrete-first for reading, but YUNHUAN_VK_DEVICE indexes the
                         // raw enumeration, which puts the iGPU first on some hybrids —
                         // printing the loop position would name the other GPU on exactly
                         // the machines this flag is for. The `i == 0` marker is still the
@@ -812,15 +812,15 @@ mod session_main {
                         // preference does not move the presenter.
                         println!();
                         println!(
-                            "Vulkan Video decodes on the presenter's device. PUNKTFUNK_DECODER \
+                            "Vulkan Video decodes on the presenter's device. YUNHUAN_DECODER \
                              picks the rung,"
                         );
                         println!(
-                            "not the GPU — move the presenter with PUNKTFUNK_VK_DEVICE=<index \
+                            "not the GPU — move the presenter with YUNHUAN_VK_DEVICE=<index \
                              above> or"
                         );
                         println!(
-                            "PUNKTFUNK_VK_ADAPTER=<name substring>, which is the safer knob \
+                            "YUNHUAN_VK_ADAPTER=<name substring>, which is the safer knob \
                              where two"
                         );
                         println!("adapters share a name.");
@@ -936,9 +936,9 @@ mod session_main {
                 })
                 .map_or_else(trust::Settings::load, |spec| spec.settings);
             for (var, value) in [
-                ("PUNKTFUNK_VK_ADAPTER", &s.adapter),
-                ("PUNKTFUNK_AUDIO_SINK", &s.speaker_device),
-                ("PUNKTFUNK_AUDIO_SOURCE", &s.mic_device),
+                ("YUNHUAN_VK_ADAPTER", &s.adapter),
+                ("YUNHUAN_AUDIO_SINK", &s.speaker_device),
+                ("YUNHUAN_AUDIO_SOURCE", &s.mic_device),
             ] {
                 if std::env::var_os(var).is_none() && !value.is_empty() {
                     // SAFETY: still the single-threaded startup stretch of `run()` — the
@@ -994,7 +994,7 @@ mod session_main {
         }
         let Some(target) = arg_value("--connect") else {
             eprintln!(
-                "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--profile REF] [--fullscreen]\n\
+                "usage: yunhuan-session --connect host[:port] [--fp HEX] [--launch id] [--profile REF] [--fullscreen]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--json-status]\n\
                  \x20      punktfunk-session --pair <PIN> --connect host[:port] [--name LABEL]\n\
                  \n\
@@ -1099,7 +1099,7 @@ mod session_main {
                 // killing 1). Flag relay mode for the core handshake: it derives this
                 // session's data listener as dial-port + 1 (the pair is consecutive),
                 // which stays correct with several relays in one process (screen wall).
-                punktfunk_core::client::WG_RELAY_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
+                yunhuan_core::client::WG_RELAY_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
                 std::thread::Builder::new()
                     .name("wg-relay".into())
                     .spawn(move || {
@@ -1209,7 +1209,7 @@ mod session_main {
         let wg_mode = wg.is_some();
         let fp_learn_addr = record_addr.clone();
         let opts = pf_presenter::SessionOpts {
-            window_title: format!("Punktfunk · {title}"),
+            window_title: format!("云环云电脑 · {title}"),
             fullscreen,
             window_pos: window_pos(),
             stats_verbosity: stats_tier(&settings),
@@ -1259,7 +1259,7 @@ mod session_main {
             // A spawned session (spec mode) reports its window; a hand-run one persists it.
             match_window: match_window(&settings, spec.is_none()),
             render_scale: settings.render_scale,
-            render_scale_max_dim: punktfunk_core::render_scale::max_dimension(&settings.codec),
+            render_scale_max_dim: yunhuan_core::render_scale::max_dimension(&settings.codec),
         };
 
         let outcome =
@@ -1341,6 +1341,7 @@ mod session_main {
 
 #[cfg(any(target_os = "linux", windows))]
 fn main() -> std::process::ExitCode {
+    yunhuan_core::env::apply_legacy_env_prefix();
     std::process::ExitCode::from(session_main::run())
 }
 
@@ -1349,7 +1350,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(any(target_os = "linux", windows)))]
 fn main() {
     eprintln!(
-        "punktfunk-session runs on Linux and Windows — the macOS client lives in clients/apple"
+        "yunhuan-session runs on Linux and Windows — the macOS client lives in clients/apple"
     );
     std::process::exit(2);
 }

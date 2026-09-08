@@ -20,7 +20,7 @@ use crate::session_main::{self, EXIT_CONNECT_FAILED};
 use pf_client_core::session::{LatchGrid, SessionEvent, SessionHandle, SessionParams};
 use pf_client_core::trust;
 use pf_client_core::video::DecodedImage;
-use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
+use yunhuan_core::config::{CompositorPref, GamepadPref, Mode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -49,7 +49,7 @@ struct WallWg {
     server_pub: String,
     client_key: String,
     /// [QUIC, DATA] — consecutive, enforced here (the core handshake derives DATA as
-    /// QUIC+1; see `punktfunk_core::client::WG_RELAY_MODE`).
+    /// QUIC+1; see `yunhuan_core::client::WG_RELAY_MODE`).
     relay: [u16; 2],
 }
 
@@ -154,7 +154,7 @@ pub(crate) fn run(spec_path: &str) -> u8 {
                     );
                     continue;
                 }
-                punktfunk_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
+                yunhuan_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
                 ("127.0.0.1".to_string(), wg.relay[0])
             }
             None => (host.addr.clone(), host.port),
@@ -246,7 +246,7 @@ fn render_loop(mut tiles: Vec<Tile>) -> u8 {
             return session_main::EXIT_PRESENTER_FAILED;
         }
     };
-    let mut builder = video.window("Punktfunk 屏幕墙", 1280, 720);
+    let mut builder = video.window("云环云电脑 屏幕墙", 1280, 720);
     builder.resizable().maximized();
     if let Some((x, y)) = session_main::window_pos() {
         builder.position(x, y);

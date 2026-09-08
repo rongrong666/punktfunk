@@ -9,17 +9,18 @@
 
 use crate::console::{Console, ConsoleEntry, ConsoleHandles};
 use crate::shell::{ConsoleOptions, Shell};
-use crate::theme::{fill, match_first_family, Fonts};
+use crate::theme::{fill, match_first_family, stroke, Fonts};
 use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_presenter::overlay::{
-    FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerInput, SessionPhase, SharedDevice,
+    FrameCtx, MenuModel, Overlay, OverlayAction, OverlayFrame, PointerInput, SessionPhase,
+    SharedDevice,
 };
 use skia_safe::gpu::vk as skvk;
 use skia_safe::gpu::{self, DirectContext, SurfaceOrigin};
-use skia_safe::{Canvas, Color4f, Font, FontMgr, Point, RRect, Rect, Surface};
+use skia_safe::{Canvas, Color4f, Contains as _, Font, FontMgr, Point, RRect, Rect, Surface, Vector};
 use std::time::Instant;
 
 /// How long the start-of-stream banner lingers (fading through the tail).
@@ -62,6 +63,13 @@ struct Drawn {
     /// mid-stream resize is in flight forces the per-frame redraw the spinner needs; `0`
     /// when no resize is showing (so a still stream stays damage-free).
     resize_step: u16,
+    /// The stream control menu's model (the top-center 功能 button) — `None` = not drawn
+    /// (no live stream / captured pointer), so a connector drop re-renders the chrome
+    /// without it.
+    menu: Option<MenuModel>,
+    /// The menu's panel is open. Part of the damage key: opening/closing must redraw even
+    /// though nothing the run loop feeds us changed (the flag is the overlay's own state).
+    menu_open: bool,
 }
 
 /// The stream chrome's base metrics, in pixels at 100 % scale (96 dpi). Everything here is
@@ -82,6 +90,29 @@ mod base {
     pub const PILL_PAD_X: f32 = 14.0;
     pub const PILL_PAD_Y: f32 = 8.0;
     pub const PILL_BOTTOM: f32 = 24.0;
+    /// The stream control menu (the top-center drop-down button + its panel). Slightly
+    /// smaller than the OSD face — it is a control, not a readout.
+    pub const MENU_FONT_PX: f32 = 13.0;
+    /// Button padding around its chevron. The button sits FLUSH to the window's top
+    /// border (y = 0, top corners square) — it should read as attached to the edge.
+    pub const MENU_BUTTON_PAD_X: f32 = 14.0;
+    pub const MENU_BUTTON_PAD_Y: f32 = 6.0;
+    /// The chevron's size and stroke — drawn as geometry, never a font glyph (the face
+    /// can't be relied on to carry one, and the button holds no text).
+    pub const MENU_CHEVRON_W: f32 = 12.0;
+    pub const MENU_CHEVRON_H: f32 = 7.0;
+    pub const MENU_CHEVRON_STROKE: f32 = 2.2;
+    /// Panel inner padding, corner radius, and its gap under the button.
+    pub const MENU_PANEL_PAD: f32 = 10.0;
+    pub const MENU_PANEL_RADIUS: f32 = 8.0;
+    pub const MENU_PANEL_GAP: f32 = 6.0;
+    /// Row label → first chip, and chip → chip.
+    pub const MENU_LABEL_GAP: f32 = 10.0;
+    pub const MENU_CHIP_GAP: f32 = 6.0;
+    /// Chip padding and the gap between rows.
+    pub const MENU_CHIP_PAD_X: f32 = 10.0;
+    pub const MENU_CHIP_PAD_Y: f32 = 5.0;
+    pub const MENU_ROW_GAP: f32 = 8.0;
 }
 
 pub struct SkiaOverlay {
@@ -104,6 +135,25 @@ pub struct SkiaOverlay {
     /// When the current mid-stream resize scrim began showing — drives its spinner phase.
     /// `None` = no resize in flight (`FrameCtx::resizing` was false last frame).
     resizing_since: Option<Instant>,
+    /// The stream control menu's panel is open (the top-center 功能 button toggles it).
+    /// The overlay owns this flag — the run loop only feeds the model (`FrameCtx::menu`).
+    menu_open: bool,
+    /// The rects the last menu draw produced (button + panel + chips). The hit-test reads
+    /// exactly these — per the `PointerInput` contract a click is tested against what was
+    /// drawn, never against a re-derived layout. `None` while the menu isn't drawn.
+    menu_geom: Option<MenuGeom>,
+    /// Actions the menu raised, drained by `take_action` behind the shell's own queue.
+    pending: std::collections::VecDeque<OverlayAction>,
+    /// The menu's CJK-capable face (the menu's labels are Chinese; the OSD's monospace
+    /// `font` is Latin-only in practice). Built lazily on the first menu draw, at the base
+    /// size — each draw re-derives its fit-clamped size from it like the other drawers.
+    menu_font: Option<Font>,
+    /// One-shot INFO diagnostics (the client log doesn't carry debug): the first menu
+    /// draw's geometry, the first open panel's chip rects, and the first pointer-down's
+    /// hit-test verdict. Field triage for "did the menu open and where are its chips".
+    menu_diag_drawn: bool,
+    menu_diag_panel: bool,
+    menu_diag_click: bool,
 }
 
 struct Gpu {
@@ -134,6 +184,13 @@ impl SkiaOverlay {
             streaming_since: None,
             banner_text: None,
             resizing_since: None,
+            menu_open: false,
+            menu_geom: None,
+            pending: std::collections::VecDeque::new(),
+            menu_font: None,
+            menu_diag_drawn: false,
+            menu_diag_panel: false,
+            menu_diag_click: false,
         }
     }
 
@@ -266,6 +323,22 @@ impl Overlay for SkiaOverlay {
     }
 
     fn handle_event(&mut self, event: &sdl3::event::Event) -> bool {
+        // The stream control menu's only key: Esc closes its panel. Checked BEFORE the
+        // console gate below — a plain `--connect` session has no shell at all, and the
+        // menu lives exactly there (and over browse mode's streams).
+        if self.menu_open
+            && matches!(
+                event,
+                sdl3::event::Event::KeyDown {
+                    scancode: Some(sdl3::keyboard::Scancode::Escape),
+                    ..
+                }
+            )
+        {
+            self.menu_open = false;
+            tracing::info!("menu: panel closed by Esc");
+            return true;
+        }
         // Keyboard + text into the console while it's on screen — never for
         // chord-modified keys (those stay the run loop's), never during a stream.
         if !self.console_visible() {
@@ -308,17 +381,97 @@ impl Overlay for SkiaOverlay {
     }
 
     fn handle_pointer(&mut self, input: PointerInput) -> bool {
-        if !self.console_visible() {
-            return false;
+        if self.console_visible() {
+            return match &mut self.shell {
+                Some(shell) => shell.pointer_input(input),
+                None => false,
+            };
         }
-        match &mut self.shell {
-            Some(shell) => shell.pointer_input(input),
-            None => false,
+        // The stream control menu. Hit-tests run against the rects the last draw produced
+        // (`self.menu_geom`) — no layout is re-derived here, per the `PointerInput`
+        // contract. Touch `Down`s act immediately like mouse presses (the console's
+        // defer-until-lift is for swipe scrolling, which this panel doesn't do).
+        let Some(geom) = &self.menu_geom else {
+            if !self.menu_diag_click {
+                if let PointerInput::Down { .. } = input {
+                    self.menu_diag_click = true;
+                    tracing::debug!("menu: pointer-down with NO drawn geometry (menu_geom is None)");
+                }
+            }
+            return false;
+        };
+        match input {
+            PointerInput::Down { x, y, .. } => {
+                if !self.menu_diag_click {
+                    self.menu_diag_click = true;
+                    tracing::debug!(
+                        x,
+                        y,
+                        button_hit = ?geom.button_hit,
+                        panel_open = self.menu_open,
+                        "menu: first pointer-down hit-test"
+                    );
+                }
+                // `button_hit`, not `button`: a closed menu in captured-relative mode
+                // opens from the whole top strip (aiming by the host cursor's rough
+                // position is unreliable — the virtual cursor drifts from it).
+                if geom.button_hit.contains(Point::new(x, y)) {
+                    self.menu_open = !self.menu_open;
+                    // A rare user action — worth an INFO line each (the client log is
+                    // INFO-level): a double-toggle from a double-firing click is exactly
+                    // what this catches.
+                    tracing::info!(open = self.menu_open, "menu: panel toggled");
+                    return true;
+                }
+                if !self.menu_open {
+                    return false;
+                }
+                if let Some(panel) = geom.panel {
+                    if panel.contains(Point::new(x, y)) {
+                        if let Some(chip) = menu_chip_at(geom, x, y) {
+                            let action = match chip {
+                                MenuChip::Codec(bit) => {
+                                    // A codec switch re-dials; the panel closes with it.
+                                    self.menu_open = false;
+                                    OverlayAction::SetCodec(bit)
+                                }
+                                MenuChip::StatsOn(on) => OverlayAction::SetStatsOverlay(on),
+                            };
+                            self.pending.push_back(action);
+                        }
+                        // A click anywhere inside the panel stays the menu's.
+                        return true;
+                    }
+                }
+                // Outside the panel while open: close, and CONSUME the click. A fall-through
+                // click would land on the HOST — a stray remote click per close; in the
+                // fully-uncaptured flow the user simply clicks the video once more to
+                // engage capture.
+                self.menu_open = false;
+                tracing::info!("menu: panel closed by outside click");
+                true
+            }
+            // Hover/scroll over the open panel is the menu's — a wheel tick must not leak
+            // to the host under it. Anything else belongs to capture/forwarding.
+            PointerInput::Move { x, y } | PointerInput::Wheel { x, y, .. } => {
+                self.menu_open && geom.panel.is_some_and(|p| p.contains(Point::new(x, y)))
+            }
+            _ => false,
         }
     }
 
     fn take_action(&mut self) -> Option<OverlayAction> {
-        self.shell.as_mut().and_then(|s| s.take_action())
+        // The shell's actions first (browse mode), then the stream control menu's. A
+        // browse-mode stream can have both queues warm at once; the shell winning a tie
+        // costs the menu one run-loop iteration, never an action.
+        if let Some(action) = self.shell.as_mut().and_then(|s| s.take_action()) {
+            return Some(action);
+        }
+        self.pending.pop_front()
+    }
+
+    fn stream_menu_open(&self) -> bool {
+        self.menu_open
     }
 
     fn text_input_active(&self) -> bool {
@@ -326,6 +479,13 @@ impl Overlay for SkiaOverlay {
     }
 
     fn session_phase(&mut self, phase: SessionPhase) {
+        // The menu never survives the stream going away: a re-dial (codec switch, decode
+        // ladder fallback) or an end drops its panel even before the next frame hides the
+        // button. Done before the shell gate — a `--connect` session has no shell but does
+        // have the menu.
+        if matches!(phase, SessionPhase::Ended(_) | SessionPhase::Reconnecting(_)) {
+            self.menu_open = false;
+        }
         let Some(shell) = &mut self.shell else { return };
         // The start banner's clock is the overlay's own; everything else is the shell's.
         match &phase {
@@ -376,6 +536,7 @@ impl Overlay for SkiaOverlay {
             }
             self.current = next;
             self.drawn = Drawn::default(); // stream chrome re-renders when it returns
+            self.menu_geom = None; // no menu over the console — no stale click rects either
             let slot = self.slots[next].as_ref().expect("just rendered");
             return Ok(Some(OverlayFrame {
                 image: slot.image,
@@ -398,10 +559,12 @@ impl Overlay for SkiaOverlay {
             && ctx.access.is_none()
             && ctx.notice.is_none()
             && !ctx.mic_muted
+            && ctx.menu.is_none()
             && banner_step == 0
             && resize_step == 0
         {
             self.drawn = Drawn::default(); // forget content so re-show re-renders
+            self.menu_geom = None; // no menu — a stale click rect must not linger
             return Ok(None);
         }
         // 1 % granularity: fine enough that no real display scale is rounded into another, coarse
@@ -418,6 +581,8 @@ impl Overlay for SkiaOverlay {
             scale_pct: (scale * 100.0).round() as u16,
             banner_step,
             resize_step,
+            menu: ctx.menu,
+            menu_open: self.menu_open,
         };
         if want == self.drawn {
             // Unchanged — hand the presenter the already-rendered image.
@@ -433,6 +598,11 @@ impl Overlay for SkiaOverlay {
         // one (one frame in flight; the ring of two is exactly deep enough).
         let next = 1 - self.current;
         self.ensure_slot(next, ctx.width, ctx.height)?;
+        // The menu face is CJK-capable and cached; build it before the slot/gpu borrows
+        // below pin `self` to disjoint fields.
+        if ctx.menu.is_some() {
+            self.ensure_menu_font();
+        }
         let gpu = self.gpu.as_mut().expect("init ran");
         let slot = self.slots[next].as_mut().expect("just ensured");
 
@@ -481,6 +651,45 @@ impl Overlay for SkiaOverlay {
                     scale,
                 );
             }
+        }
+        // The stream control menu sits on TOP of the other chrome (its panel can overlap
+        // the stats OSD on a narrow window, and the button must never slide under the
+        // banner). Its geometry is stored for `handle_pointer`; when the run loop hides
+        // the menu (captured pointer / no live stream) the stored rects go with it, so a
+        // stale click can't land.
+        if let Some(menu) = ctx.menu {
+            let menu_font = self.menu_font.as_ref().expect("ensured above");
+            self.menu_geom = Some(draw_menu(
+                canvas,
+                menu_font,
+                menu,
+                self.menu_open,
+                ctx.menu_cursor.is_some(),
+                ctx.width,
+                scale,
+            ));
+            if !self.menu_diag_drawn {
+                self.menu_diag_drawn = true;
+                let g = self.menu_geom.as_ref().expect("just drawn");
+                tracing::debug!(
+                    button = ?g.button,
+                    button_hit = ?g.button_hit,
+                    captured_relative = ctx.menu_cursor.is_some(),
+                    content_top = menu.content_top,
+                    "menu: first draw"
+                );
+            }
+            if self.menu_open && !self.menu_diag_panel {
+                self.menu_diag_panel = true;
+                let g = self.menu_geom.as_ref().expect("just drawn");
+                tracing::debug!(
+                    panel = ?g.panel,
+                    chips = ?g.chips.iter().map(|(l, _, r)| (*l, *r)).collect::<Vec<_>>(),
+                    "menu: panel geometry"
+                );
+            }
+        } else {
+            self.menu_geom = None;
         }
 
         // Flush on the shared queue, ending in SHADER_READ_ONLY on our family — the
@@ -549,6 +758,19 @@ impl SkiaOverlay {
                 .elapsed()
                 .as_secs_f64(),
         )
+    }
+
+    /// Build the menu's CJK-capable face once (see the `menu_font` field). The OSD's
+    /// monospace face is Latin-only in practice and the menu's labels are Chinese, so the
+    /// menu resolves its own family; with no CJK family at all (a bare-bones box) it falls
+    /// back to the OSD face — the labels tofu, but the menu still works.
+    fn ensure_menu_font(&mut self) {
+        if self.menu_font.is_some() {
+            return;
+        }
+        let typeface = match_first_family(&FontMgr::new(), MENU_FAMILIES, skia_safe::FontStyle::normal())
+            .unwrap_or_else(|| self.font.as_ref().expect("init ran").typeface());
+        self.menu_font = Some(Font::new(typeface, base::MENU_FONT_PX));
     }
 
     /// Make `slots[i]` a render target of exactly `width`×`height` (rebuilt on resize).
@@ -869,4 +1091,431 @@ fn draw_hint_pill(
         font,
         &fill(Color4f::new(1.0, 1.0, 1.0, 0.92 * alpha)),
     );
+}
+
+/// The CJK-capable families the menu face is resolved from, in order — the OSD's
+/// monospace face is Latin-only in practice and the menu's labels are Chinese.
+const MENU_FAMILIES: &[&str] = &[
+    "Microsoft YaHei UI",
+    "Segoe UI",
+    "Noto Sans CJK SC",
+    "sans-serif",
+];
+
+/// One chip in the stream control menu's panel, by identity — what a click on its rect
+/// raises (see `menu_chip_at` / `SkiaOverlay::handle_pointer`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum MenuChip {
+    /// 编码 row: prefer this codec on the re-dial (a `quic::CODEC_*` bit, `0` = 自动).
+    Codec(u8),
+    /// 统计浮层 row: true = 紧凑 (Compact), false = 关 (Off).
+    StatsOn(bool),
+}
+
+/// The 编码 row's chips: label + the codec bit a click prefers (`0` = 自动 — the re-dial
+/// then carries no preference). Mirrors `trust::Settings::preferred_codec`'s mapping.
+const CODEC_CHIPS: &[(&str, MenuChip)] = &[
+    ("自动", MenuChip::Codec(0)),
+    ("H.264", MenuChip::Codec(yunhuan_core::quic::CODEC_H264)),
+    ("HEVC", MenuChip::Codec(yunhuan_core::quic::CODEC_HEVC)),
+    ("AV1", MenuChip::Codec(yunhuan_core::quic::CODEC_AV1)),
+    ("PyroWave", MenuChip::Codec(yunhuan_core::quic::CODEC_PYROWAVE)),
+];
+/// The 统计浮层 row: off vs the compact tier.
+const STATS_CHIPS: &[(&str, MenuChip)] = &[
+    ("关", MenuChip::StatsOn(false)),
+    ("紧凑", MenuChip::StatsOn(true)),
+];
+
+/// The menu's drawn geometry for one frame — the button pill always, plus (while open)
+/// the panel, the row labels and every chip's rect with its identity. Computed ONCE per
+/// draw by [`menu_layout`] and stored on the overlay, so the hit-test tests exactly what
+/// was drawn (the `PointerInput` swapchain-pixels contract) instead of re-deriving a
+/// layout of its own.
+#[derive(Clone, Debug, PartialEq)]
+struct MenuGeom {
+    button: Rect,
+    /// What a click toggles the panel through: while the menu is CLOSED and the pointer
+    /// is captured-relative (aiming by the host cursor's rough position is unreliable —
+    /// the virtual cursor drifts from it), this is the FULL-WIDTH strip of the button's
+    /// height across the content's top edge — the host cursor can always reach the top
+    /// of the CONTENT rect even on a letterboxed window, and x uncertainty is irrelevant.
+    /// Otherwise just the button rect.
+    button_hit: Rect,
+    /// `None` while the panel is closed — only the button is up.
+    panel: Option<Rect>,
+    /// Row label rects (编码 / 鼠标 / 统计浮层) — draw-only, hit tests never need them.
+    labels: Vec<(&'static str, Rect)>,
+    /// (label, identity, rect) per chip, row by row.
+    chips: Vec<(&'static str, MenuChip, Rect)>,
+}
+
+/// The menu's whole layout for one frame: the top-center button, and — while `open` —
+/// the panel under it with each chip's rect. Pure (font + size + flags in, rects out) so
+/// the unit tests see the very geometry the draw and the hit-test share. `font` is the
+/// menu face already sized for `scale`; every other metric is a `mod base` constant
+/// times `scale`, which makes the whole layout linear in `scale` (the drawer's fit-clamp
+/// relies on that). `captured_relative` widens the CLOSED menu's click zone to the
+/// full-width top strip (see `MenuGeom::button_hit`). `content_top` is the video content
+/// rect's top edge (`MenuModel::content_top`): the button anchors flush to IT, not the
+/// window border — on a letterboxed window the black-bar band is dead space the
+/// host-reported cursor can never enter. 0 on a non-letterboxed window = the old look.
+fn menu_layout(
+    font: &Font,
+    width: u32,
+    scale: f32,
+    open: bool,
+    captured_relative: bool,
+    content_top: f32,
+) -> MenuGeom {
+    let s = scale;
+    // The button is a tab FLUSH to the content's top edge holding a chevron
+    // drawn as geometry, so its size comes straight from the base metrics — no font
+    // involved, and no text to measure.
+    let button_w = (base::MENU_CHEVRON_W + 2.0 * base::MENU_BUTTON_PAD_X) * s;
+    let button_h = (base::MENU_CHEVRON_H + 2.0 * base::MENU_BUTTON_PAD_Y) * s;
+    let button = Rect::from_xywh((width as f32 - button_w) / 2.0, content_top, button_w, button_h);
+    // The open gesture's click zone: captured-relative aiming is rough (the virtual
+    // cursor drifts from the host cursor the user watches), so a CLOSED menu opens from
+    // anywhere in the full-width strip across the button — riding the content's top edge
+    // like the button does. A real pointer, and the open panel's close-toggle, keep the
+    // precise button rect.
+    let button_hit = if !open && captured_relative {
+        Rect::from_xywh(0.0, content_top, width as f32, button_h)
+    } else {
+        button
+    };
+    if !open {
+        return MenuGeom {
+            button,
+            button_hit,
+            panel: None,
+            labels: Vec::new(),
+            chips: Vec::new(),
+        };
+    }
+    let (_, metrics) = font.metrics();
+    let line_h = metrics.descent - metrics.ascent + metrics.leading;
+
+    let rows: &[(&'static str, &[(&'static str, MenuChip)])] =
+        &[("编码", CODEC_CHIPS), ("统计浮层", STATS_CHIPS)];
+    let chip_h = line_h + 2.0 * base::MENU_CHIP_PAD_Y * s;
+    let chip_pad_x = base::MENU_CHIP_PAD_X * s;
+    let chip_gap = base::MENU_CHIP_GAP * s;
+    // The label column is sized to the widest row label so every row's chips start at
+    // the same x.
+    let label_w = rows
+        .iter()
+        .map(|(label, _)| font.measure_str(label, None).0)
+        .fold(0.0f32, f32::max);
+    let chips_w = |chips: &[(&str, MenuChip)]| {
+        chips
+            .iter()
+            .map(|(label, _)| font.measure_str(label, None).0 + 2.0 * chip_pad_x)
+            .sum::<f32>()
+            + chip_gap * chips.len().saturating_sub(1) as f32
+    };
+    let content_w = rows
+        .iter()
+        .map(|(_, chips)| label_w + base::MENU_LABEL_GAP * s + chips_w(chips))
+        .fold(0.0f32, f32::max);
+    let panel_w = content_w + 2.0 * base::MENU_PANEL_PAD * s;
+    let panel_h = 2.0 * base::MENU_PANEL_PAD * s
+        + chip_h * rows.len() as f32
+        + base::MENU_ROW_GAP * s * (rows.len() - 1) as f32;
+    let panel = Rect::from_xywh(
+        (width as f32 - panel_w) / 2.0,
+        button.bottom() + base::MENU_PANEL_GAP * s,
+        panel_w,
+        panel_h,
+    );
+    let mut labels = Vec::new();
+    let mut chips_out = Vec::new();
+    for (i, (label, chips)) in rows.iter().enumerate() {
+        let row_y =
+            panel.top() + base::MENU_PANEL_PAD * s + (chip_h + base::MENU_ROW_GAP * s) * i as f32;
+        labels.push((
+            *label,
+            Rect::from_xywh(panel.left() + base::MENU_PANEL_PAD * s, row_y, label_w, chip_h),
+        ));
+        let mut x = panel.left() + base::MENU_PANEL_PAD * s + label_w + base::MENU_LABEL_GAP * s;
+        for (chip_label, chip) in *chips {
+            let w = font.measure_str(chip_label, None).0 + 2.0 * chip_pad_x;
+            chips_out.push((*chip_label, *chip, Rect::from_xywh(x, row_y, w, chip_h)));
+            x += w + chip_gap;
+        }
+    }
+    MenuGeom {
+        button,
+        button_hit,
+        panel: Some(panel),
+        labels,
+        chips: chips_out,
+    }
+}
+
+/// The button's chevron, drawn as GEOMETRY — the button holds no text, and no face can be
+/// relied on to carry the glyph: a thick round-capped white stroke pointing DOWN while the
+/// panel is closed and UP while it's open.
+fn draw_menu_chevron(canvas: &Canvas, button: Rect, open: bool, scale: f32) {
+    let (w, h) = (base::MENU_CHEVRON_W * scale, base::MENU_CHEVRON_H * scale);
+    let (cx, cy) = (button.center_x(), button.center_y());
+    // Closed = points down (tip below the shoulders); open flips it.
+    let tip = if open { -h / 2.0 } else { h / 2.0 };
+    let mut paint = stroke(
+        Color4f::new(1.0, 1.0, 1.0, 0.92),
+        base::MENU_CHEVRON_STROKE * scale,
+    );
+    paint.set_stroke_cap(skia_safe::PaintCap::Round);
+    paint.set_stroke_join(skia_safe::PaintJoin::Round);
+    let mut path = skia_safe::PathBuilder::new();
+    path.move_to((cx - w / 2.0, cy - tip));
+    path.line_to((cx, cy + tip));
+    path.line_to((cx + w / 2.0, cy - tip));
+    canvas.draw_path(&path.detach(), &paint);
+}
+
+/// The chip under `(x, y)` in a drawn menu geometry, if any.
+fn menu_chip_at(geom: &MenuGeom, x: f32, y: f32) -> Option<MenuChip> {
+    geom.chips
+        .iter()
+        .find(|(_, _, rect)| rect.contains(Point::new(x, y)))
+        .map(|(_, chip, _)| *chip)
+}
+
+/// The stream control menu: the top-center drop-down button (always, while the run loop
+/// says the stream is live) and, while `open`, the translucent panel under it with the
+/// codec / mouse / stats chip rows — the current selections highlighted, the 桌面 chip
+/// dimmed when the host can't take absolute pointer events. Drawn AFTER the rest of the
+/// chrome so it sits on top. Returns the geometry drawn, which the overlay stores and
+/// hit-tests against.
+fn draw_menu(
+    canvas: &Canvas,
+    base_font: &Font,
+    menu: MenuModel,
+    open: bool,
+    captured_relative: bool,
+    width: u32,
+    scale: f32,
+) -> MenuGeom {
+    let font_at = |s: f32| chrome_font(base_font, s);
+    let geom = menu_layout(&font_at(scale), width, scale, open, captured_relative, menu.content_top);
+    // The panel (five codec chips on its widest row) is the menu's widest element; like
+    // the hint pill, it fits itself to the window rather than letting a narrow one clip
+    // its ends. Every metric is linear in the scale, so one `fit_scale` solves it.
+    let content_w = geom.panel.as_ref().unwrap_or(&geom.button).width();
+    let scale = fit_scale(scale, content_w, width as f32 * 0.96);
+    let font = font_at(scale);
+    let geom = menu_layout(&font, width, scale, open, captured_relative, menu.content_top);
+
+    // The button — a tab pinned FLUSH to the video content's top edge (the window's top
+    // border when there's no letterbox): top corners square, only the bottom corners
+    // rounded, so it reads as attached to the edge.
+    // (Corner order is Skia's: upper-left, upper-right, lower-right, lower-left.)
+    let r = base::MENU_PANEL_RADIUS * scale;
+    canvas.draw_rrect(
+        RRect::new_rect_radii(
+            geom.button,
+            &[
+                Vector::new(0.0, 0.0),
+                Vector::new(0.0, 0.0),
+                Vector::new(r, r),
+                Vector::new(r, r),
+            ],
+        ),
+        &fill(Color4f::new(0.0, 0.0, 0.0, 0.62)),
+    );
+    draw_menu_chevron(canvas, geom.button, open, scale);
+    let Some(panel) = geom.panel else {
+        return geom;
+    };
+    let (_, metrics) = font.metrics();
+    // Baseline for vertically centering a line in `rect`.
+    let center_y = |rect: &Rect| rect.center_y() - (metrics.ascent + metrics.descent) / 2.0;
+    canvas.draw_rrect(
+        RRect::new_rect_xy(panel, base::MENU_PANEL_RADIUS * scale, base::MENU_PANEL_RADIUS * scale),
+        &fill(Color4f::new(0.0, 0.0, 0.0, 0.78)),
+    );
+    for (label, rect) in &geom.labels {
+        canvas.draw_str(
+            *label,
+            Point::new(rect.left, center_y(rect)),
+            &font,
+            &fill(Color4f::new(1.0, 1.0, 1.0, 0.60)),
+        );
+    }
+    for (label, chip, rect) in &geom.chips {
+        let selected = match chip {
+            // The negotiated codec is never 0, so 自动 only ever highlights cosmetically
+            // never — a session always settles on a real codec at the Welcome.
+            MenuChip::Codec(bit) => menu.codec == *bit,
+            MenuChip::StatsOn(on) => menu.stats_on == *on,
+        };
+        let (bg, fg) = if selected {
+            (
+                Color4f::new(1.0, 1.0, 1.0, 0.26),
+                Color4f::new(1.0, 1.0, 1.0, 0.98),
+            )
+        } else {
+            (
+                Color4f::new(1.0, 1.0, 1.0, 0.10),
+                Color4f::new(1.0, 1.0, 1.0, 0.85),
+            )
+        };
+        canvas.draw_rrect(
+            RRect::new_rect_xy(*rect, rect.height() / 2.0, rect.height() / 2.0),
+            &fill(bg),
+        );
+        let tw = font.measure_str(label, None).0;
+        canvas.draw_str(
+            *label,
+            Point::new(rect.center_x() - tw / 2.0, center_y(rect)),
+            &font,
+            &fill(fg),
+        );
+    }
+    geom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Any resolvable face — the layout tests need real glyph metrics, not a particular
+    /// family.
+    fn test_font() -> Font {
+        let mgr = FontMgr::new();
+        let typeface = match_first_family(&mgr, MENU_FAMILIES, skia_safe::FontStyle::normal())
+            .or_else(|| mgr.legacy_make_typeface(None, skia_safe::FontStyle::normal()))
+            .expect("the test host has at least one font");
+        Font::new(typeface, base::MENU_FONT_PX)
+    }
+
+    /// The button sits top-center, FLUSH to the content's top edge (0 when there's no
+    /// letterbox — the frame's top border) at 100 % and 200 %; the panel hangs directly
+    /// under it with every chip inside it and no two chips overlapping.
+    #[test]
+    fn menu_layout_positions() {
+        // (content_top) — 0 is the non-letterboxed case; 60 stands in for the black-bar
+        // band of a 16:9 stream in a 16:10 window.
+        for scale in [1.0, 2.0] {
+            for content_top in [0.0, 60.0] {
+                let font = chrome_font(&test_font(), scale);
+                let geom = menu_layout(&font, 1280, scale, true, false, content_top);
+                let (w, h) = (1280.0, 800.0);
+                assert!(geom.button.left >= 0.0 && geom.button.right <= w);
+                // Flush to the CONTENT's top edge — attached to it, not near it, and
+                // never in the letterbox band above.
+                assert_eq!(geom.button.top, content_top);
+                // The button's size is pure geometry (a chevron, not text): the base metrics
+                // times the scale, exactly.
+                assert_eq!(
+                    geom.button.width(),
+                    (base::MENU_CHEVRON_W + 2.0 * base::MENU_BUTTON_PAD_X) * scale
+                );
+                assert_eq!(
+                    geom.button.height(),
+                    (base::MENU_CHEVRON_H + 2.0 * base::MENU_BUTTON_PAD_Y) * scale
+                );
+                // Top-CENTER, within a pixel of the middle.
+                assert!((geom.button.center_x() - w / 2.0).abs() <= 1.0);
+                let panel = geom.panel.expect("open");
+                assert!(panel.top >= geom.button.bottom());
+                assert!(panel.left >= 0.0 && panel.right <= w);
+                assert!(panel.bottom <= h);
+                // 编码 / 统计浮层 rows; 5 codec + 2 stats chips.
+                assert_eq!(geom.labels.len(), 2);
+                assert_eq!(geom.chips.len(), 7);
+                for (i, (label, _, rect)) in geom.chips.iter().enumerate() {
+                    assert!(rect.width() > 0.0 && rect.height() > 0.0, "{label} has area");
+                    assert!(
+                        rect.left >= panel.left
+                            && rect.right <= panel.right
+                            && rect.top >= panel.top
+                            && rect.bottom <= panel.bottom,
+                        "{label} inside the panel"
+                    );
+                    for (_, _, other) in geom.chips.iter().skip(i + 1) {
+                        let overlaps = rect.left < other.right
+                            && other.left < rect.right
+                            && rect.top < other.bottom
+                            && other.top < rect.bottom;
+                        assert!(!overlaps, "{label} overlaps another chip");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The center of every drawn chip hit-maps back to that chip (and only that one);
+    /// the gap between two adjacent chips hits nothing.
+    #[test]
+    fn menu_layout_hit_mapping() {
+        for scale in [1.0, 2.0] {
+            let font = chrome_font(&test_font(), scale);
+            let geom = menu_layout(&font, 1920, scale, true, false, 0.0);
+            for (label, chip, rect) in &geom.chips {
+                assert_eq!(
+                    menu_chip_at(&geom, rect.center_x(), rect.center_y()),
+                    Some(*chip),
+                    "chip {label} at scale {scale}"
+                );
+            }
+            // The gap between the codec row's first two chips (same row, so the gap's
+            // midpoint can't land on another row's chip either).
+            let a = &geom.chips[0].2;
+            let b = &geom.chips[1].2;
+            assert_eq!(menu_chip_at(&geom, (a.right + b.left) / 2.0, a.center_y()), None);
+            // …and a point outside the panel hits nothing.
+            let panel = geom.panel.expect("open");
+            assert_eq!(menu_chip_at(&geom, panel.left - 10.0, panel.center_y()), None);
+        }
+    }
+
+    /// The open gesture's click zone: captured-relative (rough aim by the host cursor)
+    /// gets the FULL-WIDTH strip at the button's height riding the content's top edge;
+    /// a real pointer — and the open panel's close-toggle — get exactly the button.
+    #[test]
+    fn menu_layout_button_hit_zone() {
+        let font = test_font();
+        // content_top = 0 (no letterbox): the strip IS the window's top strip.
+        let geom = menu_layout(&font, 1280, 1.0, false, true, 0.0);
+        assert_eq!(
+            geom.button_hit,
+            Rect::from_xywh(0.0, 0.0, 1280.0, geom.button.height()),
+            "closed + captured-relative = the whole top strip"
+        );
+        // Letterboxed: the strip drops onto the content's top edge with the button —
+        // the black-bar band above is dead space the host cursor can never enter.
+        let geom = menu_layout(&font, 1280, 1.0, false, true, 60.0);
+        assert_eq!(
+            geom.button_hit,
+            Rect::from_xywh(0.0, 60.0, 1280.0, geom.button.height()),
+            "the strip rides the content edge on a letterboxed window"
+        );
+        let geom = menu_layout(&font, 1280, 1.0, false, false, 0.0);
+        assert_eq!(geom.button_hit, geom.button, "real pointer = just the button");
+        let geom = menu_layout(&font, 1280, 1.0, true, true, 0.0);
+        assert_eq!(geom.button_hit, geom.button, "open panel = just the button");
+    }
+
+    /// Closed = the button alone; the codec row's identities match the `CODEC_*` bits.
+    #[test]
+    fn menu_layout_closed_and_codec_bits() {
+        let font = test_font();
+        let geom = menu_layout(&font, 1280, 1.0, false, false, 0.0);
+        assert!(geom.panel.is_none());
+        assert!(geom.chips.is_empty());
+
+        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0);
+        use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
+        let codecs: Vec<u8> = geom.chips[..5]
+            .iter()
+            .map(|(_, chip, _)| match chip {
+                MenuChip::Codec(bit) => *bit,
+                other => panic!("the first five chips are the codec row, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(codecs, vec![0, CODEC_H264, CODEC_HEVC, CODEC_AV1, CODEC_PYROWAVE]);
+    }
 }
