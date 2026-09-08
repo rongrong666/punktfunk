@@ -292,7 +292,8 @@ pub fn run(target: Option<&str>) -> u8 {
                 // loop drains them itself, in every mode, before they could reach this
                 // callback). Listed for the same fail-loudly reason as CopyText above.
                 OverlayAction::SetStatsOverlay(_)
-                | OverlayAction::SetCodec(_) => ActionOutcome::Handled,
+                | OverlayAction::SetCodec(_)
+                | OverlayAction::ToggleFullscreen => ActionOutcome::Handled,
                 OverlayAction::Quit => ActionOutcome::Quit,
             }
         });

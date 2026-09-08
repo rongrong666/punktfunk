@@ -50,6 +50,9 @@ pub enum OverlayAction {
     /// Stream control menu: switch codec — a `quic::CODEC_*` bit (0 = auto). Codec is fixed at
     /// the Welcome, so the run loop answers this with a full re-dial.
     SetCodec(u8),
+    /// Stream control menu: toggle the session window's fullscreen state — the F11 /
+    /// Alt+Enter chord's panel equivalent.
+    ToggleFullscreen,
 }
 
 /// Which button a [`PointerInput`] press/release carries. A touchscreen contact always

@@ -1724,11 +1724,14 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     // below — `on_action` would misread one as a session start — so they
                     // are handled here through the same helper the mode-independent drain
                     // further down uses.
-                    action @ (OverlayAction::SetStatsOverlay(_) | OverlayAction::SetCodec(_)) => {
+                    action @ (OverlayAction::SetStatsOverlay(_)
+                    | OverlayAction::SetCodec(_)
+                    | OverlayAction::ToggleFullscreen) => {
                         menu_action(
                             action,
                             &mut stream,
                             &mut stats_verbosity,
+                            &mut fullscreen,
                             &mut window,
                             &mouse,
                             inhibit_shortcuts,
@@ -1817,6 +1820,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 action,
                 &mut stream,
                 &mut stats_verbosity,
+                &mut fullscreen,
                 &mut window,
                 &mouse,
                 inhibit_shortcuts,
@@ -2200,6 +2204,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 Some(MenuModel {
                     codec: c.codec,
                     stats_on: stats_verbosity != StatsVerbosity::Off,
+                    fullscreen,
                     content_top,
                 })
             });
@@ -3413,8 +3418,8 @@ fn codec_chip_name(bit: u8) -> &'static str {
 }
 
 /// One stream-control-menu action (the top-center 功能 button's panel), handled the same
-/// in every mode: the stats switch is immediate, the mouse flip mirrors the
-/// Ctrl+Alt+Shift+M chord, and a codec switch re-dials the session with the new
+/// in every mode: the stats switch is immediate, the fullscreen toggle mirrors the
+/// F11 / Alt+Enter chord, and a codec switch re-dials the session with the new
 /// preference. Returns false for actions that are not the menu's (the shell's — the
 /// browse dispatch routes those).
 #[allow(clippy::too_many_arguments)]
@@ -3422,6 +3427,7 @@ fn menu_action(
     action: OverlayAction,
     stream: &mut Option<StreamState>,
     stats_verbosity: &mut StatsVerbosity,
+    fullscreen: &mut bool,
     window: &mut sdl3::video::Window,
     mouse: &sdl3::mouse::MouseUtil,
     inhibit_shortcuts: bool,
@@ -3442,6 +3448,13 @@ fn menu_action(
             };
             set_stats_tier(tier, stats_verbosity, stream, presenter);
             tracing::info!(tier = ?stats_verbosity, "menu: stats verbosity");
+        }
+        OverlayAction::ToggleFullscreen => {
+            *fullscreen = !*fullscreen;
+            tracing::info!(fullscreen = *fullscreen, "menu: fullscreen toggle");
+            if let Err(e) = window.set_fullscreen(*fullscreen) {
+                tracing::warn!(error = %e, fullscreen = *fullscreen, "menu: failed to toggle fullscreen");
+            }
         }
         OverlayAction::SetCodec(bit) => {
             let Some(st) = stream.as_ref() else { return true };

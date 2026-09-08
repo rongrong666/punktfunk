@@ -102,6 +102,10 @@ pub struct MenuModel {
     pub codec: u8,
     /// Stats OSD is not Off (the 统计浮层 switch).
     pub stats_on: bool,
+    /// The session window is fullscreen right now — the 全屏 chip's label/highlight
+    /// (进入全屏 vs 退出全屏). Re-fed every frame, so F11 / Alt+Enter toggles reflect
+    /// here too.
+    pub fullscreen: bool,
     /// The video content rect's TOP edge in swapchain pixels (0 when no frame has landed
     /// yet). The button anchors flush to THIS, not the window's top border: on a
     /// letterboxed window the black-bar band above the content is dead space the
