@@ -1,0 +1,25 @@
+[package]
+name = "biz-shell-poc"
+description = "POC: a business-side shell driving yunhuan-session (spec JSON + process hosting + stdout contract) — no UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "biz-shell"
+path = "src/main.rs"
+
+[dependencies]
+# Contract fidelity is the point of the POC: the spec JSON is built with the REAL
+# ResolvedSpec/Settings types and the relay pair allocator the WinUI shell uses, so the
+# integration can never drift from what yunhuan-session actually parses.
+pf-client-core = { path = "../../crates/pf-client-core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

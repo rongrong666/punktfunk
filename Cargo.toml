@@ -38,6 +38,7 @@ members = [
     "clients/linux",
     "clients/session",
     "clients/windows",
+    "poc/biz-shell",
     "clients/android/native",
     "tools/cursor-probe",
     "tools/display-disturb",
