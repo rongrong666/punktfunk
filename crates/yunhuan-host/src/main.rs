@@ -1156,7 +1156,8 @@ USAGE:
                                               report_token / report_header in
                                               client-windows-settings.json, or the
                                               YUNHUAN_REPORT_* env vars); `serve` re-reports
-                                              on every start
+                                              on every start. --env-file F reads a report.env
+                                              bootstrap (persisted into the JSON first)
     yunhuan-host punktfunk1-host [OPTIONS]  native punktfunk/1 host (QUIC control + UDP data plane)
     yunhuan-host probe-compositor           exit 0 iff the compositor is up + ready (bringup gate)
     yunhuan-host list-monitors              list the host's physical monitors (Linux) — the

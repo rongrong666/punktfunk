@@ -5,7 +5,11 @@
 //!
 //! Configuration lives in `client-windows-settings.json` — the one JSON the platform already
 //! knows how to write; the client shells never clobber the keys (the Settings store carries
-//! unknown keys through load→save). Lookup order:
+//! unknown keys through load→save). At install time the platform can instead drop a
+//! `report.env` (KEY=VALUE) next to the installer: `report --env-file` reads it, persists
+//! the keys into the settings JSON, and the script deletes the file afterwards.
+//! Lookup order:
+//!   0. `--env-file` values (install bootstrap, highest priority),
 //!   1. environment variables YUNHUAN_REPORT_URL / _TOKEN / _HEADER (an operator's one-off
 //!      override, and how tests drive it),
 //!   2. %APPDATA%\yunhuan\client-windows-settings.json   (the canonical, per-user location),
@@ -98,6 +102,60 @@ pub fn resolve() -> Option<ReportConfig> {
     from_env().or_else(from_json)
 }
 
+// ── report.env bootstrap (the platform drops it next to the installer) ──────────────────────
+
+/// Parse a KEY=VALUE env file (`#` comments, optional quotes), keeping only the
+/// YUNHUAN_REPORT_* keys — the platform's per-host bootstrap file may carry anything else
+/// it fancies; the rest is none of our business.
+fn parse_env_file(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (k, v) = line.split_once('=')?;
+            let (k, v) = (k.trim(), v.trim().trim_matches('"'));
+            JSON_KEYS
+                .iter()
+                .any(|(env, _)| *env == k)
+                .then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// The settings file the service reads back on every `serve` start.
+fn settings_json_path() -> PathBuf {
+    pf_paths::config_dir().join("client-windows-settings.json")
+}
+
+/// Persist report config into client-windows-settings.json — a MERGE: every other key
+/// (today's or a future client's) survives untouched. Called with the env-file vars so the
+/// bootstrap file itself can be deleted right after install.
+fn persist_to_settings_json(path: &Path, vars: &[(String, String)]) -> anyhow::Result<()> {
+    let mut v: serde_json::Value = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, path = %path.display(), "settings JSON unreadable — starting fresh");
+            serde_json::json!({})
+        }),
+        Err(_) => serde_json::json!({}),
+    };
+    if !v.is_object() {
+        v = serde_json::json!({});
+    }
+    let obj = v.as_object_mut().expect("object");
+    for (k, val) in vars {
+        if let Some((_, json_key)) = JSON_KEYS.iter().find(|(env, _)| env == k) {
+            obj.insert(json_key.to_string(), serde_json::Value::String(val.clone()));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&v)?)?;
+    Ok(())
+}
+
 /// The host's WireGuard public key: `<wg-key>.pub`, written by `pf-wgtunnel genkey --out`.
 fn public_key_for(wg_key: &Path) -> std::io::Result<String> {
     let pub_path = PathBuf::from(format!("{}.pub", wg_key.display()));
@@ -181,20 +239,50 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<(u16, String)
     Ok((status, text))
 }
 
-/// `yunhuan-host report [--wg-key FILE]` — the install script's entry point (its output is
-/// redirected into host.log there). Exit 0 with a skip line when no URL is configured.
+/// `yunhuan-host report [--wg-key FILE] [--env-file FILE]` — the install script's entry
+/// point (its output is redirected into host.log there). Exit 0 with a skip line when no
+/// URL is configured.
+///
+/// `--env-file`: the platform's per-host bootstrap (a `report.env` dropped next to the
+/// installer). Its YUNHUAN_REPORT_* values take top priority AND are persisted into
+/// client-windows-settings.json first — the file itself is deleted by the install script
+/// right after, and every later `serve` start re-reads the JSON.
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut wg_key = PathBuf::from("host.key");
+    let mut env_file: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--wg-key" => {
                 wg_key = PathBuf::from(it.next().context("--wg-key needs a file")?);
             }
+            "--env-file" => {
+                env_file = Some(PathBuf::from(it.next().context("--env-file needs a file")?));
+            }
             other => anyhow::bail!("report: unknown argument {other}"),
         }
     }
-    let Some(cfg) = resolve() else {
+    let file_vars = match &env_file {
+        Some(p) => {
+            let text = std::fs::read_to_string(p)
+                .with_context(|| format!("read env file {}", p.display()))?;
+            let vars = parse_env_file(&text);
+            // Persist BEFORE the POST: even a failed report leaves the service's
+            // serve-start re-report armed.
+            persist_to_settings_json(&settings_json_path(), &vars)
+                .context("persist report config")?;
+            vars
+        }
+        None => Vec::new(),
+    };
+    let cfg = config_from(|k| {
+        file_vars
+            .iter()
+            .find(|(fk, _)| fk == k)
+            .map(|(_, v)| v.clone())
+    })
+    .or_else(resolve);
+    let Some(cfg) = cfg else {
         println!("report: no report_url in client-windows-settings.json — skipping");
         return Ok(());
     };
@@ -286,6 +374,47 @@ mod tests {
         let key = dir.join("host.key");
         std::fs::write(dir.join("host.key.pub"), "  PUBKEY\n").unwrap();
         assert_eq!(public_key_for(&key).unwrap(), "PUBKEY");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn env_file_parses_only_report_keys() {
+        let vars = parse_env_file(
+            "# platform bootstrap\n\
+             YUNHUAN_REPORT_URL=http://x/report\n\
+             YUNHUAN_REPORT_TOKEN=\"tok\"  \n\
+             YUNHUAN_ENCODER=auto\n\
+             \n\
+             YUNHUAN_REPORT_HEADER=X-Device-Auth\n",
+        );
+        assert_eq!(
+            vars,
+            vec![
+                ("YUNHUAN_REPORT_URL".to_string(), "http://x/report".to_string()),
+                ("YUNHUAN_REPORT_TOKEN".to_string(), "tok".to_string()),
+                ("YUNHUAN_REPORT_HEADER".to_string(), "X-Device-Auth".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn persist_merges_without_clobbering() {
+        let dir = std::env::temp_dir().join(format!("yh-report-persist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("client-windows-settings.json");
+        std::fs::write(&path, r#"{"bitrate_kbps":40000,"report_url":"http://old"}"#).unwrap();
+        let vars = vec![
+            ("YUNHUAN_REPORT_URL".to_string(), "http://new".to_string()),
+            ("YUNHUAN_REPORT_TOKEN".to_string(), "tok".to_string()),
+        ];
+        persist_to_settings_json(&path, &vars).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // Report keys updated…
+        assert_eq!(v["report_url"], "http://new");
+        assert_eq!(v["report_token"], "tok");
+        // …and the client's own keys survive.
+        assert_eq!(v["bitrate_kbps"], 40000);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
