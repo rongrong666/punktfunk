@@ -217,9 +217,17 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// POST one device report. Returns the HTTP status and response body; ureq already turns
-/// non-2xx into `Err`, which the callers log.
-pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<(u16, String)> {
+/// The outcome of one report attempt, for logging.
+pub struct ReportOutcome {
+    pub request_body: String,
+    pub status: u16,
+    pub response: String,
+}
+
+/// POST one device report. ureq already turns non-2xx into `Err`, which the callers log.
+/// Request and response bodies are logged at INFO — the serve path's tracing lands in
+/// host.log, and `run()` prints the same lines for the install script's redirect.
+pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<ReportOutcome> {
     let agent = agent();
     let public_key = public_key_for(wg_key)
         .with_context(|| format!("WG public key next to {}", wg_key.display()))?;
@@ -227,6 +235,7 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<(u16, String)
     let public_ip = public_ip(&agent).unwrap_or_default();
     let private_ip = private_ip().unwrap_or_default();
     let body = build_body(&hostname, &public_ip, &private_ip, &public_key);
+    tracing::info!(url = %cfg.url, request = %body, "device report: sending");
     let mut req = agent
         .post(&cfg.url)
         .header("Content-Type", "application/json");
@@ -236,7 +245,12 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<(u16, String)
     let mut resp = req.send(body.as_str()).context("POST device report")?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
-    Ok((status, text))
+    tracing::info!(url = %cfg.url, status, response = %text.trim(), "device report: answered");
+    Ok(ReportOutcome {
+        request_body: body,
+        status,
+        response: text,
+    })
 }
 
 /// `yunhuan-host report [--wg-key FILE] [--env-file FILE]` — the install script's entry
@@ -286,8 +300,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         println!("report: no report_url in client-windows-settings.json — skipping");
         return Ok(());
     };
-    let (status, text) = report(&cfg, &wg_key).with_context(|| format!("POST {}", cfg.url))?;
-    println!("report: {} -> HTTP {status} {}", cfg.url, text.trim());
+    let out = report(&cfg, &wg_key).with_context(|| format!("POST {}", cfg.url))?;
+    // The install script redirects these into host.log (standalone runs have no tracing).
+    println!("report: request  {}", out.request_body);
+    println!("report: response HTTP {} {}", out.status, out.response.trim());
     Ok(())
 }
 
@@ -301,8 +317,9 @@ pub fn spawn_on_serve(wg_key: Option<PathBuf>) {
     let spawn = std::thread::Builder::new()
         .name("device-report".into())
         .spawn(move || match report(&cfg, &key) {
-            Ok((status, _)) => {
-                tracing::info!(url = %cfg.url, status, "device report: platform notified")
+            // The request/response bodies are logged inside report() itself.
+            Ok(out) => {
+                tracing::info!(url = %cfg.url, status = out.status, "device report: platform notified")
             }
             Err(e) => tracing::warn!(
                 url = %cfg.url,
