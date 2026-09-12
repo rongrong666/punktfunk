@@ -1,13 +1,18 @@
-//! Device report to the middle platform (中台): POST this host's public/private IP plus its
-//! WireGuard public key when the install script runs `yunhuan-host report`, and again on every
-//! `serve` start — the IPs can drift under a reboot or a reassigned lease, and the platform
-//! upserts by public key.
+//! Device report to the middle platform (中台): POST this host's hostname, public/private IP
+//! plus its WireGuard public key when the install script runs `yunhuan-host report`, and again
+//! on every `serve` start — the IPs can drift under a reboot or a reassigned lease, and the
+//! platform upserts by public key.
 //!
-//! Configuration (host.env; the service's serve child inherits it via `load_host_env`, the
-//! standalone `report` command reads the file itself):
-//!   YUNHUAN_REPORT_URL      platform endpoint; absent = reporting is skipped (exit 0)
-//!   YUNHUAN_REPORT_TOKEN    device credential, sent as the header below (absent = no header)
-//!   YUNHUAN_REPORT_HEADER   header-name override (default `X-Device-Token`)
+//! Configuration lives in `client-windows-settings.json` — the one JSON the platform already
+//! knows how to write; the client shells never clobber the keys (the Settings store carries
+//! unknown keys through load→save). Lookup order:
+//!   1. environment variables YUNHUAN_REPORT_URL / _TOKEN / _HEADER (an operator's one-off
+//!      override, and how tests drive it),
+//!   2. %APPDATA%\yunhuan\client-windows-settings.json   (the canonical, per-user location),
+//!   3. %ProgramData%\yunhuan\client-windows-settings.json (where a host machine without the
+//!      client installed gets it; the LocalSystem service reads it here).
+//! JSON keys: "report_url" (absent = reporting is skipped), "report_token" (sent as a header;
+//! absent = no header), "report_header" (header-name override, default `X-Device-Token`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -52,27 +57,45 @@ pub fn from_env() -> Option<ReportConfig> {
     config_from(|k| std::env::var(k).ok())
 }
 
-/// Standalone runs (the install script's `yunhuan-host report`) don't inherit host.env the
-/// way the service's serve child does — pull the YUNHUAN_REPORT_* keys out of
-/// `%ProgramData%\yunhuan\host.env` ourselves. Already-set variables win: an operator's
-/// one-off export is deliberate.
-fn load_host_env_report_keys() {
-    let Ok(text) = std::fs::read_to_string(pf_paths::config_dir().join("host.env")) else {
-        return;
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let (k, v) = (k.trim(), v.trim().trim_matches('"'));
-            if k.starts_with("YUNHUAN_REPORT_") && std::env::var_os(k).is_none() {
-                // SAFETY: `report` is a single-threaded CLI entry — no reader races the set.
-                unsafe { std::env::set_var(k, v) };
-            }
-        }
+/// env-key → JSON-key mapping between the operator-facing variables and the settings file.
+const JSON_KEYS: &[(&str, &str)] = &[
+    ("YUNHUAN_REPORT_URL", "report_url"),
+    ("YUNHUAN_REPORT_TOKEN", "report_token"),
+    ("YUNHUAN_REPORT_HEADER", "report_header"),
+];
+
+/// Configuration from one parsed client-windows-settings.json (pure — tests drive this).
+fn config_from_value(v: &serde_json::Value) -> Option<ReportConfig> {
+    config_from(|k| {
+        let json_key = JSON_KEYS.iter().find(|(env, _)| *env == k)?.1;
+        v.get(json_key)?.as_str().map(str::to_string)
+    })
+}
+
+/// The settings files to try, in order: the canonical per-user one first, then the
+/// machine-wide one the LocalSystem service can see.
+fn json_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        out.push(PathBuf::from(appdata).join(r"yunhuan\client-windows-settings.json"));
     }
+    out.push(pf_paths::config_dir().join("client-windows-settings.json"));
+    out
+}
+
+/// Configuration from the first readable settings file carrying `report_url`.
+fn from_json() -> Option<ReportConfig> {
+    json_candidates().iter().find_map(|path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+        config_from_value(&v)
+    })
+}
+
+/// The effective configuration: environment wins (deliberate override), then the settings
+/// JSON. No environment mutation — `serve` calls this from a threaded process.
+pub fn resolve() -> Option<ReportConfig> {
+    from_env().or_else(from_json)
 }
 
 /// The host's WireGuard public key: `<wg-key>.pub`, written by `pf-wgtunnel genkey --out`.
@@ -119,8 +142,9 @@ fn public_ip(agent: &ureq::Agent) -> Option<String> {
 
 /// The report body. Empty strings when an IP could not be resolved — the platform keeps the
 /// previously reported value for a blank field rather than dropping the device.
-fn build_body(public_ip: &str, private_ip: &str, public_key: &str) -> String {
+fn build_body(hostname: &str, public_ip: &str, private_ip: &str, public_key: &str) -> String {
     serde_json::json!({
+        "hostname": hostname,
         "public_ip": public_ip,
         "private_ip": private_ip,
         "public_key": public_key,
@@ -141,9 +165,10 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<(u16, String)
     let agent = agent();
     let public_key = public_key_for(wg_key)
         .with_context(|| format!("WG public key next to {}", wg_key.display()))?;
+    let hostname = crate::gamestream::machine_hostname();
     let public_ip = public_ip(&agent).unwrap_or_default();
     let private_ip = private_ip().unwrap_or_default();
-    let body = build_body(&public_ip, &private_ip, &public_key);
+    let body = build_body(&hostname, &public_ip, &private_ip, &public_key);
     let mut req = agent
         .post(&cfg.url)
         .header("Content-Type", "application/json");
@@ -169,9 +194,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             other => anyhow::bail!("report: unknown argument {other}"),
         }
     }
-    load_host_env_report_keys();
-    let Some(cfg) = from_env() else {
-        println!("report: YUNHUAN_REPORT_URL not configured (host.env) — skipping");
+    let Some(cfg) = resolve() else {
+        println!("report: no report_url in client-windows-settings.json — skipping");
         return Ok(());
     };
     let (status, text) = report(&cfg, &wg_key).with_context(|| format!("POST {}", cfg.url))?;
@@ -183,7 +207,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 /// public key is what the platform keys the device on), report once in the background. No-op
 /// otherwise; a non-WG host has no host-generated public key to report.
 pub fn spawn_on_serve(wg_key: Option<PathBuf>) {
-    let (Some(cfg), Some(key)) = (from_env(), wg_key) else {
+    let (Some(cfg), Some(key)) = (resolve(), wg_key) else {
         return;
     };
     let spawn = std::thread::Builder::new()
@@ -229,9 +253,27 @@ mod tests {
     }
 
     #[test]
-    fn body_carries_the_three_contract_fields() {
-        let body = build_body("1.2.3.4", "10.0.0.5", "PUBKEY");
+    fn config_reads_the_settings_json_keys() {
+        let v = serde_json::json!({
+            "report_url": " http://x/report ",
+            "report_token": " tok ",
+            "report_header": "X-Device-Auth",
+            // The real file's other keys are simply not our business.
+            "bitrate_kbps": 40000
+        });
+        let cfg = config_from_value(&v).expect("report_url set");
+        assert_eq!(cfg.url, "http://x/report");
+        assert_eq!(cfg.token.as_deref(), Some("tok"));
+        assert_eq!(cfg.header, "X-Device-Auth");
+        // No report_url in the JSON = not configured.
+        assert!(config_from_value(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn body_carries_the_four_contract_fields() {
+        let body = build_body("PC-001", "1.2.3.4", "10.0.0.5", "PUBKEY");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["hostname"], "PC-001");
         assert_eq!(v["public_ip"], "1.2.3.4");
         assert_eq!(v["private_ip"], "10.0.0.5");
         assert_eq!(v["public_key"], "PUBKEY");

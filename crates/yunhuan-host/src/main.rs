@@ -463,9 +463,10 @@ fn real_main() -> Result<()> {
             // respected and merely logged). Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             sas_policy::ensure_software_sas();
-            // Middle-platform device report (中台): with YUNHUAN_REPORT_URL in host.env and a WG
-            // gate key at hand, POST this host's IPs + WG public key once per serve start — the
-            // install script's own `report` call covers the first boot, this covers IP drift.
+            // Middle-platform device report (中台): with report_url configured (env or
+            // client-windows-settings.json) and a WG gate key at hand, POST this host's
+            // hostname + IPs + WG public key once per serve start — the install script's
+            // own `report` call covers the first boot, this covers IP drift.
             report::spawn_on_serve(native.wg.as_ref().map(|w| w.key_path.clone()));
             gamestream::serve(mgmt_opts, native, gamestream)
         }
@@ -497,9 +498,10 @@ fn real_main() -> Result<()> {
             print!("{}", mgmt::openapi_json());
             Ok(())
         }
-        // Report this device's IPs + WG public key to the middle platform (the install
-        // script's step 6; serve start re-reports on its own). Needs YUNHUAN_REPORT_URL
-        // in host.env; unconfigured = a logged skip, exit 0.
+        // Report this device's hostname + IPs + WG public key to the middle platform (the
+        // install script's step 6; serve start re-reports on its own). Needs report_url in
+        // client-windows-settings.json (or YUNHUAN_REPORT_URL in the env); unconfigured = a
+        // logged skip, exit 0.
         Some("report") => report::run(&args[1..]),
         // Dump the resolved game library (installed stores + custom entries) as JSON — the same
         // payload `GET /api/v1/library` serves. A diagnostic for "does the host see my games?".
@@ -1146,9 +1148,12 @@ USAGE:
     yunhuan-host tray <CMD>                 status-tray lifecycle (start, stop, status) — Windows;
                                               `start` is how you get the icon back without a re-logon
     yunhuan-host openapi                    print the management API's OpenAPI document (codegen)
-    yunhuan-host report [--wg-key FILE]     POST this device's public/private IP + WG public key
-                                              to the platform (YUNHUAN_REPORT_URL / _TOKEN / _HEADER
-                                              in host.env); `serve` re-reports on every start
+    yunhuan-host report [--wg-key FILE]     POST this device's hostname + public/private IP +
+                                              WG public key to the platform (report_url /
+                                              report_token / report_header in
+                                              client-windows-settings.json, or the
+                                              YUNHUAN_REPORT_* env vars); `serve` re-reports
+                                              on every start
     yunhuan-host punktfunk1-host [OPTIONS]  native punktfunk/1 host (QUIC control + UDP data plane)
     yunhuan-host probe-compositor           exit 0 iff the compositor is up + ready (bringup gate)
     yunhuan-host list-monitors              list the host's physical monitors (Linux) — the
