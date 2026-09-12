@@ -159,8 +159,11 @@ pub struct Punktfunk1Options {
 pub struct WgGate {
     /// File with the host's base64 x25519 private key.
     pub key_path: std::path::PathBuf,
-    /// File with allowed client public keys, one base64 key per line.
-    pub peers_path: std::path::PathBuf,
+    /// File with allowed client public keys, one base64 key per line. `None` = OPEN gate:
+    /// the gate learns any initiator whose handshake proves knowledge of the host public
+    /// key (one-way verification — the client still authenticates the host with it); the
+    /// platform distributes the host key per order instead of anyone managing a roster.
+    pub peers_path: Option<std::path::PathBuf>,
     /// Public listen address for the gate. `None` = `0.0.0.0:<port>` (the QUIC port — one public
     /// port total). Override when a router/NAT maps a different external port, or to run gate +
     /// client relay on one loopback machine for testing.
@@ -180,15 +183,28 @@ pub(crate) fn spawn_wg_gate(opts: &Punktfunk1Options) -> anyhow::Result<()> {
     let Some(wg) = &opts.wg else { return Ok(()) };
     let private_key = pf_wgtunnel::keys::load_private_key(&wg.key_path)
         .with_context(|| format!("WireGuard host key {}", wg.key_path.display()))?;
-    let peers = pf_wgtunnel::keys::load_peers(&wg.peers_path)
-        .with_context(|| format!("WireGuard peers {}", wg.peers_path.display()))?;
+    let (peers, open) = match &wg.peers_path {
+        Some(p) => (
+            pf_wgtunnel::keys::load_peers(p)
+                .with_context(|| format!("WireGuard peers {}", p.display()))?,
+            false,
+        ),
+        None => (Vec::new(), true),
+    };
     let peer_count = peers.len();
+    if open {
+        tracing::warn!(
+            "WireGuard gate is OPEN: no client roster — any client holding this host's \
+             public key can connect (platform-distributed key model)"
+        );
+    }
     let gate = pf_wgtunnel::server::ServerConfig {
         listen: wg
             .listen
             .unwrap_or(std::net::SocketAddr::from(([0, 0, 0, 0], opts.port))),
         private_key,
         peers,
+        open,
         quic_target: std::net::SocketAddr::from(([127, 0, 0, 1], opts.port)),
         data_target: std::net::SocketAddr::from(([127, 0, 0, 1], WG_DATA_PORT)),
     };
@@ -204,6 +220,7 @@ pub(crate) fn spawn_wg_gate(opts: &Punktfunk1Options) -> anyhow::Result<()> {
         port = opts.port,
         data_port = WG_DATA_PORT,
         peers = peer_count,
+        open = open,
         "WireGuard gate mode: one public UDP port; QUIC + data plane are loopback-only"
     );
     Ok(())

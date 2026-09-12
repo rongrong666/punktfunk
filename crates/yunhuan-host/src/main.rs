@@ -738,21 +738,22 @@ fn real_main() -> Result<()> {
                 Some(p) if p.trim().is_empty() => bail!("--pairing-pin must not be empty"),
                 p => p.map(str::to_string),
             };
-            // WireGuard gate mode: `--wg-key` + `--wg-peers` together. The gate owns the only
+            // WireGuard gate mode: `--wg-key` (+ optional `--wg-peers`). The gate owns the only
             // public UDP port; QUIC + the data plane go loopback-only and ride the tunnel, so
             // pairing (the tunnel authenticates peers) and mDNS (nothing to discover publicly)
-            // are forced off and the data plane pins the fixed inner port.
+            // are forced off and the data plane pins the fixed inner port. Without --wg-peers
+            // the gate is OPEN: it learns any initiator proving knowledge of the host key.
             let wg = match (get("--wg-key"), get("--wg-peers")) {
                 (None, None) => None,
-                (Some(k), Some(p)) => Some(native::WgGate {
+                (Some(k), peers) => Some(native::WgGate {
                     key_path: std::path::PathBuf::from(k),
-                    peers_path: std::path::PathBuf::from(p),
+                    peers_path: peers.map(std::path::PathBuf::from),
                     listen: get("--wg-listen").map(|s| {
                         s.parse()
                             .unwrap_or_else(|_| panic!("bad --wg-listen address: {s}"))
                     }),
                 }),
-                _ => bail!("--wg-key and --wg-peers must be given together"),
+                (None, Some(_)) => bail!("--wg-peers requires --wg-key"),
             };
             native::run(native::Punktfunk1Options {
                 port: get("--port").and_then(|s| s.parse().ok()).unwrap_or(9777),
@@ -926,18 +927,20 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
         }
         i += 1;
     }
-    // WireGuard gate mode (`--wg-key` + `--wg-peers` together): one public UDP port total —
-    // the gate owns it and relays authenticated tunnel traffic to the loopback QUIC endpoint +
-    // data plane. Incompatible with --gamestream (those planes need their own public ports, so
+    // WireGuard gate mode (`--wg-key`; `--wg-peers` and `--wg-listen` optional): one public
+    // UDP port total — the gate owns it and relays authenticated tunnel traffic to the
+    // loopback QUIC endpoint + data plane. Without --wg-peers the gate is OPEN (learns any
+    // initiator proving knowledge of the host key — the platform-distributed-key model).
+    // Incompatible with --gamestream (those planes need their own public ports, so
     // combining them would silently break the one-public-port promise).
     let wg = match (wg_key, wg_peers) {
         (None, None) => None,
-        (Some(k), Some(p)) => Some(native::WgGate {
+        (Some(k), peers) => Some(native::WgGate {
             key_path: std::path::PathBuf::from(k),
-            peers_path: std::path::PathBuf::from(p),
+            peers_path: peers.map(std::path::PathBuf::from),
             listen: wg_listen,
         }),
-        _ => bail!("--wg-key and --wg-peers must be given together"),
+        (None, Some(_)) => bail!("--wg-peers requires --wg-key"),
     };
     if wg.is_some() && (gamestream || pf_host_config::config().gamestream) {
         bail!(
@@ -1191,9 +1194,13 @@ SERVE OPTIONS:
                                  default 9777); QUIC + the data plane bind loopback and ride the
                                  tunnel. Pairing and mDNS are forced OFF (the tunnel authenticates
                                  peers), --gamestream is refused, and the mgmt console binds
-                                 loopback unless --mgmt-bind says otherwise. Requires --wg-peers.
+                                 loopback unless --mgmt-bind says otherwise.
                                  Generate keys with `pf-wgtunnel genkey`
-    --wg-peers <FILE>            allowed client public keys, one base64 key per line
+    --wg-peers <FILE>            closed roster: allowed client public keys, one base64 key per
+                                 line. OMIT for an OPEN gate — it learns any initiator whose
+                                 handshake proves knowledge of the host public key (the
+                                 platform-distributed-key model: the client still authenticates
+                                 the host with it, the host needs no per-client roster)
     --wg-listen <IP:PORT>        gate public listen address (default 0.0.0.0:<native-port>) — set
                                  when a router/NAT maps a different external port
     --no-mdns                    skip the mDNS adverts (native + GameStream) — for multicast-dead

@@ -9,12 +9,12 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
 use boringtun::crypto::{X25519PublicKey, X25519SecretKey};
-use boringtun::noise::{Tunn, TunnResult};
+use boringtun::noise::{Packet, Tunn, TunnResult, handshake::parse_handshake_anon};
 
 use crate::ippkt::{self, InnerUdp};
 use crate::{encapsulate_and_send, MAX_DATAGRAM};
@@ -24,17 +24,86 @@ pub const HOST_IP: Ipv4Addr = Ipv4Addr::new(10, 8, 0, 1);
 
 const FLOW_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Cap on peers learned at runtime in `open` mode — a valid initiation proves the
+/// initiator knows the host public key, but a leaked key shouldn't mean unbounded
+/// state. Past the cap new keys are refused (and logged) until a restart.
+const MAX_LEARNED_PEERS: usize = 4096;
+
 pub struct ServerConfig {
     /// Public UDP socket to listen on (the only exposed port).
     pub listen: SocketAddr,
     /// Host static private key.
     pub private_key: X25519SecretKey,
-    /// Allowed client public keys.
+    /// Allowed client public keys (the closed roster).
     pub peers: Vec<X25519PublicKey>,
+    /// Open gate: learn ANY initiator that completes a valid handshake — i.e. proves it
+    /// knows this host's public key, which is the only secret the initiation is bound to.
+    /// No client roster needed; the platform distributes the host key instead (the client
+    /// still authenticates the host with it — one-way verification by design).
+    pub open: bool,
     /// Loopback address of the QUIC control plane.
     pub quic_target: SocketAddr,
     /// Loopback address of the video data plane.
     pub data_target: SocketAddr,
+}
+
+/// Open-gate peer learning: `datagram` came from an endpoint no known peer answered. If it
+/// is a handshake initiation that AEAD-verifies against our keys, the initiator knows the
+/// host public key — that IS the admission policy in open mode — so learn its static key,
+/// build its tunnel, and hand back the new peer for the in-flight packet. `None` for
+/// non-initiation packets, closed mode, a full table, or an already-known key.
+fn maybe_learn_peer(
+    open: bool,
+    secret: &Arc<X25519SecretKey>,
+    peers: &RwLock<Vec<Arc<Peer>>>,
+    datagram: &[u8],
+    src: SocketAddr,
+) -> Option<Arc<Peer>> {
+    if !open {
+        return None;
+    }
+    let Packet::HandshakeInit(init) = Tunn::parse_incoming_packet(datagram).ok()? else {
+        return None;
+    };
+    let static_public = secret.public_key();
+    let half = parse_handshake_anon(secret, &static_public, &init).ok()?;
+    let learned = X25519PublicKey::from(&half.peer_static_public[..]);
+    let learned_b64 = b64(&learned);
+    let mut peers = peers.write().unwrap();
+    if let Some(p) = peers.iter().find(|p| p.pub_key_b64 == learned_b64) {
+        // A known key re-handshaking from a new endpoint — the try-them-all pass must
+        // have raced it. Reuse the entry, just re-point the endpoint.
+        *p.endpoint.lock().unwrap() = Some(src);
+        return Some(Arc::clone(p));
+    }
+    if peers.len() >= MAX_LEARNED_PEERS {
+        eprintln!("[wgtunnel-server] open gate: peer table full ({MAX_LEARNED_PEERS}), refusing {learned_b64}");
+        return None;
+    }
+    let tunn = Tunn::new(
+        Arc::clone(secret),
+        Arc::new(learned),
+        None,
+        Some(25),
+        (peers.len() + 1) as u32,
+        None,
+    )
+    .map_err(|e| io::Error::new(io::ErrorKind::Other, e))
+    .ok()?;
+    let peer = Arc::new(Peer {
+        pub_key_b64: learned_b64.clone(),
+        tunn,
+        endpoint: Mutex::new(Some(src)),
+        flows: Mutex::new(HashMap::new()),
+    });
+    eprintln!("[wgtunnel-server] open gate: learned peer {learned_b64} from {src}");
+    peers.push(Arc::clone(&peer));
+    Some(peer)
+}
+
+fn b64(key: &X25519PublicKey) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(key.as_bytes())
 }
 
 /// (client inner ip, client inner port, service port) — one flow per tuple.
@@ -45,6 +114,9 @@ struct Flow {
 }
 
 struct Peer {
+    /// The peer's static public key, base64 — the identity a learned peer is deduped and
+    /// logged by.
+    pub_key_b64: String,
     tunn: Box<Tunn>,
     endpoint: Mutex<Option<SocketAddr>>,
     flows: Mutex<HashMap<FlowKey, Arc<Flow>>>,
@@ -166,11 +238,12 @@ fn process_datagram(
 pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
     let sock = Arc::new(crate::udp_bind(cfg.listen)?);
     eprintln!(
-        "[wgtunnel-server] public {} -> quic {} data {} ({} peer(s))",
+        "[wgtunnel-server] public {} -> quic {} data {} ({} peer(s){})",
         cfg.listen,
         cfg.quic_target,
         cfg.data_target,
-        cfg.peers.len()
+        cfg.peers.len(),
+        if cfg.open { ", OPEN gate" } else { "" },
     );
 
     let secret = Arc::new(cfg.private_key);
@@ -186,12 +259,13 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
         )
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
         peers.push(Arc::new(Peer {
+            pub_key_b64: b64(p),
             tunn,
             endpoint: Mutex::new(None),
             flows: Mutex::new(HashMap::new()),
         }));
     }
-    let peers = Arc::new(peers);
+    let peers = Arc::new(RwLock::new(peers));
 
     // Timer thread: keepalives, handshake retransmits, session expiry.
     {
@@ -199,7 +273,7 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
         let sock = Arc::clone(&sock);
         thread::spawn(move || loop {
             thread::sleep(Duration::from_millis(250));
-            for peer in peers.iter() {
+            for peer in peers.read().unwrap().iter() {
                 let endpoint = *peer.endpoint.lock().unwrap();
                 if let Some(ep) = endpoint {
                     let mut dst = [0u8; 2048];
@@ -229,6 +303,8 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
         let datagram = buf[..n].to_vec();
 
         let known = peers
+            .read()
+            .unwrap()
             .iter()
             .find(|p| *p.endpoint.lock().unwrap() == Some(src))
             .map(Arc::clone);
@@ -245,7 +321,8 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
             None => {
                 // Unknown endpoint: a new handshake. Only the peer whose static
                 // key matches can decrypt it; try them all.
-                for p in peers.iter() {
+                let mut answered = false;
+                for p in peers.read().unwrap().iter() {
                     let mut dst = [0u8; 2048];
                     if let TunnResult::WriteToNetwork(resp) =
                         p.tunn.decapsulate(Some(src.ip()), &datagram, &mut dst)
@@ -254,10 +331,171 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
                         *p.endpoint.lock().unwrap() = Some(src);
                         let _ = sock.send_to(&resp, src);
                         eprintln!("[wgtunnel-server] peer handshake from {src}");
+                        answered = true;
                         break;
+                    }
+                }
+                // Open gate: nobody on the roster answered — if this is a valid
+                // initiation (the initiator proves knowledge of the host public key),
+                // learn the key on the spot and answer through its fresh tunnel.
+                if !answered {
+                    if let Some(peer) =
+                        maybe_learn_peer(cfg.open, &secret, &peers, &datagram, src)
+                    {
+                        process_datagram(
+                            &peer,
+                            &sock,
+                            src,
+                            &datagram,
+                            cfg.quic_target,
+                            cfg.data_target,
+                        );
                     }
                 }
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys;
+
+    /// The open gate learns an initiator that was never on a roster — its handshake
+    /// proving knowledge of the host public key is the whole admission check — and
+    /// then relays its traffic to the loopback service in both directions.
+    #[test]
+    fn open_gate_learns_unknown_peer_and_relays() {
+        // A loopback echo service standing in for the QUIC control plane.
+        let echo = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        thread::spawn(move || {
+            let mut b = [0u8; 2048];
+            loop {
+                let (n, src) = echo.recv_from(&mut b).unwrap();
+                echo.send_to(&b[..n], src).unwrap();
+            }
+        });
+
+        let (host_priv, host_pub) = keys::generate_keypair();
+        let host_secret = keys::parse_private_key(&host_priv).unwrap();
+        let host_public = keys::parse_public_key(&host_pub).unwrap();
+        let gate_addr = {
+            // Free-port probe; the gate rebinds it a moment later.
+            let s = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            s.local_addr().unwrap()
+        };
+        thread::spawn(move || {
+            let _ = run_server(ServerConfig {
+                listen: gate_addr,
+                private_key: host_secret,
+                peers: Vec::new(), // NO roster — open gate
+                open: true,
+                quic_target: echo_addr,
+                data_target: echo_addr,
+            });
+        });
+
+        // A client the gate has never seen, knowing only the host's public key.
+        let (client_priv, _) = keys::generate_keypair();
+        let client_secret = keys::parse_private_key(&client_priv).unwrap();
+        let mut client = Tunn::new(
+            Arc::new(client_secret),
+            Arc::new(host_public),
+            None,
+            Some(25),
+            1,
+            None,
+        )
+        .unwrap();
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+
+        let payload = b"open-gate-e2e";
+        let inner = ippkt::build_udp(
+            Ipv4Addr::new(10, 8, 0, 2),
+            43210,
+            HOST_IP,
+            echo_addr.port(),
+            payload,
+        );
+        let mut dst = vec![0u8; MAX_DATAGRAM];
+        // First encapsulate arms the handshake; the init is what the gate learns from.
+        let init = match client.encapsulate(&inner, &mut dst) {
+            TunnResult::WriteToNetwork(p) => p.to_vec(),
+            other => panic!("expected handshake init, got {other:?}"),
+        };
+        sock.send_to(&init, gate_addr).unwrap();
+
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        let (n, _) = sock.recv_from(&mut buf).expect("handshake response");
+        let mut plain = vec![0u8; MAX_DATAGRAM];
+        let _ = client.decapsulate(None, &buf[..n], &mut plain);
+
+        // Handshake done — the data packet now flows to the echo service and back.
+        let pkt = match client.encapsulate(&inner, &mut dst) {
+            TunnResult::WriteToNetwork(p) => p.to_vec(),
+            other => panic!("expected data packet, got {other:?}"),
+        };
+        sock.send_to(&pkt, gate_addr).unwrap();
+        let (n, _) = sock.recv_from(&mut buf).expect("echo reply");
+        match client.decapsulate(None, &buf[..n], &mut plain) {
+            TunnResult::WriteToTunnelV4(p, _) => {
+                let parsed = ippkt::parse_udp(&p).expect("inner udp");
+                assert_eq!(parsed.payload, payload);
+            }
+            other => panic!("expected tunnel data, got {other:?}"),
+        }
+    }
+
+    /// Closed mode (open=false) stays shut: the same initiation gets no answer.
+    #[test]
+    fn closed_gate_ignores_unknown_peer() {
+        let (host_priv, host_pub) = keys::generate_keypair();
+        let host_secret = keys::parse_private_key(&host_priv).unwrap();
+        let host_public = keys::parse_public_key(&host_pub).unwrap();
+        let gate_addr = {
+            let s = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            s.local_addr().unwrap()
+        };
+        thread::spawn(move || {
+            let _ = run_server(ServerConfig {
+                listen: gate_addr,
+                private_key: host_secret,
+                peers: Vec::new(),
+                open: false,
+                quic_target: SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
+                data_target: SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
+            });
+        });
+
+        let (client_priv, _) = keys::generate_keypair();
+        let client_secret = keys::parse_private_key(&client_priv).unwrap();
+        let mut client = Tunn::new(
+            Arc::new(client_secret),
+            Arc::new(host_public),
+            None,
+            Some(25),
+            1,
+            None,
+        )
+        .unwrap();
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+
+        let inner = ippkt::build_udp(Ipv4Addr::new(10, 8, 0, 2), 43210, HOST_IP, 9777, b"x");
+        let mut dst = vec![0u8; MAX_DATAGRAM];
+        let init = match client.encapsulate(&inner, &mut dst) {
+            TunnResult::WriteToNetwork(p) => p.to_vec(),
+            other => panic!("expected handshake init, got {other:?}"),
+        };
+        sock.send_to(&init, gate_addr).unwrap();
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        assert!(
+            sock.recv_from(&mut buf).is_err(),
+            "a closed gate must not answer an unknown peer"
+        );
     }
 }

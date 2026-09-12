@@ -3,7 +3,7 @@
 //!   pf-wgtunnel genkey [--out PREFIX]
 //!       Print (or write PREFIX / PREFIX.pub) a fresh keypair.
 //!
-//!   pf-wgtunnel server --key FILE --peers FILE [--listen 0.0.0.0:9777]
+//!   pf-wgtunnel server --key FILE [--peers FILE] [--listen 0.0.0.0:9777]
 //!                      [--quic 127.0.0.1:9777] [--data 127.0.0.1:9778]
 //!       Host gate: the only public UDP port; relays to loopback services.
 //!
@@ -27,8 +27,10 @@ fn usage() -> ! {
          \n\
          usage:\n\
          \x20 pf-wgtunnel genkey [--out PREFIX]\n\
-         \x20 pf-wgtunnel server --key FILE --peers FILE [--listen 0.0.0.0:9777]\n\
+         \x20 pf-wgtunnel server --key FILE [--peers FILE] [--listen 0.0.0.0:9777]\n\
          \x20                    [--quic 127.0.0.1:9777] [--data 127.0.0.1:9778]\n\
+         \x20                    (omit --peers for an OPEN gate: learn any initiator\n\
+         \x20                     proving knowledge of the host public key)\n\
          \x20 pf-wgtunnel client --key FILE --server-pub B64 --server HOST:PORT\n\
          \x20                    [--listen-quic 127.0.0.1:9777] [--listen-data 127.0.0.1:9778]\n\
          \x20                    [--quic-target-port N] [--data-target-port N]"
@@ -95,19 +97,26 @@ fn run() -> Result<(), String> {
         }
         "server" => {
             let key = PathBuf::from(args.need("--key")?);
-            let peers = PathBuf::from(args.need("--peers")?);
+            let peers = args.take("--peers").map(PathBuf::from);
             let listen = args.take_addr("--listen", "0.0.0.0:9777")?;
             let quic = args.take_addr("--quic", "127.0.0.1:9777")?;
             let data = args.take_addr("--data", "127.0.0.1:9778")?;
             args.finish()?;
             let private_key = keys::load_private_key(&key)
                 .map_err(|e| format!("load {}: {e}", key.display()))?;
-            let peers = keys::load_peers(&peers)
-                .map_err(|e| format!("load {}: {e}", peers.display()))?;
+            // No --peers = OPEN gate: learn any initiator proving knowledge of the host key.
+            let (peers, open) = match peers {
+                Some(p) => (
+                    keys::load_peers(&p).map_err(|e| format!("load {}: {e}", p.display()))?,
+                    false,
+                ),
+                None => (Vec::new(), true),
+            };
             server::run_server(server::ServerConfig {
                 listen,
                 private_key,
                 peers,
+                open,
                 quic_target: quic,
                 data_target: data,
             })
