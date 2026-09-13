@@ -164,6 +164,11 @@ pub fn init_file_logging(filter: tracing_subscriber::EnvFilter) {
         crate::log_capture::RingLayer.with_filter(tracing_subscriber::filter::LevelFilter::DEBUG);
     let log_path = service_log_path();
     rotate_if_large(&log_path);
+    // A fresh log starts with a UTF-8 BOM so GBK-locale Notepad auto-detects UTF-8 instead of
+    // rendering non-ASCII lines as mojibake (same rationale as `open_log_handle`).
+    if std::fs::metadata(&log_path).map(|m| m.len() == 0).unwrap_or(true) {
+        let _ = std::fs::write(&log_path, [0xEF, 0xBB, 0xBF]);
+    }
     // `install_global` inits the log bridge with `ignore_crate("wasapi")` (see its doc) and sets
     // the subscriber global — replacing `SubscriberInitExt::init`, which would bridge every crate.
     match std::fs::OpenOptions::new()
@@ -736,6 +741,12 @@ unsafe fn spawn_host(
 /// is owned by the caller (it is inherited by the child and closed there), which is an ownership
 /// obligation, not a safety one — nothing a caller can do here causes UB.
 fn open_log_handle(path: &std::path::Path) -> Result<HANDLE> {
+    // A fresh log starts with a UTF-8 BOM: the host's lines (and the Chinese audio-device names
+    // among them) are UTF-8, and GBK-locale Notepad otherwise auto-detects the file as ANSI and
+    // renders them as mojibake. Best-effort — the CreateFileW below opens the file either way.
+    if std::fs::metadata(path).map(|m| m.len() == 0).unwrap_or(true) {
+        let _ = std::fs::write(path, [0xEF, 0xBB, 0xBF]);
+    }
     let wpath: Vec<u16> = path
         .as_os_str()
         .to_string_lossy()
