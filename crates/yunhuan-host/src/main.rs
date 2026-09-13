@@ -195,6 +195,10 @@ fn main() {
                 )
                 .with(
                     tracing_subscriber::fmt::layer()
+                        // tracing_subscriber emits ANSI colour codes unconditionally unless told
+                        // otherwise; the service supervisor redirects this stderr into host.log,
+                        // where they render as mojibake. Colour only on a real console.
+                        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
                         .with_writer(std::io::stderr)
                         .with_filter(filter),
                 ),
