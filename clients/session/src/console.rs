@@ -170,6 +170,7 @@ pub fn run(target: Option<&str>) -> u8 {
             || "云环云电脑".to_string(),
             |label| format!("云环云电脑 · {label}"),
         ),
+        title_slot: None,
         fullscreen: fullscreen_mode(),
         window_pos: window_pos(),
         // Seeds the loop only — every launch carries its own freshly resolved tier.

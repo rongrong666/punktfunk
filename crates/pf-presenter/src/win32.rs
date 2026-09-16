@@ -18,8 +18,8 @@ use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
-    SM_CXICON, SM_CXSMICON, WM_SETICON,
+    GetSystemMetrics, LoadImageW, SendMessageW, SetPropW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, WM_SETICON,
 };
 
 /// The shared taskbar identity — must stay in sync with the WinUI shell's
@@ -61,6 +61,10 @@ pub(crate) fn stamp_window_icon(window: &sdl3::video::Window) {
             return;
         }
         let module = GetModuleHandleW(std::ptr::null());
+        // Marker for the WinUI shell's group-input mirror hooks: they used to match the old
+        // "云环云电脑 · …" title prefix, but the visible title is now just "主机名 · 分辨率" —
+        // an invisible window property identifies a session window instead.
+        SetPropW(hwnd, w!("YunhuanSession"), 1 as _);
         for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
             let px = GetSystemMetrics(metric);
             // MAKEINTRESOURCE(1): an integer resource ordinal smuggled through the name

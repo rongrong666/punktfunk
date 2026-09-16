@@ -1208,8 +1208,15 @@ mod session_main {
 
         let wg_mode = wg.is_some();
         let fp_learn_addr = record_addr.clone();
+        // The window title is "主机名 · 分辨率" (no brand, no address). When the stored label
+        // is still address-style (manually added / WG host), the host's advertised name —
+        // learned from the Welcome — replaces it live via this slot.
+        let title_slot = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let title_slot_cb = title_slot.clone();
+        let title_label = host_label.clone();
         let opts = pf_presenter::SessionOpts {
-            window_title: format!("云环云电脑 · {title}"),
+            window_title: title,
+            title_slot: Some(title_slot),
             fullscreen,
             window_pos: window_pos(),
             stats_verbosity: stats_tier(&settings),
@@ -1235,6 +1242,17 @@ mod session_main {
                 // Conservative: only an empty/address-style stored name is replaced.
                 if let Some(name) = host_name.as_deref() {
                     trust::learn_name_by_addr(&fp_learn_addr, record_port, name);
+                    // Retitle the window live when its launch-time label is still the raw
+                    // address (the store learn above covers the NEXT launch).
+                    let address_style = title_label.is_empty()
+                        || title_label
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ':' | '[' | ']'));
+                    if address_style {
+                        if let Ok(mut slot) = title_slot_cb.lock() {
+                            *slot = name.to_string();
+                        }
+                    }
                 }
                 // The mode this session actually runs at — the screen wall's tiles request
                 // exactly this resolution later, so previewing never re-flows the host's

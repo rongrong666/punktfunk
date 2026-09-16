@@ -54,6 +54,10 @@ pub type ConnectedFn = Box<dyn FnMut([u8; 32], u16, Option<String>, (u32, u32, u
 
 pub struct SessionOpts {
     pub window_title: String,
+    /// Live title-base override: the session's `on_connected` writes the host's advertised
+    /// display name here when the launch-time label is just the raw address (manually-added /
+    /// WG hosts). The present loop picks it up on its next tick and re-titles the window.
+    pub title_slot: Option<std::sync::Arc<std::sync::Mutex<String>>>,
     /// Start fullscreen (gamescope / `--fullscreen`).
     pub fullscreen: bool,
     /// The window's top-left in desktop coordinates; `None` = centered on the primary
@@ -241,6 +245,10 @@ struct StreamState {
     canceled: bool,
     ready_announced: bool,
     mode_line: String,
+    /// Window title base (host label) — starts as `opts.window_title`, replaced live when the
+    /// host's advertised name arrives via `title_slot`.
+    title_base: String,
+    title_slot: Option<std::sync::Arc<std::sync::Mutex<String>>>,
     /// The settings profile this session resolved with, for the stats overlay's first line
     /// ("which profile am I on?"). `None` = the global defaults, and nothing is shown.
     profile: Option<String>,
@@ -404,6 +412,8 @@ impl StreamState {
         wake: sdl3::event::EventSender,
         priority: PresentPriority,
         native_refresh_hz: u32,
+        title_base: String,
+        title_slot: Option<std::sync::Arc<std::sync::Mutex<String>>>,
     ) -> StreamState {
         let profile = params.profile.clone();
         // The rate we ASKED for, until the Welcome resolves it (`Connected` below). No
@@ -441,6 +451,8 @@ impl StreamState {
             canceled: false,
             ready_announced: false,
             mode_line: String::new(),
+            title_base,
+            title_slot,
             profile,
             latch_grid,
             clock_offset: None,
@@ -788,6 +800,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 events.event_sender(),
                 present_priority,
                 native.refresh_hz,
+                opts.window_title.clone(),
+                opts.title_slot.clone(),
             ))
         }
         ModeCtl::Browse(_) => None,
@@ -1798,6 +1812,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                     events.event_sender(),
                                     present_priority,
                                     native.refresh_hz,
+                                    opts.window_title.clone(),
+                                    opts.title_slot.clone(),
                                 ));
                                 if let Some(o) = overlay.as_mut() {
                                     o.session_phase(SessionPhase::Connecting);
@@ -1865,7 +1881,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     st.source_interval_ns = frame_interval_ns(m.refresh_hz, native.refresh_hz);
                     tracing::info!(mode = %st.mode_line, "connected");
                     window
-                        .set_title(&format!("{} · {}", opts.window_title, st.mode_line))
+                        .set_title(&format!("{} · {}", st.title_base, st.mode_line))
                         .ok();
                     gamepad.attach(c.clone());
                     st.clock_offset = Some(c.clock_offset_shared());
@@ -2045,7 +2061,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     match &mode {
                         ModeCtl::Single(_) => break 'main Some(Outcome::Ended(reason)),
                         ModeCtl::Browse(_) => {
-                            window.set_title(&opts.window_title).ok();
+                            window.set_title(&st.title_base).ok();
                             let canceled = st.canceled;
                             if let Some(st) = stream.take() {
                                 st.shutdown();
@@ -2113,7 +2129,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
         // match-window follower is off (a switch can come from elsewhere, e.g. the
         // YUNHUAN_DEBUG_RECONFIGURE lever, or a host-side corrective rollback).
         if let Some(st) = stream.as_mut() {
-            hud_mode_tick(st, &mut window, &opts.window_title);
+            hud_mode_tick(st, &mut window);
         }
         // --- Match-window (D2): debounced mode-follow ----
         if let Some(persist) = opts.match_window.as_mut() {
@@ -2863,8 +2879,22 @@ fn apply_match_window(
 }
 
 /// Per-iteration HUD/title refresh: follow the live mode slot (updated by any accepted
-/// ack — a follower request, another trigger, or a host-side corrective rollback).
-fn hud_mode_tick(st: &mut StreamState, window: &mut sdl3::video::Window, title_base: &str) {
+/// ack — a follower request, another trigger, or a host-side corrective rollback), and pick
+/// up a title-base update (the host's advertised name learned at connect).
+fn hud_mode_tick(st: &mut StreamState, window: &mut sdl3::video::Window) {
+    if let Some(slot) = &st.title_slot {
+        if let Ok(mut pending) = slot.lock() {
+            if !pending.is_empty() {
+                st.title_base = std::mem::take(&mut *pending);
+                let title = if st.mode_line.is_empty() {
+                    st.title_base.clone()
+                } else {
+                    format!("{} · {}", st.title_base, st.mode_line)
+                };
+                let _ = window.set_title(&title);
+            }
+        }
+    }
     let Some(c) = &st.connector else {
         return;
     };
@@ -2872,7 +2902,7 @@ fn hud_mode_tick(st: &mut StreamState, window: &mut sdl3::video::Window, title_b
     if st.shown_mode.is_some_and(|prev| prev != m) {
         st.mode_line = format!("{}×{}@{}", m.width, m.height, m.refresh_hz);
         tracing::info!(mode = %st.mode_line, "stream mode switched");
-        let _ = window.set_title(&format!("{title_base} · {}", st.mode_line));
+        let _ = window.set_title(&format!("{} · {}", st.title_base, st.mode_line));
         // A switch is a full host-side rebuild of the virtual display and the encoder: the
         // interval the cushion is bounded by can change, and the gap the rebuild leaves is
         // a hole the cadence estimate must re-anchor across rather than slew over.
@@ -3400,6 +3430,8 @@ fn redial(
         events.event_sender(),
         present_priority,
         native_refresh_hz,
+        opts.window_title.clone(),
+        opts.title_slot.clone(),
     ));
 }
 

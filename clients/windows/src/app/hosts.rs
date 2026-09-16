@@ -430,8 +430,8 @@ fn open_control_window(
     };
     let child = crate::spawn::SessionChild::default();
     *ctx.shared.session.lock().unwrap() = child.clone();
-    // The mirror hooks identify the control window by the session's title prefix
-    // ("云环云电脑 · …") — no exact-title bookkeeping needed.
+    // The mirror hooks identify the control window by the presenter's "YunhuanSession"
+    // window property — no title bookkeeping needed.
     ctx.shared.group.lock().unwrap().control_window = Some(key.clone());
     let (c, swr) = (ctx.clone(), set_wall_rev.clone());
     let key2 = key.clone();

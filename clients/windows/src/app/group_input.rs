@@ -41,10 +41,11 @@ pub(crate) struct GroupState {
     /// card face's enter/exit handlers). With 群控 on this makes the grid itself a control
     /// surface: keys/wheel broadcast while the pointer rides any selected tile.
     pub(crate) pointer_tile: Option<String>,
-    /// The open 主控 control window's host id + its exact window title ("云环云电脑 · name").
-    /// With 群控 on, input aimed at that window is mirrored onto every OTHER ticked host —
-    /// the 连连控 "放大主视图同步" behaviour: the control host gets input natively from its
-    /// own session, the mirrors reach the rest.
+    /// The open 主控 control window's host id. The window itself is identified by the
+    /// presenter's "YunhuanSession" window property (its visible title carries no stable
+    /// marker anymore). With 群控 on, input aimed at that window is mirrored onto every
+    /// OTHER ticked host — the 连连控 "放大主视图同步" behaviour: the control host gets
+    /// input natively from its own session, the mirrors reach the rest.
     pub(crate) control_window: Option<String>,
 }
 
@@ -303,7 +304,7 @@ pub(crate) fn mirror_targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
 enum Foreground {
     /// The shell (title "云环云电脑") — grid tiles control via their own reactor handlers.
     Shell,
-    /// The 主控 control session window (its recorded title).
+    /// The 主控 control session window (identified by its "YunhuanSession" window property).
     Control,
     Other,
 }
@@ -326,42 +327,46 @@ fn foreground_title() -> String {
 
 #[cfg(windows)]
 fn foreground() -> Foreground {
+    use windows::Win32::winuser::{GetForegroundWindow, GetPropW};
+    use windows::core::w;
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return Foreground::Other;
+    }
     let title = foreground_title();
     if title == "云环云电脑" {
         return Foreground::Shell;
     }
-    // Session windows are titled "云环云电脑 · …" (the shell is exactly "云环云电脑", matched
-    // above). The session appends the live mode to its title, so this is a PREFIX match.
-    if title.starts_with("云环云电脑 · ") {
+    // Session windows are tagged with the "YunhuanSession" window property (stamped by the
+    // presenter at creation) — the visible title is now just "主机名 · 分辨率", with no
+    // stable prefix to match on.
+    // SAFETY: `hwnd` is the live foreground window; the property name is a static wide literal.
+    if !unsafe { GetPropW(hwnd, w!("YunhuanSession")) }.0.is_null() {
         return Foreground::Control;
     }
     Foreground::Other
 }
 
 /// The control window's CLIENT area in screen coordinates (the session window is all video)
-/// — the pointer mapping reference for mirroring. The window is found by the session's title
-/// prefix (EnumWindows — FindWindowW wants the exact title, and the session appends its live
-/// mode). `None` when no control window exists.
+/// — the pointer mapping reference for mirroring. The window is found by the presenter's
+/// "YunhuanSession" window property (EnumWindows), not its title. `None` when no control
+/// window exists.
 #[cfg(windows)]
 fn control_client_rect() -> Option<(i32, i32, u32, u32)> {
     use windows::Win32::minwindef::LPARAM;
     use windows::Win32::windef::{HWND, POINT, RECT};
-    use windows::Win32::winuser::{ClientToScreen, EnumWindows, GetClientRect, GetWindowTextW};
-    use windows::core::BOOL;
+    use windows::Win32::winuser::{ClientToScreen, EnumWindows, GetClientRect, GetPropW};
+    use windows::core::{w, BOOL};
 
     std::thread_local! {
         static FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     unsafe extern "system" fn walker(hwnd: HWND, _lp: LPARAM) -> BOOL {
-        // SAFETY: GetWindowTextW writes at most buf.len() into our buffer per its contract.
-        unsafe {
-            let mut buf = [0u16; 256];
-            let n = GetWindowTextW(hwnd, &mut buf);
-            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).starts_with("云环云电脑 · ")
-            {
-                FOUND.with(|f| f.set(hwnd.0 as usize));
-                return BOOL(0); // found — stop enumerating
-            }
+        // SAFETY: `hwnd` is a live window handed to the callback by EnumWindows; the property
+        // name is a static wide literal.
+        if !unsafe { GetPropW(hwnd, w!("YunhuanSession")) }.0.is_null() {
+            FOUND.with(|f| f.set(hwnd.0 as usize));
+            return BOOL(0); // found — stop enumerating
         }
         BOOL(1)
     }
