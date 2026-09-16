@@ -752,10 +752,11 @@ themselves within a minute. The service commands need an **elevated** PowerShell
    `punktfunk-host tray status` says whether one is running and where it is installed. See
    [Windows Host → Status tray](/docs/windows-host).
 
-## Windows: "Punktfunk Virtual Display" shows Code 10 in Device Manager
+## Windows: "Yunhuan Virtual Display" shows Code 10 in Device Manager
 
 Sessions end with *"pf-vdisplay driver interface not found"* and Device Manager shows the
-**Punktfunk Virtual Display** device failed with **Code 10** (`STATUS_DEVICE_POWER_FAILURE`).
+**Yunhuan Virtual Display** device (named **Punktfunk Virtual Display** on older installs)
+failed with **Code 10** (`STATUS_DEVICE_POWER_FAILURE`).
 (Installs older than 0.22.2 spell that device name in lower case.)
 
 This means your Windows version is too old. The virtual-display driver requires the **IddCx 1.10**

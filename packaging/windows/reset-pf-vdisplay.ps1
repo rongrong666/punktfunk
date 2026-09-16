@@ -16,16 +16,17 @@
     1. Stop the host service (it holds the driver's control device).
     2. pnputil /remove-device the GHOST (Status != OK = not-present) punktfunk virtual-monitor nodes
        that accumulated - the root of the slot exhaustion.
-    3. Disable + Enable the pf-vdisplay adapter (ROOT\DISPLAY\*, "Punktfunk Virtual Display") to
-       reload the IddCx driver instance and reset its monitor list. (Restart-PnpDevice does NOT exist
-       on this box's PowerShell, so we disable+enable explicitly.)
+    3. Disable + Enable the pf-vdisplay adapter (ROOT\DISPLAY\*, "(Punktfunk|Yunhuan) Virtual
+       Display") to reload the IddCx driver instance and reset its monitor list.
+       (Restart-PnpDevice does NOT exist on this box's PowerShell, so we disable+enable explicitly.)
     4. Restart the host service.
   Avoids a reboot on purpose (this box boots to Proxmox).
 
 .PARAMETER Service     Host service name. Default PunktfunkHost.
-.PARAMETER AdapterName FriendlyName substring of the IddCx adapter to cycle. Default "Punktfunk
-                       Virtual Display" (NOT SudoVDA's "SudoMaker Virtual Display Adapter").
-.PARAMETER GhostMatch  FriendlyName substring of the virtual monitors to reap. Default "Punktfunk".
+.PARAMETER AdapterName FriendlyName match of the IddCx adapter to cycle. Default matches both the
+                       old "Punktfunk Virtual Display" (INF description) and the renamed
+                       "Yunhuan Virtual Display" (NOT SudoVDA's "SudoMaker Virtual Display Adapter").
+.PARAMETER GhostMatch  FriendlyName match of the virtual monitors to reap. Default matches both brands.
 .PARAMETER KeepGhosts  Skip the ghost-node cleanup; only cycle the adapter.
 .PARAMETER NoHost      Don't stop/start the host service (just reset the driver) - used by
                        redeploy-pf-vdisplay.ps1, which manages the service itself.
@@ -41,8 +42,8 @@
 [CmdletBinding()]
 param(
     [string]$Service     = 'PunktfunkHost',
-    [string]$AdapterName = 'Punktfunk Virtual Display',
-    [string]$GhostMatch  = 'Punktfunk',
+    [string]$AdapterName = '(Punktfunk|Yunhuan) Virtual Display',
+    [string]$GhostMatch  = '(Punktfunk|Yunhuan)',
     [switch]$KeepGhosts,
     [switch]$NoHost,
     [switch]$Verify,

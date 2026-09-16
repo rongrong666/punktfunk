@@ -220,8 +220,9 @@ enum AdapterCycle {
 ///
 /// Best-effort + bounded (~6 s inside the script).
 fn reload_vdisplay_adapter() -> AdapterCycle {
-    // Mirrors reset-pf-vdisplay.ps1's Get-PfAdapter selector ('punktfunk Virtual Display' is the INF
-    // device description — locale-invariant). Same spawn shape as `reap_ghost_monitors` above; the
+    // Mirrors reset-pf-vdisplay.ps1's Get-PfAdapter selector (the FriendlyName is the INF
+    // device description on old installs, the renamed value on new ones — match both brands;
+    // either is locale-invariant). Same spawn shape as `reap_ghost_monitors` above; the
     // reported tokens are ours, so parsing them is locale-invariant too.
     //
     // The selector prefers LIVE devnodes: `Get-PnpDevice` also lists not-present PHANTOMS (an
@@ -250,7 +251,7 @@ fn reload_vdisplay_adapter() -> AdapterCycle {
     // /restart-device exit code the old script threw away (3010 = needs a reboot, which is its own
     // diagnosis).
     const CYCLE_PS: &str = "$ErrorActionPreference='SilentlyContinue'; \
-        $all = @(Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -match 'punktfunk Virtual Display' }); \
+        $all = @(Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -match '(Punktfunk|Yunhuan) Virtual Display' }); \
         if ($all.Count -eq 0) { Write-Output 'ABSENT'; exit }; \
         $live = @($all | Where-Object { $_.Present -or $_.Status -ne 'Unknown' } | Sort-Object { $_.Status -ne 'OK' }); \
         if ($live.Count -eq 0) { Write-Output ('REFUSED only phantom (not-present) adapter devnodes remain (' + $all.Count + ') - the device node itself is gone and no reload can revive it; reinstalling the host re-creates it'); exit }; \

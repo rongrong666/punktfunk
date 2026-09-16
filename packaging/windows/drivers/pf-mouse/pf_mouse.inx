@@ -72,8 +72,8 @@ ServiceBinary="%13%\pf_mouse.dll"
 pf_mouse.dll
 
 [Strings]
-ProviderString     ="Punktfunk"
-ManufacturerString ="Punktfunk"
+ProviderString     ="Yunhuan"
+ManufacturerString ="Yunhuan"
 ClassName          ="HID device"
-Disk_Description   ="Punktfunk Mouse Installation Disk"
-DeviceDesc         ="Punktfunk Virtual Mouse"
+Disk_Description   ="Yunhuan Mouse Installation Disk"
+DeviceDesc         ="Yunhuan Virtual Mouse"

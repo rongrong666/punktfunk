@@ -414,7 +414,27 @@ fn install_pf_vdisplay(dir: &Path) -> Result<()> {
     } else {
         eprintln!("warning: pnputil /add-driver /install failed (driver may not have installed)");
     }
+    // Device Manager's adapter name comes from the signed INF's DeviceName ("Punktfunk
+    // Virtual Display") — the catalog-signed driver package can't be edited without a WDK
+    // rebuild + re-sign. Override the DISPLAYED name on the devnode instead: Device Manager
+    // prefers a FriendlyName value over the INF description.
+    rename_vdisplay_adapter();
     Ok(())
+}
+
+/// Point every `ROOT\pf_vdisplay` devnode's FriendlyName at the current brand — the rename
+/// "Punktfunk Virtual Display" → "Yunhuan Virtual Display" without touching the signed
+/// driver package. Idempotent; a no-op while no devnode exists.
+fn rename_vdisplay_adapter() {
+    let ps = std::env::var("SystemRoot")
+        .map(|r| format!(r"{r}\System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .unwrap_or_else(|_| "powershell.exe".to_string());
+    let script = "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Enum\\ROOT\\pf_vdisplay' -ErrorAction SilentlyContinue | ForEach-Object { New-ItemProperty -Path $_.PSPath -Name FriendlyName -Value 'Yunhuan Virtual Display' -PropertyType String -Force | Out-Null }";
+    if run_quiet(&ps, &["-NoProfile", "-NonInteractive", "-Command", script]) {
+        println!("renamed pf-vdisplay adapter to 'Yunhuan Virtual Display' (FriendlyName)");
+    } else {
+        eprintln!("warning: pf-vdisplay adapter rename (FriendlyName) failed");
+    }
 }
 
 fn install_gamepad(dir: &Path) -> Result<()> {
@@ -671,7 +691,9 @@ fn pf_vdisplay_present() -> bool {
         &["/enum-devices", "/connected", "/class", "Display"],
     )
     .to_ascii_lowercase();
-    lo.contains("pf_vdisplay") || lo.contains("punktfunk virtual display")
+    lo.contains("pf_vdisplay")
+        || lo.contains("punktfunk virtual display")
+        || lo.contains("yunhuan virtual display")
 }
 
 /// Read `Class` + `ClassGuid` from an INF so the node matches the shipped driver; falls back to Display.
