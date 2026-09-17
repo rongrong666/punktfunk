@@ -262,9 +262,16 @@ impl ConnectPlan {
             args.push("--wg-relay-listen".into());
             args.push(format!("{lq}:{ld}"));
         }
-        if let Some(fp) = &self.host.fp_hex {
-            args.push("--fp".into());
-            args.push(fp.clone());
+        // WG mode pins NOTHING on the TLS layer: the tunnel handshake (server_pub) already
+        // authenticates the host, and the record's fp is REFRESHED from every connect's
+        // Welcome — so after a host reinstall (new WG key, new cert) a stored pin is the
+        // old install's fingerprint and would reject the very host the tunnel just
+        // authenticated. The session's compat path applies the same rule.
+        if self.host.wg.is_none() {
+            if let Some(fp) = &self.host.fp_hex {
+                args.push("--fp".into());
+                args.push(fp.clone());
+            }
         }
         if let Some(launch) = &self.launch {
             args.push("--launch".into());
@@ -983,6 +990,39 @@ mod tests {
         let args = plan.session_args();
         let i = args.iter().position(|a| a == "--profile").unwrap();
         assert_eq!(args[i + 1], "");
+    }
+
+    /// A WG host authenticates by the tunnel handshake, so its argv must NOT carry the stored
+    /// `--fp`: that pin is refreshed from every connect's Welcome, and after a host reinstall
+    /// it is the old install's fingerprint — passing it would reject the very host the tunnel
+    /// just authenticated (the 2026-09 self-poisoning k3 hit).
+    #[test]
+    fn wg_session_args_carry_no_fp_pin() {
+        let mut h = host(
+            "Cloud",
+            "203.0.113.10",
+            "11111111-2222-4333-8444-555555555555",
+            &"b".repeat(64),
+        );
+        h.wg = Some(crate::trust::WgPeer {
+            server_pub: "server=".into(),
+            client_priv: "client=".into(),
+        });
+        let plan = ConnectPlan {
+            host: HostTarget::from(&h),
+            launch: None,
+            profile: None,
+            profile_override: None,
+            settings: Settings::default(),
+            wake: false,
+            connect_timeout_secs: None,
+            tofu: false,
+            clipboard: false,
+            wg_relay_ports: Some((9777, 9778)),
+        };
+        let args = plan.session_args();
+        assert!(!args.iter().any(|a| a == "--fp"), "wg argv: {args:?}");
+        assert!(args.windows(2).any(|w| w == ["--wg-server-pub", "server="]));
     }
 
     /// The §3 security rules, in the layer that owns them: an unknown host is a prompt, a

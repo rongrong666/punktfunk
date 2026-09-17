@@ -295,7 +295,14 @@ pub(crate) fn start_tile(
         decoder: "software".into(),
         launch: None,
         vulkan: None,
-        pin: trust::parse_hex32(&host.fp_hex),
+        // WG tiles pin nothing: the tunnel handshake authenticates the host, and the stored
+        // fp is refreshed from every connect's Welcome (below) — after a host reinstall it is
+        // the OLD install's fingerprint and would reject the tile outright.
+        pin: if host.wg.is_some() {
+            None
+        } else {
+            trust::parse_hex32(&host.fp_hex)
+        },
         identity,
         connect_timeout: Duration::from_secs(10),
         force_software: Arc::new(AtomicBool::new(false)),

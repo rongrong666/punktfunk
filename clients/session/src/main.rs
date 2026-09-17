@@ -1178,12 +1178,18 @@ mod session_main {
             (addr.clone(), port)
         };
         let known_host = known.find_by_addr(&record_addr, record_port);
-        let pin = arg_value("--fp")
-            .as_deref()
-            .and_then(trust::parse_hex32)
-            .or_else(|| known_host.and_then(|h| trust::parse_hex32(&h.fp_hex)));
+        let explicit_fp = arg_value("--fp").as_deref().and_then(trust::parse_hex32);
         // WG mode needs no pin: the tunnel handshake itself authenticates both peers, and the
         // host's TLS fingerprint is learned from the session's own Welcome (see on_connected).
+        // Worse, a STORED pin is poisonous here: it is the fingerprint some EARLIER install of
+        // this host learned, so after a host reset/reinstall (new WG key AND new TLS cert) the
+        // stale record would reject the very host the tunnel just authenticated — the session
+        // self-poisons its trust store. WG sessions therefore honor only an explicit --fp.
+        let pin = if wg.is_some() {
+            explicit_fp
+        } else {
+            explicit_fp.or_else(|| known_host.and_then(|h| trust::parse_hex32(&h.fp_hex)))
+        };
         if pin.is_none() && wg.is_none() {
             json_line(
                 "error",
