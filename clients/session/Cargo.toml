@@ -61,6 +61,19 @@ log = "0.4"
 # modules landed in src/ once (b0ea1e6b) and dragging its dependencies in behind it is what let
 # the wrong `main.rs` build and ship as `punktfunk-session`.
 
+# `--wall-frames` embedded mode (Windows only): per-tile decoded frames go into a named
+# shared-memory mapping plus an auto-reset event (CreateFileMappingW / MapViewOfFile /
+# CreateEventW) so the partner app (k3) can render the wall inside its own window.
+# Win32_Security is pulled only for the SECURITY_ATTRIBUTES type in those signatures —
+# every call passes null (default security). Same windows-sys version as pf-presenter.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
 # Embeds the app icon as an exe resource (build.rs) — Windows hosts only (rc.exe from
 # the SDK); same pattern as clients/windows.
 [target.'cfg(windows)'.build-dependencies]

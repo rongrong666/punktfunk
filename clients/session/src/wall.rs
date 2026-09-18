@@ -16,6 +16,12 @@
 //! single mode `{"tile":N,"control":true}` when a tile becomes the control target plus
 //! `{"control":"off"}` when Esc drops the selection. Exit codes are the session binary's:
 //! 0 clean, 2 nothing ever connected.
+//!
+//! `--wall-frames <prefix>` switches the wall to EMBEDDED mode (see `wall_frames.rs`): no
+//! SDL window, each tile's frames go to a named shared-memory mapping, and input arrives as
+//! JSON lines on stdin — built so the partner app (k3) renders the wall inside its own
+//! desktop window. Tile startup (relays, sessions) is shared with the windowed wall; only
+//! the presentation/input loop differs.
 
 #![cfg(any(target_os = "linux", windows))]
 
@@ -141,23 +147,35 @@ fn spawn_relay(host: &WallHost, wg: &WallWg) -> Result<(), String> {
 }
 
 /// One tile's live state: the session handle plus flags the render loop maintains.
-struct Tile {
-    handle: SessionHandle,
+/// `pub(crate)` fields: the embedded-mode loop (`wall_frames.rs`) drives the same struct.
+pub(crate) struct Tile {
+    pub(crate) handle: SessionHandle,
     /// The host's REAL address (not the loopback relay) — what the trust store keys on when
     /// the Connected event teaches us its fingerprint / display name.
     addr: String,
     port: u16,
     wg_mode: bool,
+    /// The stream resolution this tile REQUESTED (evened), which the embedded mode sizes
+    /// its shared-memory mapping from — the admitted mode can differ, so it is only a
+    /// capacity hint, never assumed equal to the real frame size.
+    pub(crate) req_w: u32,
+    pub(crate) req_h: u32,
     /// The input channel, stored when Connected lands — `send_input` is how the wall's
     /// single/broadcast control reaches this host.
-    connector: Option<Arc<NativeClient>>,
+    pub(crate) connector: Option<Arc<NativeClient>>,
     connected: bool,
-    dead: bool,
+    pub(crate) dead: bool,
 }
 
-/// Run the wall. Blocks until the window closes or every tile has ended; returns the
-/// process exit code.
-pub(crate) fn run(spec_path: &str) -> u8 {
+/// Run the wall. Blocks until the window closes (windowed mode) / stdin closes or every
+/// tile has ended (embedded `--wall-frames` mode); returns the process exit code.
+pub(crate) fn run(spec_path: &str, frames_prefix: Option<String>) -> u8 {
+    // Embedded mode is implemented on Windows only — fail loudly elsewhere rather than
+    // pretending a windowed wall is what the caller asked for.
+    if frames_prefix.is_some() && !cfg!(windows) {
+        session_main::json_line("error", "wall-frames unsupported on this platform", None);
+        return EXIT_CONNECT_FAILED;
+    }
     let spec: WallSpec = match std::fs::read_to_string(spec_path)
         .map_err(|e| format!("{e}"))
         .and_then(|text| serde_json::from_str::<WallSpec>(&text).map_err(|e| format!("{e}")))
@@ -181,6 +199,24 @@ pub(crate) fn run(spec_path: &str) -> u8 {
         }
     };
 
+    let tiles = spawn_tiles(&spec, &identity);
+    if tiles.is_empty() {
+        session_main::json_line("error", "no wall tile could be started", None);
+        return EXIT_CONNECT_FAILED;
+    }
+
+    match frames_prefix {
+        // Embedded: headless, frames to shared memory, input from stdin. The spec's
+        // `input` routing is ignored — k3 decides where each gesture lands.
+        Some(prefix) => crate::wall_frames::run(tiles, &prefix),
+        None => render_loop(tiles, InputMode::parse(&spec.input)),
+    }
+}
+
+/// Relay + session startup for every spec host — the shared front half of both wall loops
+/// (windowed and embedded). A tile whose relay or pin check fails is reported on stdout and
+/// skipped, never fatal to the batch.
+fn spawn_tiles(spec: &WallSpec, identity: &(String, String)) -> Vec<Tile> {
     // Spin up every tile's relay first, THEN its session: the handshake's data-plane
     // target derives from the dial port, so only the relay has to exist before connect.
     let mut tiles: Vec<Tile> = Vec::new();
@@ -207,14 +243,15 @@ pub(crate) fn run(spec_path: &str) -> u8 {
             );
             continue;
         }
+        let (req_w, req_h) = (host.width.max(2) & !1, host.height.max(2) & !1);
         let params = SessionParams {
             host: dial_addr,
             port: dial_port,
             // The tile's request: the cell's pixel size at a wall-friendly 30 Hz. The
             // host renders no larger than asked, which is what makes N streams cheap.
             mode: Mode {
-                width: host.width.max(2) & !1,
-                height: host.height.max(2) & !1,
+                width: req_w,
+                height: req_h,
                 refresh_hz: 30,
             },
             compositor: CompositorPref::Auto,
@@ -256,17 +293,14 @@ pub(crate) fn run(spec_path: &str) -> u8 {
             addr: host.addr.clone(),
             port: host.port,
             wg_mode: host.wg.is_some(),
+            req_w,
+            req_h,
             connector: None,
             connected: false,
             dead: false,
         });
     }
-    if tiles.is_empty() {
-        session_main::json_line("error", "no wall tile could be started", None);
-        return EXIT_CONNECT_FAILED;
-    }
-
-    render_loop(tiles, InputMode::parse(&spec.input))
+    tiles
 }
 
 /// The SDL canvas loop: pump window events, drain every tile's event + frame channels,
@@ -466,49 +500,7 @@ fn render_loop(mut tiles: Vec<Tile>, mode: InputMode) -> u8 {
         let mut live = 0;
         for (i, tile) in tiles.iter_mut().enumerate() {
             while let Ok(ev) = tile.handle.events.try_recv() {
-                match ev {
-                    SessionEvent::Connected {
-                        connector,
-                        fingerprint,
-                        ..
-                    } => {
-                        tile.connected = true;
-                        ever_connected = true;
-                        // Learn what the Welcome taught us, like the single-session binary
-                        // does: a WG tile's TLS fingerprint (its record was saved pin-less)
-                        // and the host's display name (only replacing an empty/address-style
-                        // stored name).
-                        if tile.wg_mode {
-                            trust::learn_fp_by_addr(&tile.addr, tile.port, &trust::hex(&fingerprint));
-                        }
-                        if let Some(name) = connector.host_name() {
-                            trust::learn_name_by_addr(&tile.addr, tile.port, name);
-                        }
-                        // The input channel for single/broadcast control.
-                        tile.connector = Some(connector);
-                        println!("{{\"tile\":{i},\"ready\":true}}");
-                        if !announced_ready {
-                            announced_ready = true;
-                            println!("{{\"ready\":true}}");
-                        }
-                    }
-                    SessionEvent::Failed { msg, .. } => {
-                        println!("{{\"tile\":{i},\"error\":{}}}", json_string(&msg));
-                        tile.dead = true;
-                    }
-                    SessionEvent::Ended(reason) => {
-                        let msg = reason.unwrap_or_else(|| "会话已结束".into());
-                        println!("{{\"tile\":{i},\"ended\":{}}}", json_string(&msg));
-                        tile.dead = true;
-                    }
-                    // A wall tile streams software-only — the fallback retry belongs to
-                    // the single-session presenter; report and stop this tile.
-                    SessionEvent::CodecFallback { msg, .. } => {
-                        println!("{{\"tile\":{i},\"error\":{}}}", json_string(&msg));
-                        tile.dead = true;
-                    }
-                    _ => {}
-                }
+                on_tile_event(tile, i, ev, &mut ever_connected, &mut announced_ready);
             }
             if !tile.dead {
                 live += 1;
@@ -613,6 +605,62 @@ fn render_loop(mut tiles: Vec<Tile>, mode: InputMode) -> u8 {
     }
 }
 
+/// Fold one tile event into the stdout contract lines + tile flags — THE SessionEvent
+/// handling, shared by the windowed and embedded loops (ready/error/ended lines, trust
+/// learning, the input-connector hand-off). Sets `ever_connected` and prints the one-shot
+/// global `{"ready":true}` on the first connect.
+pub(crate) fn on_tile_event(
+    tile: &mut Tile,
+    i: usize,
+    ev: SessionEvent,
+    ever_connected: &mut bool,
+    announced_ready: &mut bool,
+) {
+    match ev {
+        SessionEvent::Connected {
+            connector,
+            fingerprint,
+            ..
+        } => {
+            tile.connected = true;
+            *ever_connected = true;
+            // Learn what the Welcome taught us, like the single-session binary
+            // does: a WG tile's TLS fingerprint (its record was saved pin-less)
+            // and the host's display name (only replacing an empty/address-style
+            // stored name).
+            if tile.wg_mode {
+                trust::learn_fp_by_addr(&tile.addr, tile.port, &trust::hex(&fingerprint));
+            }
+            if let Some(name) = connector.host_name() {
+                trust::learn_name_by_addr(&tile.addr, tile.port, name);
+            }
+            // The input channel for single/broadcast control.
+            tile.connector = Some(connector);
+            println!("{{\"tile\":{i},\"ready\":true}}");
+            if !*announced_ready {
+                *announced_ready = true;
+                println!("{{\"ready\":true}}");
+            }
+        }
+        SessionEvent::Failed { msg, .. } => {
+            println!("{{\"tile\":{i},\"error\":{}}}", json_string(&msg));
+            tile.dead = true;
+        }
+        SessionEvent::Ended(reason) => {
+            let msg = reason.unwrap_or_else(|| "会话已结束".into());
+            println!("{{\"tile\":{i},\"ended\":{}}}", json_string(&msg));
+            tile.dead = true;
+        }
+        // A wall tile streams software-only — the fallback retry belongs to
+        // the single-session presenter; report and stop this tile.
+        SessionEvent::CodecFallback { msg, .. } => {
+            println!("{{\"tile\":{i},\"error\":{}}}", json_string(&msg));
+            tile.dead = true;
+        }
+        _ => {}
+    }
+}
+
 /// Nearly-square grid for N tiles (same rule as the shell's multi-window wall).
 fn grid_dims(n: usize) -> (usize, usize) {
     let cols = (n as f64).sqrt().ceil() as usize;
@@ -683,7 +731,7 @@ fn point_to_frame(
 /// Queue one input event onto a tile's host. Silently dropped when the tile is dead or has
 /// no connector yet (still connecting) — and a failed send is ignored like the GUI's group
 /// control does: one wedged host must not stall the wall.
-fn send_ev(tile: &Tile, kind: InputKind, code: u32, x: i32, y: i32, flags: u32) {
+pub(crate) fn send_ev(tile: &Tile, kind: InputKind, code: u32, x: i32, y: i32, flags: u32) {
     if tile.dead {
         return;
     }
@@ -741,13 +789,13 @@ fn wire_button(btn: sdl3::mouse::MouseButton) -> Option<u32> {
 /// `MouseMoveAbs`'s flags: the frame extent packed as `(fw << 16) | fh`. The host
 /// normalizes x/w, y/h against it — that is what makes one broadcast point land correctly
 /// on N hosts of different resolutions.
-fn move_flags(fw: u32, fh: u32) -> u32 {
+pub(crate) fn move_flags(fw: u32, fh: u32) -> u32 {
     ((fw & 0xffff) << 16) | (fh & 0xffff)
 }
 
 /// Minimal JSON string literal escaping for the tile `ended` line (the reason is a
 /// host-supplied sentence).
-fn json_string(s: &str) -> String {
+pub(crate) fn json_string(s: &str) -> String {
     let escaped: String = s
         .chars()
         .flat_map(|c| match c {

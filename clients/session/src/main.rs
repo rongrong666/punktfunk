@@ -26,6 +26,8 @@ mod console;
 mod ring_layer;
 #[cfg(any(target_os = "linux", windows))]
 mod wall;
+#[cfg(any(target_os = "linux", windows))]
+mod wall_frames;
 
 /// Loopback ports the in-process WireGuard relay listens on in WG mode (the session then
 /// dials these instead of the real host). The spawner picks a free pair per session (so a
@@ -989,14 +991,21 @@ mod session_main {
         // `--wall-spec <path>`: the screen wall — one window tiling N streams (the shell
         // writes the spec: hosts, pins/WG credentials, per-tile relay pairs and cell
         // resolutions). No store reads of its own beyond the client identity.
+        // `--wall-frames <prefix>` alongside it switches to the embedded/headless mode
+        // (frames to named shared memory, input from stdin — the k3 integration).
         if let Some(spec_path) = arg_value("--wall-spec") {
-            return crate::wall::run(&spec_path);
+            return crate::wall::run(&spec_path, arg_value("--wall-frames"));
+        }
+        if arg_value("--wall-frames").is_some() {
+            json_line("error", "--wall-frames needs --wall-spec", None);
+            return EXIT_CONNECT_FAILED;
         }
         let Some(target) = arg_value("--connect") else {
             eprintln!(
                 "usage: yunhuan-session --connect host[:port] [--fp HEX] [--launch id] [--profile REF] [--fullscreen]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--json-status]\n\
                  \x20      punktfunk-session --pair <PIN> --connect host[:port] [--name LABEL]\n\
+                 \x20      punktfunk-session --wall-spec spec.json [--wall-frames SHM-PREFIX]\n\
                  \n\
                  Streams from a paired punktfunk host in a Vulkan window. --browse opens the\n\
                  gamepad console instead: bare --browse is the host list (discovery, PIN\n\
