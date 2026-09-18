@@ -646,7 +646,7 @@ pub(crate) fn run(spec: crate::wall::WallSpec, identity: (String, String), prefi
                 if let Some(mut old) = slot.take() {
                     stop_tile(&mut old);
                 }
-                match spawn_tile(&spec.hosts[i], spec.bitrate_kbps, identity) {
+                match spawn_tile(&spec.hosts[i], spec.bitrate_kbps, crate::wall::validated_fps(spec.fps), identity) {
                     Ok(new_tile) => {
                         *slot = Some(new_tile);
                         *parked = parked.saturating_sub(1);
@@ -697,7 +697,7 @@ pub(crate) fn run(spec: crate::wall::WallSpec, identity: (String, String), prefi
     // Spawn every tile into its spec-indexed slot.
     let mut slots: Vec<Option<Tile>> = Vec::with_capacity(n);
     for (i, host) in spec.hosts.iter().enumerate() {
-        match spawn_tile(host, spec.bitrate_kbps, &identity) {
+        match spawn_tile(host, spec.bitrate_kbps, crate::wall::validated_fps(spec.fps), &identity) {
             Ok(tile) => slots.push(Some(tile)),
             Err(e) => {
                 println!("{{\"tile\":{i},\"error\":{}}}", json_string(&e));

@@ -72,6 +72,11 @@ pub(crate) struct WallSpec {
     /// Per-tile bitrate ceiling (the shell resolves it from the user's setting).
     #[serde(default = "default_bitrate")]
     pub(crate) bitrate_kbps: u32,
+    /// Per-tile frame-rate request. Default 30; a preview wall reads fine at 15 and decodes
+    /// for roughly half the CPU. Out-of-range values degrade to 30 with a warning — a typo
+    /// must not produce a nonsense mode request.
+    #[serde(default = "default_fps")]
+    pub(crate) fps: u32,
     /// Input routing: "off" (preview only, the default) | "single" (left-click picks one
     /// control target) | "broadcast" (every gesture lands on every live tile). Unknown
     /// values degrade to off — a typo must not turn a wall into an unintended broadcast.
@@ -109,6 +114,22 @@ impl InputMode {
 
 fn default_bitrate() -> u32 {
     6_000
+}
+
+fn default_fps() -> u32 {
+    30
+}
+
+/// The spec's fps, sanity-clamped: 1–120 is requestable (the host caps sub-24 requests at
+/// its EDID floor — the GUI wall's 5/10/15 picker rides the same path), anything else is a
+/// typo and falls back to the default.
+pub(crate) fn validated_fps(v: u32) -> u32 {
+    if (1..=120).contains(&v) {
+        v
+    } else {
+        tracing::warn!("wall fps {v} out of range (1..=120) — using 30");
+        30
+    }
 }
 
 /// Start one tile's in-process WG relay on its own loopback pair. Mirrors the single-
@@ -232,6 +253,7 @@ pub(crate) fn run(spec_path: &str, frames_prefix: Option<String>) -> u8 {
 pub(crate) fn spawn_tile(
     host: &WallHost,
     bitrate_kbps: u32,
+    fps: u32,
     identity: &(String, String),
 ) -> Result<Tile, String> {
     // Spin up the tile's relay first, THEN its session: the handshake's data-plane
@@ -261,12 +283,13 @@ pub(crate) fn spawn_tile(
     let params = SessionParams {
         host: dial_addr,
         port: dial_port,
-        // The tile's request: the cell's pixel size at a wall-friendly 30 Hz. The
-        // host renders no larger than asked, which is what makes N streams cheap.
+        // The tile's request: the spec's resolution at the wall's frame rate (30 Hz
+        // default, lower saves decode CPU). The host renders no larger than asked,
+        // which is what makes N streams cheap.
         mode: Mode {
             width: host.width.max(2) & !1,
             height: host.height.max(2) & !1,
-            refresh_hz: 30,
+            refresh_hz: fps,
         },
         compositor: CompositorPref::Auto,
         gamepad: GamepadPref::Auto,
@@ -322,7 +345,7 @@ pub(crate) fn spawn_tile(
 fn spawn_tiles(spec: &WallSpec, identity: &(String, String)) -> Vec<Tile> {
     let mut tiles: Vec<Tile> = Vec::new();
     for (i, host) in spec.hosts.iter().enumerate() {
-        match spawn_tile(host, spec.bitrate_kbps, identity) {
+        match spawn_tile(host, spec.bitrate_kbps, validated_fps(spec.fps), identity) {
             Ok(tile) => tiles.push(tile),
             Err(e) => println!("{{\"tile\":{i},\"error\":{}}}", json_string(&e)),
         }
@@ -838,7 +861,20 @@ pub(crate) fn json_string(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputMode, cell_content, grid_dims, json_string, move_flags, point_to_frame, tile_at};
+    use super::{InputMode, cell_content, grid_dims, json_string, move_flags, point_to_frame, tile_at, validated_fps};
+
+    /// The spec's fps rides per tile; a typo degrades to the 30 Hz default rather than a
+    /// nonsense mode request.
+    #[test]
+    fn wall_fps_validates() {
+        assert_eq!(validated_fps(30), 30);
+        assert_eq!(validated_fps(15), 15);
+        assert_eq!(validated_fps(1), 1);
+        assert_eq!(validated_fps(120), 120);
+        for bad in [0, 121, u32::MAX] {
+            assert_eq!(validated_fps(bad), 30, "fps {bad}");
+        }
+    }
 
     #[test]
     fn the_grid_stays_nearly_square() {
