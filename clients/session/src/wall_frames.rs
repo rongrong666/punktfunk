@@ -14,14 +14,20 @@
 //! Like the render loop, only the NEWEST frame is written (channels drain to their tail).
 //!
 //! Stdin contract (one JSON object per line, see [`proto::parse_stdin_line`]): `move` /
-//! `button` / `wheel` / `key` at `tile` N, or `tile:-1` broadcasting to every live tile. A
-//! malformed line is a stdout `{"warn": …}` and never fatal. stdin EOF means the parent
-//! went away — the wall exits with the session binary's usual codes (0 once any tile
-//! connected, else 2).
+//! `button` / `wheel` / `key` at `tile` N, or `tile:-1` broadcasting to every live tile;
+//! plus the control verbs `close` / `open` at a CONCRETE tile N for k3's master-session
+//! takeover — `close` stops the tile's session AND its WG relay (both joined, so the
+//! host-side session slot and the loopback port pair are verifiably free when the
+//! `{"tile":N,"ended":"closed by operator"}` line lands), `open` respawns the tile from
+//! its spec entry into the SAME mapping/event names. A closed tile takes no input and is
+//! excluded from broadcasts. A malformed line is a stdout `{"warn": …}` and never fatal.
+//! stdin EOF means the parent went away — the wall exits with the session binary's usual
+//! codes (0 once any tile connected, else 2).
 
 #![cfg(any(target_os = "linux", windows))]
 
 use crate::session_main::EXIT_CONNECT_FAILED;
+#[cfg(windows)]
 use crate::wall::Tile;
 
 /// The platform-neutral core: frame layout, seqlock writer, stdin parsing and dispatch
@@ -156,6 +162,12 @@ pub(crate) mod proto {
         /// Windows VK code, sent as-is (k3 is on Windows and has VKs natively) — no
         /// scancode translation, flags stay 0 like the wall's keymap path.
         Key { tile: i32, vk: u32, down: bool },
+        /// Operator close (k3's master-session takeover): stop the tile's session + relay.
+        /// Control, not input — [`resolve`] maps it to nothing; the loop acts on it.
+        Close { tile: i32 },
+        /// Operator reopen: respawn the tile from its spec entry. Same control-only
+        /// treatment as [`StdinCmd::Close`].
+        Open { tile: i32 },
     }
 
     impl StdinCmd {
@@ -164,7 +176,9 @@ pub(crate) mod proto {
                 Self::Move { tile, .. }
                 | Self::Button { tile, .. }
                 | Self::Wheel { tile, .. }
-                | Self::Key { tile, .. } => *tile,
+                | Self::Key { tile, .. }
+                | Self::Close { tile }
+                | Self::Open { tile } => *tile,
             }
         }
     }
@@ -253,16 +267,57 @@ pub(crate) mod proto {
                     down: down_field()?,
                 })
             }
+            Some("close") => {
+                // Close/open steer ONE tile's lifecycle; broadcasting them makes no sense.
+                if tile == -1 {
+                    return Err(
+                        "close needs a concrete tile (-1 broadcast not allowed)".to_string()
+                    );
+                }
+                Ok(StdinCmd::Close { tile })
+            }
+            Some("open") => {
+                if tile == -1 {
+                    return Err("open needs a concrete tile (-1 broadcast not allowed)".to_string());
+                }
+                Ok(StdinCmd::Open { tile })
+            }
             Some(other) => Err(format!("unknown type {other:?}")),
             None => Err("missing string \"type\"".to_string()),
         }
     }
 
-    /// Per-tile dispatch context for [`resolve`]: `alive` = session not dead; `frame` = the
-    /// tile's current frame size, which absolute moves need as their coordinate space.
+    /// Per-tile dispatch context for [`resolve`]: `alive` = session not dead AND not
+    /// operator-closed; `frame` = the tile's current frame size, which absolute moves need
+    /// as their coordinate space.
     pub(crate) struct Sink {
         pub(crate) alive: bool,
         pub(crate) frame: Option<(u32, u32)>,
+    }
+
+    /// A tile slot's lifecycle state, as the close/open verbs see it. Pure decision data —
+    /// the loop maps its `Option<Tile>` onto this before consulting [`close_acts`] /
+    /// [`open_respawns`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum SlotState {
+        /// Session running or connecting.
+        Live,
+        /// Session ended/failed on its own — nothing to stop, but reopenable.
+        Dead,
+        /// Closed by the operator (or never spawned successfully) — reopenable.
+        Closed,
+    }
+
+    /// `close` is idempotent: only a LIVE tile owns a session/relay to stop; dead and
+    /// already-closed tiles are silent no-ops (the ended/error line already went out).
+    pub(crate) fn close_acts(state: SlotState) -> bool {
+        state == SlotState::Live
+    }
+
+    /// `open` respawns anything not live — a naturally-ended tile recovers the same way an
+    /// operator-closed one does. A live tile is a no-op (the loop warns).
+    pub(crate) fn open_respawns(state: SlotState) -> bool {
+        state != SlotState::Live
     }
 
     /// Map one stdin command onto concrete wire events as `(tile index, InputEvent)` pairs.
@@ -270,8 +325,9 @@ pub(crate) mod proto {
     /// sender's basis into each tile's own frame (mixed-resolution hosts each map their
     /// own), or passes the coordinates through unchanged when no basis came along. A tile
     /// without a frame yet drops moves — it has no coordinate space — but still takes
-    /// buttons/keys/wheel. Dead or out-of-range targets resolve to nothing; the caller's
-    /// `send_ev` additionally skips tiles whose connector hasn't landed.
+    /// buttons/keys/wheel. Dead, operator-closed or out-of-range targets resolve to
+    /// nothing; the caller's `send_ev` additionally skips tiles whose connector hasn't
+    /// landed. Close/open are control verbs and resolve to no events by construction.
     pub(crate) fn resolve(cmd: &StdinCmd, sinks: &[Sink]) -> Vec<(usize, InputEvent)> {
         let targets: Vec<usize> = if cmd.tile() == -1 {
             (0..sinks.len()).filter(|&i| sinks[i].alive).collect()
@@ -332,6 +388,8 @@ pub(crate) mod proto {
                     0,
                     0,
                 ),
+                // Control verbs carry no input event — the loop acts on them directly.
+                StdinCmd::Close { .. } | StdinCmd::Open { .. } => continue,
             };
             out.push((i, event));
         }
@@ -474,40 +532,153 @@ mod shm {
 }
 
 /// The embedded wall loop (Windows): no SDL — pump tile events and stdin, write newest
-/// frames to shared memory. Same stdout contract and exit-code rule as the windowed wall.
+/// frames to shared memory. Same stdout contract and exit-code rule as the windowed wall,
+/// plus the stdin close/open verbs for k3's master-session takeover. Owns the spec +
+/// identity so `open` can respawn a tile exactly as startup did.
+///
+/// Slots are indexed by SPEC-HOST order — the tile number in every stdout line, shm name
+/// and stdin verb. `None` = closed (operator `close`, or a spawn that never succeeded);
+/// reopenable via `open`. The wall stays up while stdin is open AND at least one tile is
+/// live or operator-parked; every tile dying on its own still exits the process.
 #[cfg(windows)]
-pub(crate) fn run(mut tiles: Vec<Tile>, prefix: &str) -> u8 {
-    use crate::wall::{json_string, on_tile_event, send_ev};
+pub(crate) fn run(spec: crate::wall::WallSpec, identity: (String, String), prefix: &str) -> u8 {
+    use crate::wall::{json_string, on_tile_event, send_ev, spawn_tile, WallSpec};
     use pf_client_core::video::DecodedImage;
-    use proto::{parse_stdin_line, resolve, shm_capacity, Sink, StdinCmd};
+    use proto::{
+        close_acts, open_respawns, parse_stdin_line, resolve, shm_capacity, Sink, SlotState,
+        StdinCmd,
+    };
     use std::io::BufRead;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    /// Send one resolved command to its tile(s). Dead tiles were already filtered by
-    /// `resolve`; `send_ev` quietly skips the rest (still connecting, wedged host).
-    fn dispatch(cmd: &StdinCmd, tiles: &[Tile], frame_size: &[Option<(u32, u32)>]) {
-        let sinks: Vec<Sink> = tiles
+    /// Stop a tile's session + relay and JOIN both threads: when `close` (or the respawn
+    /// half of `open`) returns, the host-side session slot is verifiably released and the
+    /// tile's loopback pair is free to rebind — the determinism the takeover orchestration
+    /// exists for. Cheap on an already-dead tile (both threads have exited).
+    fn stop_tile(tile: &mut Tile) {
+        tile.handle.stop.store(true, Ordering::SeqCst);
+        if let Some(stop) = &tile.relay_stop {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(thread) = tile.handle.thread.take() {
+            let _ = thread.join();
+        }
+        if let Some(thread) = tile.relay_thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    fn slot_state(slot: &Option<Tile>) -> SlotState {
+        match slot {
+            Some(t) if !t.dead => SlotState::Live,
+            Some(_) => SlotState::Dead,
+            None => SlotState::Closed,
+        }
+    }
+
+    /// Route one input command (move/button/wheel/key) to its tile(s). Closed slots hold no
+    /// tile and dead tiles are filtered by `resolve`; `send_ev` quietly skips the rest
+    /// (still connecting, wedged host).
+    fn dispatch(cmd: &StdinCmd, slots: &[Option<Tile>], frame_size: &[Option<(u32, u32)>]) {
+        let sinks: Vec<Sink> = slots
             .iter()
             .zip(frame_size)
-            .map(|(t, f)| Sink {
-                alive: !t.dead,
+            .map(|(s, f)| Sink {
+                alive: matches!(s, Some(t) if !t.dead),
                 frame: *f,
             })
             .collect();
         for (i, ev) in resolve(cmd, &sinks) {
-            if let Some(tile) = tiles.get(i) {
+            if let Some(Some(tile)) = slots.get(i) {
                 send_ev(tile, ev.kind, ev.code, ev.x, ev.y, ev.flags);
             }
         }
     }
 
-    // One mapping + event per tile, sized from the tile's REQUESTED mode with headroom.
-    // A tile whose mapping fails is stopped and reported like a spawn failure — a stream
-    // with no output sink is useless to the embedder.
-    let mut shms: Vec<Option<shm::Shm>> = Vec::with_capacity(tiles.len());
-    for (i, tile) in tiles.iter_mut().enumerate() {
-        match shm::Shm::create(prefix, i, shm_capacity(tile.req_w, tile.req_h)) {
+    /// One stdin command: the control verbs mutate the slot set, input verbs dispatch.
+    fn handle_stdin(
+        cmd: &StdinCmd,
+        slots: &mut [Option<Tile>],
+        spec: &WallSpec,
+        identity: &(String, String),
+        shms: &[Option<shm::Shm>],
+        frame_size: &mut [Option<(u32, u32)>],
+        parked: &mut usize,
+    ) {
+        match cmd {
+            StdinCmd::Close { tile } => {
+                let i = *tile as usize;
+                let Some(slot) = slots.get_mut(i) else {
+                    println!(
+                        "{{\"warn\":{}}}",
+                        json_string(&format!("close: tile {i} out of range"))
+                    );
+                    return;
+                };
+                if !close_acts(slot_state(slot)) {
+                    return; // idempotent: dead/closed tiles are silent no-ops
+                }
+                let mut tile = slot.take().expect("a live slot holds a tile");
+                stop_tile(&mut tile);
+                drop(tile);
+                *parked += 1;
+                println!("{{\"tile\":{i},\"ended\":\"closed by operator\"}}");
+            }
+            StdinCmd::Open { tile } => {
+                let i = *tile as usize;
+                let Some(slot) = slots.get_mut(i) else {
+                    println!(
+                        "{{\"warn\":{}}}",
+                        json_string(&format!("open: tile {i} out of range"))
+                    );
+                    return;
+                };
+                if !open_respawns(slot_state(slot)) {
+                    println!(
+                        "{{\"warn\":{}}}",
+                        json_string(&format!("open: tile {i} is already live"))
+                    );
+                    return;
+                }
+                // A naturally-ended tile still holds its relay ports + session handle —
+                // stop + join both before the respawn rebinds the same loopback pair.
+                if let Some(mut old) = slot.take() {
+                    stop_tile(&mut old);
+                }
+                match spawn_tile(&spec.hosts[i], spec.bitrate_kbps, identity) {
+                    Ok(new_tile) => {
+                        *slot = Some(new_tile);
+                        *parked = parked.saturating_sub(1);
+                        // The first frame of the new session re-announces frame_size.
+                        frame_size[i] = None;
+                        // Same mapping/event names as startup (k3 never re-opens them); the
+                        // line repeats so the state transition reads like a fresh startup.
+                        if let Some(s) = &shms[i] {
+                            println!(
+                                "{{\"tile\":{i},\"shm\":{},\"event\":{}}}",
+                                json_string(&s.name),
+                                json_string(&s.event_name)
+                            );
+                        }
+                    }
+                    Err(e) => println!("{{\"tile\":{i},\"error\":{}}}", json_string(&e)),
+                }
+            }
+            input => dispatch(input, slots, frame_size),
+        }
+    }
+
+    let n = spec.hosts.len();
+
+    // One mapping + event per spec host UP FRONT — even a tile that fails to spawn gets
+    // its mapping, so a later `open` writes into the name k3 already knows. A mapping
+    // failure is reported like a spawn failure; the tile may still stream later, it just
+    // has no sink until then.
+    let mut shms: Vec<Option<shm::Shm>> = Vec::with_capacity(n);
+    for (i, host) in spec.hosts.iter().enumerate() {
+        let (w, h) = (host.width.max(2) & !1, host.height.max(2) & !1);
+        match shm::Shm::create(prefix, i, shm_capacity(w, h)) {
             Ok(s) => {
                 println!(
                     "{{\"tile\":{i},\"shm\":{},\"event\":{}}}",
@@ -518,11 +689,25 @@ pub(crate) fn run(mut tiles: Vec<Tile>, prefix: &str) -> u8 {
             }
             Err(e) => {
                 println!("{{\"tile\":{i},\"error\":{}}}", json_string(&e));
-                tile.handle.stop.store(true, Ordering::SeqCst);
-                tile.dead = true;
                 shms.push(None);
             }
         }
+    }
+
+    // Spawn every tile into its spec-indexed slot.
+    let mut slots: Vec<Option<Tile>> = Vec::with_capacity(n);
+    for (i, host) in spec.hosts.iter().enumerate() {
+        match spawn_tile(host, spec.bitrate_kbps, &identity) {
+            Ok(tile) => slots.push(Some(tile)),
+            Err(e) => {
+                println!("{{\"tile\":{i},\"error\":{}}}", json_string(&e));
+                slots.push(None);
+            }
+        }
+    }
+    if slots.iter().all(Option::is_none) {
+        crate::session_main::json_line("error", "no wall tile could be started", None);
+        return EXIT_CONNECT_FAILED;
     }
 
     // stdin reader thread: one JSON object per line. Parse failures are stdout warnings,
@@ -563,23 +748,46 @@ pub(crate) fn run(mut tiles: Vec<Tile>, prefix: &str) -> u8 {
     let mut announced_ready = false;
     // Each tile's current frame size — the move events' coordinate space and the
     // `frame_size` stdout line's change detection.
-    let mut frame_size: Vec<Option<(u32, u32)>> = vec![None; tiles.len()];
+    let mut frame_size: Vec<Option<(u32, u32)>> = vec![None; n];
+    // Tiles parked by the operator's `close` verb (reopenable via `open`). Natural tile
+    // deaths don't count: a wall whose tiles all died on their own still exits, but a
+    // wall with a parked tile stays up for the takeover handoff.
+    let mut parked = 0usize;
 
     'running: loop {
         // stdin first (input latency matters more than the next frame tick), then drain
         // anything queued behind it. Disconnected = EOF = parent gone → clean exit.
         match rx.recv_timeout(Duration::from_millis(8)) {
-            Ok(cmd) => dispatch(&cmd, &tiles, &frame_size),
+            Ok(cmd) => handle_stdin(
+                &cmd,
+                &mut slots,
+                &spec,
+                &identity,
+                &shms,
+                &mut frame_size,
+                &mut parked,
+            ),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break 'running,
         }
         while let Ok(cmd) = rx.try_recv() {
-            dispatch(&cmd, &tiles, &frame_size);
+            handle_stdin(
+                &cmd,
+                &mut slots,
+                &spec,
+                &identity,
+                &shms,
+                &mut frame_size,
+                &mut parked,
+            );
         }
 
         // Tile events → the same stdout contract lines as the windowed wall.
         let mut live = 0;
-        for (i, tile) in tiles.iter_mut().enumerate() {
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let Some(tile) = slot.as_mut() else {
+                continue;
+            };
             while let Ok(ev) = tile.handle.events.try_recv() {
                 on_tile_event(tile, i, ev, &mut ever_connected, &mut announced_ready);
             }
@@ -587,13 +795,16 @@ pub(crate) fn run(mut tiles: Vec<Tile>, prefix: &str) -> u8 {
                 live += 1;
             }
         }
-        if live == 0 {
+        if live == 0 && parked == 0 {
             break 'running;
         }
 
         // Frames: drain each channel to its NEWEST picture and write it through the
         // seqlock — the embedder renders at its own pace and stale pictures are worthless.
-        for (i, tile) in tiles.iter_mut().enumerate() {
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let Some(tile) = slot.as_mut() else {
+                continue;
+            };
             let mut newest = None;
             while let Ok(frame) = tile.handle.frames.try_recv() {
                 newest = Some(frame);
@@ -625,8 +836,11 @@ pub(crate) fn run(mut tiles: Vec<Tile>, prefix: &str) -> u8 {
         }
     }
 
-    for tile in &tiles {
+    for tile in slots.iter().flatten() {
         tile.handle.stop.store(true, Ordering::SeqCst);
+        if let Some(stop) = &tile.relay_stop {
+            stop.store(true, Ordering::SeqCst);
+        }
     }
     crate::session_main::json_line("ended", "屏幕墙已结束", None);
     if ever_connected {
@@ -640,7 +854,7 @@ pub(crate) fn run(mut tiles: Vec<Tile>, prefix: &str) -> u8 {
 /// tiles), but kept loud so a bypassed guard fails the process instead of silently
 /// opening nothing.
 #[cfg(not(windows))]
-pub(crate) fn run(_tiles: Vec<Tile>, _prefix: &str) -> u8 {
+pub(crate) fn run(_spec: crate::wall::WallSpec, _identity: (String, String), _prefix: &str) -> u8 {
     crate::session_main::json_line("error", "wall-frames unsupported on this platform", None);
     EXIT_CONNECT_FAILED
 }
@@ -924,6 +1138,69 @@ mod tests {
         let cmd = StdinCmd::Button {
             tile: 9,
             code: 1,
+            down: true,
+        };
+        assert!(resolve(&cmd, &s).is_empty());
+    }
+
+    #[test]
+    fn stdin_parses_close_and_open() {
+        assert_eq!(
+            parse_stdin_line(r#"{"tile":2,"type":"close"}"#),
+            Ok(StdinCmd::Close { tile: 2 })
+        );
+        assert_eq!(
+            parse_stdin_line(r#"{"tile":0,"type":"open"}"#),
+            Ok(StdinCmd::Open { tile: 0 })
+        );
+        // Control verbs steer ONE tile — broadcasting them is rejected, not ignored.
+        assert!(parse_stdin_line(r#"{"tile":-1,"type":"close"}"#).is_err());
+        assert!(parse_stdin_line(r#"{"tile":-1,"type":"open"}"#).is_err());
+        assert!(parse_stdin_line(r#"{"type":"close"}"#).is_err()); // no tile
+    }
+
+    #[test]
+    fn close_open_state_machine() {
+        use super::proto::{close_acts, open_respawns, SlotState};
+        // close: only a live tile has anything to stop; dead/closed are idempotent no-ops.
+        assert!(close_acts(SlotState::Live));
+        assert!(!close_acts(SlotState::Dead));
+        assert!(!close_acts(SlotState::Closed));
+        // open: respawns dead AND closed tiles (a crashed tile recovers the same way an
+        // operator-closed one does); a live tile is a no-op.
+        assert!(!open_respawns(SlotState::Live));
+        assert!(open_respawns(SlotState::Dead));
+        assert!(open_respawns(SlotState::Closed));
+    }
+
+    #[test]
+    fn resolve_maps_control_verbs_to_no_input() {
+        let s = sinks(&[(true, Some((640, 360)))]);
+        assert!(resolve(&StdinCmd::Close { tile: 0 }, &s).is_empty());
+        assert!(resolve(&StdinCmd::Open { tile: 0 }, &s).is_empty());
+    }
+
+    #[test]
+    fn closed_tiles_leave_the_broadcast_group() {
+        // alive=false is what the loop reports for an operator-closed slot: it drops out of
+        // every broadcast and takes no direct input, whatever its last frame size was.
+        let s = sinks(&[(true, Some((1920, 1080))), (false, Some((640, 360)))]);
+        let cmd = StdinCmd::Move {
+            tile: -1,
+            x: 10,
+            y: 20,
+            basis: None,
+        };
+        assert_eq!(
+            resolve(&cmd, &s),
+            vec![(
+                0,
+                ev(InputKind::MouseMoveAbs, 0, 10, 20, (1920 << 16) | 1080)
+            )]
+        );
+        let cmd = StdinCmd::Key {
+            tile: 1,
+            vk: 13,
             down: true,
         };
         assert!(resolve(&cmd, &s).is_empty());

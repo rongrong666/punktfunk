@@ -20,8 +20,8 @@
 //! `--wall-frames <prefix>` switches the wall to EMBEDDED mode (see `wall_frames.rs`): no
 //! SDL window, each tile's frames go to a named shared-memory mapping, and input arrives as
 //! JSON lines on stdin — built so the partner app (k3) renders the wall inside its own
-//! desktop window. Tile startup (relays, sessions) is shared with the windowed wall; only
-//! the presentation/input loop differs.
+//! desktop window. Tile startup (relays, sessions) is shared with the windowed wall
+//! ([`spawn_tile`]); only the presentation/input loop differs.
 
 #![cfg(any(target_os = "linux", windows))]
 
@@ -40,8 +40,10 @@ use std::time::Duration;
 /// authenticates; the fingerprint is not needed). `wg` carries the relay credentials plus
 /// the consecutive loopback pair THIS tile's relay binds — allocated by the shell per tile
 /// (`orchestrate::alloc_relay_pair` with the batch's used list), never probed here.
+/// `pub(crate)`: the embedded wall (`wall_frames`) re-reads it to respawn a tile on the
+/// stdin `open` verb.
 #[derive(serde::Deserialize)]
-struct WallHost {
+pub(crate) struct WallHost {
     name: String,
     addr: String,
     port: u16,
@@ -50,9 +52,10 @@ struct WallHost {
     wg: Option<WallWg>,
     /// The stream resolution to request for this tile (the shell's grid cell, evened) —
     /// asking for the tile's real size is what keeps N software decodes and the uplink
-    /// bandwidth cheap.
-    width: u32,
-    height: u32,
+    /// bandwidth cheap. `pub(crate)`: the embedded wall sizes the tile's shared-memory
+    /// mapping from it (a capacity hint — the admitted mode can differ).
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 #[derive(serde::Deserialize)]
@@ -65,16 +68,16 @@ struct WallWg {
 }
 
 #[derive(serde::Deserialize)]
-struct WallSpec {
+pub(crate) struct WallSpec {
     /// Per-tile bitrate ceiling (the shell resolves it from the user's setting).
     #[serde(default = "default_bitrate")]
-    bitrate_kbps: u32,
+    pub(crate) bitrate_kbps: u32,
     /// Input routing: "off" (preview only, the default) | "single" (left-click picks one
     /// control target) | "broadcast" (every gesture lands on every live tile). Unknown
     /// values degrade to off — a typo must not turn a wall into an unintended broadcast.
     #[serde(default)]
     input: String,
-    hosts: Vec<WallHost>,
+    pub(crate) hosts: Vec<WallHost>,
 }
 
 /// How operator input routes into the wall (the spec's `input` field).
@@ -110,7 +113,12 @@ fn default_bitrate() -> u32 {
 
 /// Start one tile's in-process WG relay on its own loopback pair. Mirrors the single-
 /// session block in `session_main::run`, but per tile and with the pair already chosen.
-fn spawn_relay(host: &WallHost, wg: &WallWg) -> Result<(), String> {
+///
+/// Returns the stop flag + thread handle: the embedded wall's `close` verb tears a tile's
+/// relay down (releasing the loopback pair so the tile's later `open` can rebind the SAME
+/// spec-assigned ports) without exiting the process, which `run_client`'s never-stop
+/// semantics cannot do.
+fn spawn_relay(host: &WallHost, wg: &WallWg) -> Result<(Arc<AtomicBool>, std::thread::JoinHandle<()>), String> {
     let (lq, ld) = (wg.relay[0], wg.relay[1]);
     if ld != lq + 1 {
         return Err(format!("relay ports {lq}:{ld} are not consecutive"));
@@ -135,15 +143,17 @@ fn spawn_relay(host: &WallHost, wg: &WallWg) -> Result<(), String> {
         quic_target_port: crate::WG_LOCAL_QUIC_PORT,
         data_target_port: crate::WG_LOCAL_DATA_PORT,
     };
-    std::thread::Builder::new()
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_w = stop.clone();
+    let thread = std::thread::Builder::new()
         .name(format!("wg-relay-{lq}"))
         .spawn(move || {
-            if let Err(e) = pf_wgtunnel::client::run_client(cfg) {
+            if let Err(e) = pf_wgtunnel::client::run_client_stoppable(cfg, stop_w) {
                 tracing::error!("wg relay {lq}: {e:#}");
             }
         })
-        .map(|_| ())
-        .map_err(|e| format!("relay thread: {e}"))
+        .map_err(|e| format!("relay thread: {e}"))?;
+    Ok((stop, thread))
 }
 
 /// One tile's live state: the session handle plus flags the render loop maintains.
@@ -155,11 +165,12 @@ pub(crate) struct Tile {
     addr: String,
     port: u16,
     wg_mode: bool,
-    /// The stream resolution this tile REQUESTED (evened), which the embedded mode sizes
-    /// its shared-memory mapping from — the admitted mode can differ, so it is only a
-    /// capacity hint, never assumed equal to the real frame size.
-    pub(crate) req_w: u32,
-    pub(crate) req_h: u32,
+    /// The in-process WG relay's stop flag + thread (WG tiles only). The embedded wall's
+    /// `close`/`open` verbs stop + join it so the tile's loopback pair is verifiably free
+    /// before the same spec-assigned pair is rebound; the windowed wall never touches it
+    /// (the relay dies with the process).
+    pub(crate) relay_stop: Option<Arc<AtomicBool>>,
+    pub(crate) relay_thread: Option<std::thread::JoinHandle<()>>,
     /// The input channel, stored when Connected lands — `send_input` is how the wall's
     /// single/broadcast control reaches this host.
     pub(crate) connector: Option<Arc<NativeClient>>,
@@ -199,106 +210,122 @@ pub(crate) fn run(spec_path: &str, frames_prefix: Option<String>) -> u8 {
         }
     };
 
-    let tiles = spawn_tiles(&spec, &identity);
-    if tiles.is_empty() {
-        session_main::json_line("error", "no wall tile could be started", None);
-        return EXIT_CONNECT_FAILED;
-    }
-
     match frames_prefix {
-        // Embedded: headless, frames to shared memory, input from stdin. The spec's
+        // Embedded: headless, frames to shared memory, input from stdin (including the
+        // close/open tile verbs, which is why it owns the spec + identity). The spec's
         // `input` routing is ignored — k3 decides where each gesture lands.
-        Some(prefix) => crate::wall_frames::run(tiles, &prefix),
-        None => render_loop(tiles, InputMode::parse(&spec.input)),
+        Some(prefix) => crate::wall_frames::run(spec, identity, &prefix),
+        None => {
+            let tiles = spawn_tiles(&spec, &identity);
+            if tiles.is_empty() {
+                session_main::json_line("error", "no wall tile could be started", None);
+                return EXIT_CONNECT_FAILED;
+            }
+            render_loop(tiles, InputMode::parse(&spec.input))
+        }
     }
 }
 
-/// Relay + session startup for every spec host — the shared front half of both wall loops
-/// (windowed and embedded). A tile whose relay or pin check fails is reported on stdout and
-/// skipped, never fatal to the batch.
-fn spawn_tiles(spec: &WallSpec, identity: &(String, String)) -> Vec<Tile> {
-    // Spin up every tile's relay first, THEN its session: the handshake's data-plane
+/// Relay + session startup for ONE spec host — the unit the embedded wall's stdin `open`
+/// verb re-runs to respawn a tile. Errors come back with the host name attached; the caller
+/// prints the `{"tile":i,"error":…}` line.
+pub(crate) fn spawn_tile(
+    host: &WallHost,
+    bitrate_kbps: u32,
+    identity: &(String, String),
+) -> Result<Tile, String> {
+    // Spin up the tile's relay first, THEN its session: the handshake's data-plane
     // target derives from the dial port, so only the relay has to exist before connect.
+    let (dial_addr, dial_port, relay) = match &host.wg {
+        Some(wg) => {
+            let (stop, thread) = spawn_relay(host, wg).map_err(|e| format!("{}: {e}", host.name))?;
+            yunhuan_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
+            ("127.0.0.1".to_string(), wg.relay[0], Some((stop, thread)))
+        }
+        None => (host.addr.clone(), host.port, None),
+    };
+    let pin = trust::parse_hex32(&host.fp_hex);
+    if pin.is_none() && host.wg.is_none() {
+        // A relay already started for a host we refuse to dial would hold its ports —
+        // unwind it before failing.
+        if let Some((stop, thread)) = relay {
+            stop.store(true, Ordering::SeqCst);
+            let _ = thread.join();
+        }
+        return Err(format!("{}: 没有已钉住的指纹", host.name));
+    }
+    let (relay_stop, relay_thread) = match relay {
+        Some((s, t)) => (Some(s), Some(t)),
+        None => (None, None),
+    };
+    let params = SessionParams {
+        host: dial_addr,
+        port: dial_port,
+        // The tile's request: the cell's pixel size at a wall-friendly 30 Hz. The
+        // host renders no larger than asked, which is what makes N streams cheap.
+        mode: Mode {
+            width: host.width.max(2) & !1,
+            height: host.height.max(2) & !1,
+            refresh_hz: 30,
+        },
+        compositor: CompositorPref::Auto,
+        gamepad: GamepadPref::Auto,
+        bitrate_kbps,
+        audio_channels: 2,
+        audio_format: "opus".into(),
+        preferred_codec: 0,
+        exclude_codecs: 0,
+        // 8-bit SDR only — a wall tile is small, and 10-bit/HDR would buy nothing.
+        video_caps: 0,
+        display_hdr: None,
+        mic_enabled: false,
+        echo_cancel: false,
+        pad_haptics: false,
+        pad_speaker: "off".into(),
+        clipboard: false,
+        audio: false,
+        // No local cursor rendering in a wall tile — the host composites the pointer.
+        cursor_forward: false,
+        // Software on purpose: N hardware decoders would contend for one Vulkan
+        // device, and the tile sizes keep the CPU cost modest. I420 output uploads
+        // straight into the tile's streaming texture.
+        decoder: "software".into(),
+        launch: None,
+        vulkan: None,
+        pin,
+        identity: identity.clone(),
+        connect_timeout: Duration::from_secs(10),
+        force_software: Arc::new(AtomicBool::new(false)),
+        profile: None,
+        stats_verbosity: trust::StatsVerbosity::Off,
+        phase_lock: false,
+        latch_grid: Arc::new(LatchGrid::default()),
+        allow_software_av1: false,
+    };
+    Ok(Tile {
+        handle: pf_client_core::session::start(params),
+        addr: host.addr.clone(),
+        port: host.port,
+        wg_mode: host.wg.is_some(),
+        relay_stop,
+        relay_thread,
+        connector: None,
+        connected: false,
+        dead: false,
+    })
+}
+
+/// Relay + session startup for every spec host — the windowed wall's front half (the
+/// embedded wall spawns per-slot itself, keeping host indices aligned for `open`). A tile
+/// whose relay or pin check fails is reported on stdout and skipped, never fatal to the
+/// batch.
+fn spawn_tiles(spec: &WallSpec, identity: &(String, String)) -> Vec<Tile> {
     let mut tiles: Vec<Tile> = Vec::new();
     for (i, host) in spec.hosts.iter().enumerate() {
-        let (dial_addr, dial_port) = match &host.wg {
-            Some(wg) => {
-                if let Err(e) = spawn_relay(host, wg) {
-                    println!(
-                        "{{\"tile\":{i},\"error\":{}}}",
-                        json_string(&format!("{}: {e}", host.name))
-                    );
-                    continue;
-                }
-                yunhuan_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
-                ("127.0.0.1".to_string(), wg.relay[0])
-            }
-            None => (host.addr.clone(), host.port),
-        };
-        let pin = trust::parse_hex32(&host.fp_hex);
-        if pin.is_none() && host.wg.is_none() {
-            println!(
-                "{{\"tile\":{i},\"error\":{}}}",
-                json_string(&format!("{}: 没有已钉住的指纹", host.name))
-            );
-            continue;
+        match spawn_tile(host, spec.bitrate_kbps, identity) {
+            Ok(tile) => tiles.push(tile),
+            Err(e) => println!("{{\"tile\":{i},\"error\":{}}}", json_string(&e)),
         }
-        let (req_w, req_h) = (host.width.max(2) & !1, host.height.max(2) & !1);
-        let params = SessionParams {
-            host: dial_addr,
-            port: dial_port,
-            // The tile's request: the cell's pixel size at a wall-friendly 30 Hz. The
-            // host renders no larger than asked, which is what makes N streams cheap.
-            mode: Mode {
-                width: req_w,
-                height: req_h,
-                refresh_hz: 30,
-            },
-            compositor: CompositorPref::Auto,
-            gamepad: GamepadPref::Auto,
-            bitrate_kbps: spec.bitrate_kbps,
-            audio_channels: 2,
-            audio_format: "opus".into(),
-            preferred_codec: 0,
-            exclude_codecs: 0,
-            // 8-bit SDR only — a wall tile is small, and 10-bit/HDR would buy nothing.
-            video_caps: 0,
-            display_hdr: None,
-            mic_enabled: false,
-            echo_cancel: false,
-            pad_haptics: false,
-            pad_speaker: "off".into(),
-            clipboard: false,
-            audio: false,
-            // No local cursor rendering in a wall tile — the host composites the pointer.
-            cursor_forward: false,
-            // Software on purpose: N hardware decoders would contend for one Vulkan
-            // device, and the tile sizes keep the CPU cost modest. I420 output uploads
-            // straight into the tile's streaming texture.
-            decoder: "software".into(),
-            launch: None,
-            vulkan: None,
-            pin,
-            identity: identity.clone(),
-            connect_timeout: Duration::from_secs(10),
-            force_software: Arc::new(AtomicBool::new(false)),
-            profile: None,
-            stats_verbosity: trust::StatsVerbosity::Off,
-            phase_lock: false,
-            latch_grid: Arc::new(LatchGrid::default()),
-            allow_software_av1: false,
-        };
-        tiles.push(Tile {
-            handle: pf_client_core::session::start(params),
-            addr: host.addr.clone(),
-            port: host.port,
-            wg_mode: host.wg.is_some(),
-            req_w,
-            req_h,
-            connector: None,
-            connected: false,
-            dead: false,
-        });
     }
     tiles
 }
