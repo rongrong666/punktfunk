@@ -324,17 +324,22 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<ReportOutcome
     })
 }
 
-/// `yunhuan-host report [--wg-key FILE] [--env-file FILE]` — the install script's entry
-/// point (its output is redirected into host.log there). Exit 0 with a skip line when no
-/// URL is configured.
+/// `yunhuan-host report [--wg-key FILE] [--env-file FILE] [--persist-only]` — the install
+/// script's entry point (its output is redirected into host.log there). Exit 0 with a skip
+/// line when no URL is configured.
 ///
 /// `--env-file`: the platform's per-host bootstrap (a `report.env` dropped next to the
 /// installer). Its YUNHUAN_REPORT_* values take top priority AND are persisted into
 /// client-windows-settings.json first — the file itself is deleted by the install script
 /// right after, and every later `serve` start re-reads the JSON.
+///
+/// `--persist-only`: write the env-file config and stop — no POST. The image-preload
+/// install script uses this: the golden image must carry the report config but NOT a
+/// device identity, so the POST waits for the first boot's key generation.
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut wg_key = PathBuf::from("host.key");
     let mut env_file: Option<PathBuf> = None;
+    let mut persist_only = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -344,6 +349,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             "--env-file" => {
                 env_file = Some(PathBuf::from(it.next().context("--env-file needs a file")?));
             }
+            "--persist-only" => persist_only = true,
             other => anyhow::bail!("report: unknown argument {other}"),
         }
     }
@@ -360,6 +366,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         None => Vec::new(),
     };
+    if persist_only {
+        println!(
+            "report: persisted {} key(s) from env file — POST skipped (--persist-only)",
+            file_vars.len()
+        );
+        return Ok(());
+    }
     let cfg = config_from(|k| {
         file_vars
             .iter()
