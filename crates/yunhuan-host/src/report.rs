@@ -15,8 +15,11 @@
 //!   2. %APPDATA%\yunhuan\client-windows-settings.json   (the canonical, per-user location),
 //!   3. %ProgramData%\yunhuan\client-windows-settings.json (where a host machine without the
 //!      client installed gets it; the LocalSystem service reads it here).
-//! JSON keys: "report_url" (absent = reporting is skipped), "report_token" (sent as a header;
-//! absent = no header), "report_header" (header-name override, default `X-Device-Token`).
+//! JSON keys: "report_url" (absent = reporting is skipped, except mg mode which has a
+//! built-in endpoint), "report_token" (sent as a header; absent = no header), "report_header"
+//! (header-name override, default `X-Device-Token`), "report_mode" ("sw" = the default
+//! devices/report contract above; "mg" = the MiGu endpoint, body is just
+//! {"mac_address","public_key"}).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,6 +29,10 @@ use anyhow::Context as _;
 /// Header the device token rides in, unless `YUNHUAN_REPORT_HEADER` overrides it.
 const DEFAULT_TOKEN_HEADER: &str = "X-Device-Token";
 
+/// Where a `mg`-mode report goes when no explicit URL is configured. `sw` mode has no
+/// default — its URL varies per deployment and must be configured.
+const MG_DEFAULT_URL: &str = "http://pc.yunhuanyun.com:28686/api/v1/migu/report";
+
 /// Plain-text IPv4 echo endpoints, tried in order (China-reachable first).
 const PUBLIC_IP_ENDPOINTS: &[&str] = &[
     "http://ip.3322.net",
@@ -33,26 +40,60 @@ const PUBLIC_IP_ENDPOINTS: &[&str] = &[
     "http://members.3322.org/dyndns/getip",
 ];
 
+/// Which platform the report talks to — `YUNHUAN_REPORT_MODE`. `sw` is the long-standing
+/// devices/report contract (hostname + IPs + public key); `mg` is the MiGu endpoint
+/// (mac_address + public key only).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReportMode {
+    Sw,
+    Mg,
+}
+
+impl ReportMode {
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "sw" => Some(Self::Sw),
+            "mg" => Some(Self::Mg),
+            _ => None,
+        }
+    }
+}
+
 /// The resolved report configuration.
 pub struct ReportConfig {
     pub url: String,
     pub token: Option<String>,
     pub header: String,
+    pub mode: ReportMode,
 }
 
-/// Configuration from a key lookup — `None` when the platform URL is not set.
+/// Configuration from a key lookup — `None` when the platform URL is not set (and the mode
+/// has no built-in default to fall back on).
 fn config_from(get: impl Fn(&str) -> Option<String>) -> Option<ReportConfig> {
-    let url = get("YUNHUAN_REPORT_URL")?.trim().to_string();
-    if url.is_empty() {
-        return None;
-    }
     let non_empty = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_string());
+    let mode = match get("YUNHUAN_REPORT_MODE").and_then(non_empty) {
+        None => ReportMode::Sw,
+        Some(m) => match ReportMode::parse(&m) {
+            Some(m) => m,
+            None => {
+                tracing::warn!(mode = %m, "unknown YUNHUAN_REPORT_MODE — using sw");
+                ReportMode::Sw
+            }
+        },
+    };
+    let url = match get("YUNHUAN_REPORT_URL").and_then(non_empty) {
+        Some(url) => url,
+        // mg has a fixed platform endpoint, so mode=mg alone is enough to arm reporting.
+        None if mode == ReportMode::Mg => MG_DEFAULT_URL.to_string(),
+        None => return None,
+    };
     Some(ReportConfig {
         url,
         token: get("YUNHUAN_REPORT_TOKEN").and_then(non_empty),
         header: get("YUNHUAN_REPORT_HEADER")
             .and_then(non_empty)
             .unwrap_or_else(|| DEFAULT_TOKEN_HEADER.to_string()),
+        mode,
     })
 }
 
@@ -66,6 +107,7 @@ const JSON_KEYS: &[(&str, &str)] = &[
     ("YUNHUAN_REPORT_URL", "report_url"),
     ("YUNHUAN_REPORT_TOKEN", "report_token"),
     ("YUNHUAN_REPORT_HEADER", "report_header"),
+    ("YUNHUAN_REPORT_MODE", "report_mode"),
 ];
 
 /// Configuration from one parsed client-windows-settings.json (pure — tests drive this).
@@ -198,16 +240,44 @@ fn public_ip(agent: &ureq::Agent) -> Option<String> {
     None
 }
 
-/// The report body. Empty strings when an IP could not be resolved — the platform keeps the
-/// previously reported value for a blank field rather than dropping the device.
-fn build_body(hostname: &str, public_ip: &str, private_ip: &str, public_key: &str) -> String {
-    serde_json::json!({
-        "hostname": hostname,
-        "public_ip": public_ip,
-        "private_ip": private_ip,
-        "public_key": public_key,
-    })
+/// The report body. Empty strings when an IP/MAC could not be resolved — the platform keeps
+/// the previously reported value for a blank field rather than dropping the device.
+/// `mg` mode's contract is the MiGu endpoint's: mac_address (12 lowercase hex, no
+/// separators) + the WG public key, nothing else.
+fn build_body(
+    mode: ReportMode,
+    hostname: &str,
+    public_ip: &str,
+    private_ip: &str,
+    mac_address: &str,
+    public_key: &str,
+) -> String {
+    match mode {
+        ReportMode::Sw => serde_json::json!({
+            "hostname": hostname,
+            "public_ip": public_ip,
+            "private_ip": private_ip,
+            "public_key": public_key,
+        }),
+        ReportMode::Mg => serde_json::json!({
+            "mac_address": mac_address,
+            "public_key": public_key,
+        }),
+    }
     .to_string()
+}
+
+/// The egress NIC's MAC in MiGu's 12-lower-hex form — the same NIC private_ip() picks, so
+/// the address pair the platform sees belongs to one interface. Empty when no NIC yields a
+/// MAC (a virtual-only box); the platform treats a blank field as "keep the old value".
+fn mac_address_for(private_ip: &str) -> String {
+    let ip = private_ip
+        .parse::<std::net::IpAddr>()
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    crate::wol::wake_macs(ip)
+        .first()
+        .map(|m| m.replace(':', ""))
+        .unwrap_or_default()
 }
 
 fn agent() -> ureq::Agent {
@@ -234,7 +304,8 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<ReportOutcome
     let hostname = crate::gamestream::machine_hostname();
     let public_ip = public_ip(&agent).unwrap_or_default();
     let private_ip = private_ip().unwrap_or_default();
-    let body = build_body(&hostname, &public_ip, &private_ip, &public_key);
+    let mac_address = mac_address_for(&private_ip);
+    let body = build_body(cfg.mode, &hostname, &public_ip, &private_ip, &mac_address, &public_key);
     tracing::info!(url = %cfg.url, request = %body, "device report: sending");
     let mut req = agent
         .post(&cfg.url)
@@ -376,12 +447,46 @@ mod tests {
 
     #[test]
     fn body_carries_the_four_contract_fields() {
-        let body = build_body("PC-001", "1.2.3.4", "10.0.0.5", "PUBKEY");
+        let body = build_body(ReportMode::Sw, "PC-001", "1.2.3.4", "10.0.0.5", "c87f54c57faa", "PUBKEY");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["hostname"], "PC-001");
         assert_eq!(v["public_ip"], "1.2.3.4");
         assert_eq!(v["private_ip"], "10.0.0.5");
         assert_eq!(v["public_key"], "PUBKEY");
+        // sw mode never leaks the mg-only field.
+        assert!(v.get("mac_address").is_none());
+    }
+
+    #[test]
+    fn mg_body_is_mac_and_key_only() {
+        let body = build_body(ReportMode::Mg, "PC-001", "1.2.3.4", "10.0.0.5", "c87f54c57faa", "PUBKEY");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["mac_address"], "c87f54c57faa");
+        assert_eq!(v["public_key"], "PUBKEY");
+        // The MiGu contract is exactly two fields — no hostname/IPs.
+        assert_eq!(v.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mg_mode_has_a_builtin_url_sw_does_not() {
+        // No URL anywhere: sw skips, mg falls back to the fixed MiGu endpoint.
+        assert!(config_from(|_| None).is_none());
+        let cfg = config_from(|k| (k == "YUNHUAN_REPORT_MODE").then(|| "mg".into()))
+            .expect("mg arms on its default URL");
+        assert_eq!(cfg.url, MG_DEFAULT_URL);
+        assert_eq!(cfg.mode, ReportMode::Mg);
+        // An explicit URL always wins over the mode default.
+        let cfg = config_from(|k| match k {
+            "YUNHUAN_REPORT_MODE" => Some("mg".into()),
+            "YUNHUAN_REPORT_URL" => Some("http://x/custom".into()),
+            _ => None,
+        })
+        .expect("explicit url");
+        assert_eq!(cfg.url, "http://x/custom");
+        // Unknown mode degrades to sw (which then needs a URL).
+        assert!(
+            config_from(|k| (k == "YUNHUAN_REPORT_MODE").then(|| "bogus".into())).is_none()
+        );
     }
 
     #[test]
