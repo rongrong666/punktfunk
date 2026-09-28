@@ -473,18 +473,21 @@ fn real_main() -> Result<()> {
             // respected and merely logged). Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             sas_policy::ensure_software_sas();
-            // The pf-vdisplay adapter's Device-Manager name: the signed driver package's INF
-            // DeviceDesc still says "Punktfunk Virtual Display" and can't be rebuilt without a
-            // WDK re-sign, so overwrite the DISPLAYED name via the devnode's FriendlyName value
-            // (which outranks the INF). Here, not only at install: `serve` runs as LocalSystem —
-            // the only principal with write access to the Enum keys — and the every-start rerun
-            // also repairs boxes installed before this fix. Best-effort, never fails startup.
+            // The pf-vdisplay adapter's Device-Manager identity: the signed driver package's INF
+            // still says "Punktfunk" (name + Mfg + ProviderName) and can't be rebuilt without a
+            // WDK re-sign, so overwrite the DISPLAYED identity via the devnode's FriendlyName +
+            // Mfg values and the class key's ProviderName/DriverDesc. Here, not only at install:
+            // `serve` runs as LocalSystem — the only principal with write access to the Enum /
+            // Class keys — and the every-start rerun also repairs boxes installed before this
+            // fix. Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             vdisplay_rename::ensure_vdisplay_brand();
-            // The same FriendlyName rebrand for the pad-audio devnodes ("Punktfunk Pad Audio" →
-            // "Yunhuan Pad Audio", ROOT\MEDIA\00NN, matched on the durable PunktfunkPadIndex
-            // marker). Only the Device-Manager devnode name — the audio ENDPOINT name stamp games
-            // match on is deliberately untouched. Best-effort, never fails startup.
+            // The same rebrand for the pad-audio devnodes ("Punktfunk Pad Audio" → "Yunhuan Pad
+            // Audio" + Mfg, ROOT\MEDIA\00NN, matched on the durable PunktfunkPadIndex marker).
+            // Their class key's ProviderName is deliberately NOT touched — the bound driver is
+            // Valve's Steam Streaming Speakers, not ours. Only the Device-Manager devnode
+            // identity: the audio ENDPOINT name stamp games match on stays as is. Best-effort,
+            // never fails startup.
             #[cfg(target_os = "windows")]
             vdisplay_rename::ensure_pad_audio_brand();
             // Middle-platform device report (中台): with report_url configured (env or

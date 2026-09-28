@@ -422,8 +422,9 @@ fn install_pf_vdisplay(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Point every pf-vdisplay devnode's FriendlyName at the current brand — the rename "Punktfunk
-/// Virtual Display" → "Yunhuan Virtual Display" without touching the signed driver package.
+/// Point every pf-vdisplay devnode's identity at the current brand — the rename "Punktfunk
+/// Virtual Display" → "Yunhuan Virtual Display" (plus Mfg and the class key's
+/// ProviderName/DriverDesc) without touching the signed driver package.
 /// Delegates to [`crate::vdisplay_rename`], which locates the devnodes by their real instance
 /// keys (`Enum\ROOT\DISPLAY\<NNNN>` — the pre-2026-11 PowerShell enumerated `Enum\ROOT\pf_vdisplay`,
 /// a path that never exists, and an empty pipe exits 0, so the old code printed a fake success).
