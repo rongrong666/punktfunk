@@ -18,6 +18,10 @@
 //! `install.rs` is a best-effort head start and this run is the one that reliably lands —
 //! including on machines installed before this fix. Idempotent; never fails startup: a box where
 //! the write is refused still serves, it just keeps showing the old name (WARN logged).
+//!
+//! The same sweep also rebrands the pad-AUDIO devnodes ("Punktfunk Pad Audio" → "Yunhuan Pad
+//! Audio", [`ensure_pad_audio_brand`]): those live under `Enum\ROOT\MEDIA\00NN` and are matched
+//! on the durable `PunktfunkPadIndex` marker, not on the name.
 
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE};
 use winreg::RegKey;
@@ -117,6 +121,100 @@ pub fn ensure_vdisplay_brand() -> RenameReport {
     report
 }
 
+// ── pad-audio devnodes (ROOT\MEDIA) ─────────────────────────────────────────────────────────────
+
+/// The MEDIA-class branch of the Enum tree — the pad-audio devnodes (`ROOT\MEDIA\00NN`) that
+/// `audio::windows::pad_endpoint` mints and binds to Steam's Streaming Speakers driver.
+const ENUM_ROOT_MEDIA: &str = r"SYSTEM\CurrentControlSet\Enum\ROOT\MEDIA";
+/// The pad-audio devnode brand shown in Device Manager ("声音、视频和游戏控制器").
+const PAD_AUDIO_NAME: &str = "Yunhuan Pad Audio";
+
+/// What one `ROOT\MEDIA` devnode's state asks us to do — the pure half of
+/// [`ensure_pad_audio_brand`], split out for testing.
+#[derive(Debug, PartialEq, Eq)]
+enum PadAudioAction {
+    /// Not ours (no `PunktfunkPadIndex` marker), or already branded: leave it alone.
+    Skip,
+    /// Ours and not yet branded: write the FriendlyName.
+    Write,
+}
+
+fn pad_audio_action(is_ours: bool, existing_friendly_name: Option<&str>) -> PadAudioAction {
+    match (is_ours, existing_friendly_name) {
+        (false, _) => PadAudioAction::Skip,
+        (true, Some(name)) if name == PAD_AUDIO_NAME => PadAudioAction::Skip,
+        (true, _) => PadAudioAction::Write,
+    }
+}
+
+/// Rebrand every pad-audio devnode's FriendlyName ("Punktfunk Pad Audio" → "Yunhuan Pad Audio").
+/// A devnode is OURS iff its `Device Parameters` key carries the `PunktfunkPadIndex` marker
+/// ([`crate::audio::pad_endpoint::PAD_INDEX_VALUE`]) — DeviceDesc is not durable (the bound
+/// driver INF can overwrite it), and foreign MEDIA nodes (Steam's own Streaming Speakers
+/// devnode included) must never be touched. Idempotent; never fails startup — same contract as
+/// [`ensure_vdisplay_brand`]. Only the DEVNODE's display name is rebranded here; the audio
+/// ENDPOINT name stamp ("DualSense Wireless Controller") is what games match on and is
+/// deliberately not touched.
+pub fn ensure_pad_audio_brand() -> RenameReport {
+    let mut report = RenameReport::default();
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let media_root = match hklm.open_subkey_with_flags(ENUM_ROOT_MEDIA, KEY_READ) {
+        Ok(k) => k,
+        Err(e) => {
+            // NotFound = no MEDIA-class root devnodes at all (pad audio never provisioned).
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    error = %e,
+                    "pad-audio rename: cannot read {ENUM_ROOT_MEDIA} — devnodes keep their old name"
+                );
+            }
+            return report;
+        }
+    };
+    for name in media_root.enum_keys().flatten() {
+        let instance_id = format!(r"ROOT\MEDIA\{name}");
+        // Ours iff the durable marker value exists under `Device Parameters` (see the fn doc).
+        let is_ours = media_root
+            .open_subkey_with_flags(format!(r"{name}\Device Parameters"), KEY_READ)
+            .and_then(|k| k.get_raw_value(crate::audio::pad_endpoint::PAD_INDEX_VALUE))
+            .is_ok();
+        let existing: Option<String> = media_root
+            .open_subkey_with_flags(&name, KEY_READ)
+            .and_then(|k| k.get_value("FriendlyName"))
+            .ok();
+        if !is_ours {
+            continue;
+        }
+        report.matched += 1;
+        if pad_audio_action(is_ours, existing.as_deref()) != PadAudioAction::Write {
+            report.already_branded += 1;
+            continue;
+        }
+        let write = hklm
+            .open_subkey_with_flags(format!(r"{ENUM_ROOT_MEDIA}\{name}"), KEY_SET_VALUE)
+            .and_then(|k| k.set_value("FriendlyName", &PAD_AUDIO_NAME));
+        match write {
+            Ok(()) => {
+                report.renamed += 1;
+                tracing::info!(
+                    "pad-audio rename: {instance_id} FriendlyName set to '{PAD_AUDIO_NAME}' \
+                     (Device Manager shows it on refresh)"
+                );
+            }
+            Err(e) => {
+                report.failed += 1;
+                tracing::warn!(
+                    error = %e,
+                    "pad-audio rename: cannot write {instance_id} FriendlyName (Enum keys are \
+                     writable by SYSTEM only — the serve-start run under LocalSystem is the one \
+                     that lands this) — devnode keeps its old name"
+                );
+            }
+        }
+    }
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +254,29 @@ mod tests {
             &["PCI\\VEN_10DE&DEV_2684".to_string()],
         ));
         assert!(!is_punktfunk_vdisplay(None, &[]));
+    }
+
+    #[test]
+    fn pad_audio_foreign_devnodes_are_never_touched() {
+        for existing in [None, Some("Steam Streaming Speakers"), Some(PAD_AUDIO_NAME)] {
+            assert_eq!(pad_audio_action(false, existing), PadAudioAction::Skip);
+        }
+    }
+
+    #[test]
+    fn pad_audio_already_branded_is_skipped() {
+        assert_eq!(
+            pad_audio_action(true, Some(PAD_AUDIO_NAME)),
+            PadAudioAction::Skip
+        );
+    }
+
+    #[test]
+    fn pad_audio_old_brand_or_absent_name_is_written() {
+        assert_eq!(
+            pad_audio_action(true, Some("Punktfunk Pad Audio")),
+            PadAudioAction::Write
+        );
+        assert_eq!(pad_audio_action(true, None), PadAudioAction::Write);
     }
 }

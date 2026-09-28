@@ -86,7 +86,11 @@ pub(crate) const PFDS_TAG: u32 = 0x5046_4453;
 /// DeviceDesc our devnodes are created with (the INF overwrites it at driver install, so this
 /// only identifies a devnode whose install never completed — [`PAD_INDEX_VALUE`] is the
 /// durable marker).
-const DEVNODE_DESC: &str = "Punktfunk Pad Audio";
+const DEVNODE_DESC: &str = "Yunhuan Pad Audio";
+/// The pre-rebrand DeviceDesc — kept so [`compute_is_pad_endpoint`]'s last-resort DeviceDesc
+/// match still recognises devnodes minted before the rename (and the serve-startup sweep
+/// rebrands their FriendlyName — see `vdisplay_rename::ensure_pad_audio_brand`).
+const LEGACY_DEVNODE_DESC: &str = "Punktfunk Pad Audio";
 /// The multi-instancing Steam Remote Play render driver we ride on.
 const SSS_HWID: &str = "ROOT\\SteamStreamingSpeakers";
 /// Registry value under the devnode's `Device Parameters` key persisting which pad slot the
@@ -1454,7 +1458,7 @@ fn compute_is_pad_endpoint(endpoint_id: &str) -> bool {
     }
     hklm.open_subkey(&enum_key)
         .and_then(|k| k.get_value::<String, _>("DeviceDesc"))
-        .map(|d| d == DEVNODE_DESC)
+        .map(|d| d == DEVNODE_DESC || d == LEGACY_DEVNODE_DESC)
         .unwrap_or(false)
 }
 

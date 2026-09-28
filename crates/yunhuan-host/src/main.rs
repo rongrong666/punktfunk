@@ -481,6 +481,12 @@ fn real_main() -> Result<()> {
             // also repairs boxes installed before this fix. Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             vdisplay_rename::ensure_vdisplay_brand();
+            // The same FriendlyName rebrand for the pad-audio devnodes ("Punktfunk Pad Audio" →
+            // "Yunhuan Pad Audio", ROOT\MEDIA\00NN, matched on the durable PunktfunkPadIndex
+            // marker). Only the Device-Manager devnode name — the audio ENDPOINT name stamp games
+            // match on is deliberately untouched. Best-effort, never fails startup.
+            #[cfg(target_os = "windows")]
+            vdisplay_rename::ensure_pad_audio_brand();
             // Middle-platform device report (中台): with report_url configured (env or
             // client-windows-settings.json) and a WG gate key at hand, POST this host's
             // hostname + IPs + WG public key once per serve start — the install script's
