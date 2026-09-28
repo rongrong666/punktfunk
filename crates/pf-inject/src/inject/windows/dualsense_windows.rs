@@ -443,6 +443,52 @@ pub(super) fn create_swdevice(p: &SwDeviceProfile) -> Result<(HSWDEVICE, Option<
     Ok((hsw, ctx.instance_id()))
 }
 
+/// Re-stamp a devnode's DeviceDesc + FriendlyName after creation. Two reasons this is not the
+/// create-time `pszDeviceDescription`:
+///
+/// 1. `SwDeviceCreate` with an instance id that already exists REVIVES the old devnode with its
+///    stored properties — the create-time description is ignored (the resident virtual mouse's
+///    `pf_mouse_0` node outlives any one host process only as a phantom, but the keeper thread
+///    holds it for the whole process lifetime, so every later create in this process revives it).
+/// 2. When PnP binds a driver it re-stamps DeviceDesc from the bound INF's `DeviceDesc` — the
+///    signed pf-mouse package still says the old brand.
+///
+/// Both PKEYs are in `SwDevicePropertySet`'s whitelist, and FriendlyName outranks DeviceDesc in
+/// every name display (Device Manager included), so the FriendlyName write wins the UI even
+/// while the INF owns DeviceDesc; DeviceDesc is still written for diagnostics/other UI. A failure
+/// warns and is otherwise ignored — the devnode still works, it just shows the old name.
+pub(super) fn set_swdevice_name(hsw: HSWDEVICE, name: &str) {
+    use windows::Win32::Devices::Enumeration::Pnp::SwDevicePropertySet;
+    use windows::Win32::Devices::Properties::{
+        DEVPROPERTY, DEVPROPCOMPKEY, DEVPROP_STORE_SYSTEM, DEVPROP_TYPE_STRING,
+        DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName,
+    };
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let prop = |key| DEVPROPERTY {
+        CompKey: DEVPROPCOMPKEY {
+            Key: key,
+            Store: DEVPROP_STORE_SYSTEM,
+            LocaleName: PCWSTR::null(),
+        },
+        Type: DEVPROP_TYPE_STRING,
+        BufferSize: (wide.len() * 2) as u32,
+        Buffer: wide.as_ptr() as *mut c_void,
+    };
+    let props = [
+        prop(DEVPKEY_Device_DeviceDesc),
+        prop(DEVPKEY_Device_FriendlyName),
+    ];
+    // SAFETY: hsw is a live HSWDEVICE the caller owns; `wide` and `props` outlive the
+    // (synchronous) call; the strings are NUL-terminated UTF-16, matching DEVPROP_TYPE_STRING.
+    if let Err(e) = unsafe { SwDevicePropertySet(hsw, &props) } {
+        tracing::warn!(
+            error = %e,
+            "SwDevicePropertySet(DeviceDesc/FriendlyName = '{name}') failed — the devnode keeps \
+             its INF/legacy name"
+        );
+    }
+}
+
 /// The identity a [`DsWinPad`] enumerates with — the plain DualSense or the Edge share the whole
 /// transport (section layout, input report shape, output parse); only the `device_type` stamp and
 /// the PnP identity differ. The DS4 differs in report codec too, so it keeps its own pad type.

@@ -16,7 +16,7 @@
 //! [`ensure_resident`] thread never drops it), so the pointer survives across sessions; it
 //! disappears with the host service, which is exactly when nobody is streaming.
 
-use super::dualsense_windows::{create_swdevice, SwDeviceProfile};
+use super::dualsense_windows::{create_swdevice, set_swdevice_name, SwDeviceProfile};
 use super::gamepad_raii::{DriverAttach, PadChannel, ProofTransport};
 use anyhow::Result;
 use pf_driver_proto::mouse::{input_report, mouse_boot_name, MouseShm, MOUSE_MAGIC};
@@ -74,6 +74,12 @@ impl VirtualMouse {
                 (None, None)
             }
         };
+        // SwDeviceCreate REVIVES an existing devnode with its stored properties (see
+        // set_swdevice_name), so a pre-existing pf_mouse_0 keeps the old name no matter what
+        // description we just passed — re-stamp both name properties unconditionally.
+        if let Some(h) = hsw {
+            set_swdevice_name(h, "Yunhuan Virtual Mouse");
+        }
         // The DATA section goes to whoever THIS devnode says is serving it — not to whatever pid
         // the LocalService-writable mailbox names (security-review 2026-07-28).
         channel.bind_devnode(0, instance_id.clone(), ProofTransport::HidSerialString);
@@ -388,6 +394,8 @@ pub fn channel_proof_probe() -> Result<()> {
         usb_mi: None,
         description: "Yunhuan Virtual Mouse (channel-proof probe)",
     })?;
+    // Same revive-stale-properties caveat as the resident mouse: re-stamp the name.
+    set_swdevice_name(hsw, "Yunhuan Virtual Mouse (channel-proof probe)");
     let _sw = super::gamepad_raii::SwDevice::new(hsw);
     let Some(instance_id) = instance_id else {
         anyhow::bail!("SwDeviceCreate reported no instance id — cannot look the devnode up");

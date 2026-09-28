@@ -80,6 +80,12 @@ mod interactive;
 #[cfg(target_os = "windows")]
 #[path = "windows/sas_policy.rs"]
 mod sas_policy;
+// The pf-vdisplay adapter FriendlyName rebrand ("Punktfunk" → "Yunhuan Virtual Display") — see
+// the module. Runs at every `serve` start (LocalSystem is the only principal that can write the
+// Enum keys) and once at driver-install time as a best-effort head start.
+#[cfg(target_os = "windows")]
+#[path = "windows/vdisplay_rename.rs"]
+mod vdisplay_rename;
 // What this host launched, for whom, and when — so a client that re-dials and re-sends its
 // `Hello::launch` verbatim neither gets a second copy of its game nor loses sight of the one it has
 // (design/session-game-lifetime.md).
@@ -467,6 +473,14 @@ fn real_main() -> Result<()> {
             // respected and merely logged). Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             sas_policy::ensure_software_sas();
+            // The pf-vdisplay adapter's Device-Manager name: the signed driver package's INF
+            // DeviceDesc still says "Punktfunk Virtual Display" and can't be rebuilt without a
+            // WDK re-sign, so overwrite the DISPLAYED name via the devnode's FriendlyName value
+            // (which outranks the INF). Here, not only at install: `serve` runs as LocalSystem —
+            // the only principal with write access to the Enum keys — and the every-start rerun
+            // also repairs boxes installed before this fix. Best-effort, never fails startup.
+            #[cfg(target_os = "windows")]
+            vdisplay_rename::ensure_vdisplay_brand();
             // Middle-platform device report (中台): with report_url configured (env or
             // client-windows-settings.json) and a WG gate key at hand, POST this host's
             // hostname + IPs + WG public key once per serve start — the install script's

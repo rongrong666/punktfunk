@@ -422,18 +422,31 @@ fn install_pf_vdisplay(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Point every `ROOT\pf_vdisplay` devnode's FriendlyName at the current brand — the rename
-/// "Punktfunk Virtual Display" → "Yunhuan Virtual Display" without touching the signed
-/// driver package. Idempotent; a no-op while no devnode exists.
+/// Point every pf-vdisplay devnode's FriendlyName at the current brand — the rename "Punktfunk
+/// Virtual Display" → "Yunhuan Virtual Display" without touching the signed driver package.
+/// Delegates to [`crate::vdisplay_rename`], which locates the devnodes by their real instance
+/// keys (`Enum\ROOT\DISPLAY\<NNNN>` — the pre-2026-11 PowerShell enumerated `Enum\ROOT\pf_vdisplay`,
+/// a path that never exists, and an empty pipe exits 0, so the old code printed a fake success).
+///
+/// Install-time is only a head start: this runs elevated-ADMINISTRATOR, which has READ-ONLY
+/// access to Enum keys (SYSTEM alone has Full Control), so the write is typically refused here —
+/// the `serve`-startup run under LocalSystem is the one that reliably lands it. A refusal is
+/// therefore printed as a note, not a warning.
 fn rename_vdisplay_adapter() {
-    let ps = std::env::var("SystemRoot")
-        .map(|r| format!(r"{r}\System32\WindowsPowerShell\v1.0\powershell.exe"))
-        .unwrap_or_else(|_| "powershell.exe".to_string());
-    let script = "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Enum\\ROOT\\pf_vdisplay' -ErrorAction SilentlyContinue | ForEach-Object { New-ItemProperty -Path $_.PSPath -Name FriendlyName -Value 'Yunhuan Virtual Display' -PropertyType String -Force | Out-Null }";
-    if run_quiet(&ps, &["-NoProfile", "-NonInteractive", "-Command", script]) {
-        println!("renamed pf-vdisplay adapter to 'Yunhuan Virtual Display' (FriendlyName)");
+    let r = crate::vdisplay_rename::ensure_vdisplay_brand();
+    if r.matched == 0 {
+        println!("no pf-vdisplay devnode to rebrand yet (created on first bind)");
+    } else if r.failed > 0 {
+        println!(
+            "pf-vdisplay rebrand deferred to the service's first start (install runs as \
+             Administrator; Enum keys are SYSTEM-writable only) — matched {}, renamed {}, refused {}",
+            r.matched, r.renamed, r.failed
+        );
     } else {
-        eprintln!("warning: pf-vdisplay adapter rename (FriendlyName) failed");
+        println!(
+            "renamed pf-vdisplay adapter to 'Yunhuan Virtual Display' (FriendlyName; {} already set)",
+            r.already_branded
+        );
     }
 }
 
