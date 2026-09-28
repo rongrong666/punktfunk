@@ -118,9 +118,10 @@ if ($CertPfxB64) {
     $pfx = Join-Path (Split-Path -Parent $Out) 'driver-signing.pfx'
     $script:ShredPfx = $pfx
     [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($CertPfxB64))
-    $sec = if ($CertPassword) { ConvertTo-SecureString $CertPassword -AsPlainText -Force } else { $null }
     $signArgs = @('/f', $pfx); if ($CertPassword) { $signArgs += @('/p', $CertPassword) }
-    $pubForCer = if ($sec) { Get-PfxCertificate -FilePath $pfx -Password $sec } else { Get-PfxCertificate -FilePath $pfx }
+    # Read the public half straight from the pfx bytes: Get-PfxCertificate only gained -Password in
+    # pwsh 7 — this box's Windows PowerShell 5.1 lacks it. X509Certificate2(path, password) works on both.
+    $pubForCer = if ($CertPassword) { [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx, $CertPassword) } else { [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx) }
 }
 elseif ($requireCert) {
     throw ("release build ($env:GITHUB_REF) with no DRIVER_CERT_PFX_B64 - refusing to sign drivers " +

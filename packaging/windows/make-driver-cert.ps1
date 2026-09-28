@@ -23,6 +23,10 @@
 .PARAMETER OutDir
   Where to write the outputs. Defaults to a fresh timestamped folder under the user profile.
 
+.PARAMETER Subject
+  The certificate subject. Defaults to 'CN=punktfunk-driver' (the historical value, unchanged for
+  the CI secrets); pass 'CN=Yunhuan' for the rebranded cert.
+
 .PARAMETER TestOnly
   Generate, self-test, then delete everything and report. Writes no secrets. Use to verify the
   script works before generating the real key.
@@ -33,12 +37,13 @@
 [CmdletBinding()]
 param(
     [string]$OutDir,
+    [string]$Subject = 'CN=punktfunk-driver',
     [switch]$TestOnly
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-$subject = 'CN=punktfunk-driver'
+$subject = $Subject
 $years   = 10
 
 if (-not $OutDir) {
@@ -104,9 +109,16 @@ if ($signtool) {
     $out = & $signtool sign /fd SHA256 /f $pfxPath /p $pw $scratch 2>&1 | Out-String
     if ($LASTEXITCODE -eq 0) {
         # Assert the signature is present and carries our subject. /pa chain trust FAILS until the
-        # cert is in the machine's trust stores - expected, and not what this checks.
+        # cert is in the machine's trust stores - expected, and not what this checks. That failure
+        # prints to stderr, which under PS 5.1 + $ErrorActionPreference='Stop' is a TERMINATING
+        # NativeCommandError - so relax EAP around this call (a no-op under pwsh 7, where
+        # $PSNativeCommandUseErrorActionPreference=$false already decouples it).
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         $v = & $signtool verify /pa /v $scratch 2>&1 | Out-String
-        $selftest = if ($v -match 'punktfunk-driver') { 'PASS (signtool signed; signature carries CN=punktfunk-driver)' }
+        $ErrorActionPreference = $prevEap
+        $cn = $subject -replace '^CN=', ''
+        $selftest = if ($v -match [regex]::Escape($cn)) { "PASS (signtool signed; signature carries $subject)" }
                     else { 'PASS (signtool signed)' }
     }
     elseif ($out -match '0x80090010') {
@@ -129,7 +141,7 @@ if ($TestOnly) {
     Write-Output ''
     Write-Output "TEST ONLY - nothing kept."
     Write-Output "  thumbprint would have been : $($cert.Thumbprint)"
-    Write-Output "  key size                   : $($cert.PublicKey.GetRSAPublicKey().KeySize) bits"
+    Write-Output "  key size                   : $($cert.PublicKey.Key.KeySize) bits"
     Write-Output "  not after                  : $($cert.NotAfter.ToString('yyyy-MM-dd'))"
     Write-Output "  signtool self-test          : $selftest"
     Write-Output "  extensions                 : $((($cert.Extensions | ForEach-Object { $_.Oid.FriendlyName }) -join ', '))"
@@ -147,7 +159,7 @@ Write-Output ''
 Write-Output "  THUMBPRINT (public - this is the only value to share):"
 Write-Output "      $($cert.Thumbprint)"
 Write-Output ''
-Write-Output "  key size    : $($cert.PublicKey.GetRSAPublicKey().KeySize) bits"
+Write-Output "  key size    : $($cert.PublicKey.Key.KeySize) bits"
 Write-Output "  valid until : $($cert.NotAfter.ToString('yyyy-MM-dd'))"
 Write-Output "  self-test   : $selftest"
 Write-Output ''

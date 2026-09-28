@@ -69,7 +69,7 @@ UmdfLibraryVersion=$UMDFVERSION$
 ServiceBinary=%13%\pf_xusb.dll
 
 [Strings]
-ProviderString = "Punktfunk"
+ProviderString = "Yunhuan"
 StdMfg         = "(Standard system devices)"
 DiskId1        = "Punktfunk XUSB Installation Disk"
 DeviceDesc     = "Punktfunk Virtual Xbox 360 (XUSB)"

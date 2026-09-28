@@ -12,7 +12,7 @@
        a silent downgrade to a throwaway cert - see -RequireSignedCert,
     2. signs the inner yunhuan-host.exe,
     3. stages the pf-vdisplay virtual-display driver bundle (unless -NoDriver),
-    4. runs ISCC to build punktfunk-host-setup-<ver>.exe,
+    4. runs ISCC to build yunhuan-host-setup-<ver>.exe,
     5. signs the setup.exe (timestamped - MANDATORY under Azure signing, see Sign-File),
     6. emits HOST_SETUP_PATH / HOST_CER_PATH to GITHUB_ENV for the publish step. Azure signing
        emits no .cer: the chain is publicly trusted, so there is nothing for a user to import.
@@ -182,8 +182,10 @@ if (-not $NoSign) {
     # Azure signing has no .pfx to read and needs no import - the chain is publicly trusted - so it
     # deliberately produces no .cer and HOST_CER_PATH stays unset.
     if ($signMode -ne 'azure') {
-        $pwsec = if ($PfxPassword) { ConvertTo-SecureString -String $PfxPassword -Force -AsPlainText } else { $null }
-        $pubCert = if ($pwsec) { Get-PfxCertificate -FilePath $pfxPath -Password $pwsec } else { Get-PfxCertificate -FilePath $pfxPath }
+        # Read the public half straight from the pfx bytes: Get-PfxCertificate only gained
+        # -Password in pwsh 7 — Windows PowerShell 5.1 lacks it. X509Certificate2(path, password)
+        # works on both.
+        $pubCert = if ($PfxPassword) { [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $PfxPassword) } else { [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath) }
         Export-Certificate -Cert $pubCert -FilePath $cerPath | Out-Null
         Write-Host "signing cert subject=$($pubCert.Subject) thumbprint=$($pubCert.Thumbprint)"
     }
@@ -240,6 +242,11 @@ $issLocal = Join-Path $OutDir 'punktfunk-host.iss'
 Copy-Item -LiteralPath $hostEnvSrc -Destination $hostEnv -Force
 Copy-Item -LiteralPath $readmeSrc -Destination $readme -Force
 Copy-Item -LiteralPath $iss -Destination $issLocal -Force
+# The Simplified-Chinese messages file the .iss references (`MessagesFile: "ChineseSimplified.isl"`,
+# resolved relative to the staged .iss): the repo carries it because Inno Setup doesn't ship an
+# official one. The CI runner has it in ISCC's Languages dir; a fresh box does not — stage it like
+# the other ISCC inputs.
+Copy-Item -LiteralPath (Join-Path $here 'ChineseSimplified.isl') -Destination (Join-Path $OutDir 'ChineseSimplified.isl') -Force
 # Branding (wizard BMPs + punktfunk.ico, committed outputs of branding/gen-branding.ps1): the .iss
 # references them as "branding\" relative to itself, so stage the dir next to the staged .iss.
 $brandStage = Join-Path $OutDir 'branding'
@@ -419,7 +426,7 @@ Write-Host "==> ISCC $($defines -join ' ') $issLocal"
 & $iscc @defines $issLocal
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
-$setup = Join-Path $OutDir "punktfunk-host-setup-$Version.exe"
+$setup = Join-Path $OutDir "yunhuan-host-setup-$Version.exe"
 if (-not (Test-Path $setup)) { throw "expected installer not produced: $setup" }
 
 # --- sign the setup.exe + clean up ------------------------------------------------------------

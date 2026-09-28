@@ -177,8 +177,8 @@ ServiceBinary="%13%\pf_gamepad.dll"
 pf_gamepad.dll
 
 [Strings]
-ProviderString     ="Punktfunk"
-ManufacturerString ="Punktfunk"
+ProviderString     ="Yunhuan"
+ManufacturerString ="Yunhuan"
 ClassName          ="HID device"
 Disk_Description   ="Punktfunk Gamepad Installation Disk"
 ; One per hardware id — these are what Device Manager shows. Keep them aligned with the product
