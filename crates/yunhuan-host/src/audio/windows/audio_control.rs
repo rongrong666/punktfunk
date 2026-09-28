@@ -294,7 +294,7 @@ pub(crate) fn wire_now_full(park_defaults: bool) -> WiredPlan {
         // cannot carry stereo cannot carry 5.1 either.
         2,
         &pad_ids,
-        // The minted "Punktfunk Speakers/Microphone" ids — tier-0 identity, empty until the
+        // The minted "Yunhuan Speakers/Microphone" ids — tier-0 identity, empty until the
         // provider latches. The ensure hook makes a box where Steam arrives later mint on a
         // wiring pass instead of at the next reboot (cheap once latched; cooled-down retries
         // while not).

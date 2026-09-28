@@ -4,13 +4,20 @@
 //! S2+S3 measured green): instead of borrowing Steam's primary endpoints and bundling VB-Cable
 //! for the mic, the host mints its OWN instances of Valve's streaming-audio drivers —
 //!
-//! * **"Punktfunk Speakers"** (`SteamStreamingSpeakers.inf`): the client-only loopback sink.
+//! * **"Yunhuan Speakers"** (`SteamStreamingSpeakers.inf`): the client-only loopback sink.
 //!   Desktop audio routes here (the wiring plan parks the default playback on it during a
 //!   stream), its WASAPI loopback feeds the encoder, and the host stays silent. Measured
 //!   clean: 48 kHz stereo f32, loopback peak == rendered peak (S2).
-//! * **"Punktfunk Microphone"** (`SteamStreamingMicrophone.inf`): the virtual mic. The host
+//! * **"Yunhuan Microphone"** (`SteamStreamingMicrophone.inf`): the virtual mic. The host
 //!   writes the client's decoded voice into its render side; its capture side surfaces as the
 //!   microphone host apps record. Measured bit-faithful render→capture (S3).
+//!
+//! (Both were "Punktfunk Speakers/Microphone" before the 2026-09 rebrand. The rename propagates
+//! to EXISTING boxes by itself: [`stamp_identity`] runs on every provisioning pass — i.e. every
+//! host start — and [`pe::stamps_served`] only short-circuits when the SERVED stamps already
+//! equal the desired set, so a box with the old names gets re-stamped on the next service start.
+//! The devnode's own DeviceDesc is NOT rewritten on reuse — the serve-startup sweep in
+//! `vdisplay_rename::ensure_audio_devnode_brand` covers that half via the Enum key FriendlyName.)
 //!
 //! Provisioning mirrors the pad-audio provider: a background worker at host start, idempotent
 //! devnode-per-role with a durable `PunktfunkAudioRole` marker in `Device Parameters` (names
@@ -69,8 +76,8 @@ impl Role {
     }
     fn desc(self) -> &'static str {
         match self {
-            Role::Speakers => "Punktfunk Speakers",
-            Role::Mic => "Punktfunk Microphone",
+            Role::Speakers => "Yunhuan Speakers",
+            Role::Mic => "Yunhuan Microphone",
         }
     }
     fn needle(self) -> &'static str {
@@ -414,10 +421,14 @@ fn stamp_identity(endpoint_id: &str, role: Role, capture: bool) {
             key: pe::PKEY_DEVICE_DESC,
             value: pe::StampValue::Str(role.desc()),
         },
+        // The parenthetical half of the endpoint's display string ("Yunhuan Microphone (2-
+        // Yunhuan)"): Windows renders "<DeviceDesc> (<N>- <ENDPOINT_DEVICE_NAME>)". Both halves
+        // are ours to stamp; the "(N-" dedup index is Windows' and disappears only if the older
+        // same-named endpoints are removed.
         pe::Stamp {
             label: "device-name",
             key: pe::PKEY_ENDPOINT_DEVICE_NAME,
-            value: pe::StampValue::Str("Punktfunk"),
+            value: pe::StampValue::Str("Yunhuan"),
         },
     ];
     // The mic pair runs STEREO 48 kHz on both sides — the pins accept it (micpins), and the

@@ -69,7 +69,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             probe_sss_primary(secs)
         }
         Some("cleanup") => cleanup(),
-        // The provider's synchronous pass: mint (or re-find) "Punktfunk Speakers/Microphone"
+        // The provider's synchronous pass: mint (or re-find) "Yunhuan Speakers/Microphone"
         // and publish them for THIS process — `plan` then shows the tier-0 pick.
         Some("mint") => super::minted::devtest_mint(),
         // One real wiring pass (no default parking) + the verdict, readiness included — the
@@ -274,7 +274,7 @@ fn probe_sink(keep: bool) -> Result<()> {
     if peak > SIGNAL_FLOOR {
         println!(
             "  VERDICT: PASS (S2) — default-routed audio reaches the minted Speakers instance \
-             and its WASAPI loopback carries it; \"Punktfunk Speakers\" can be the canonical \
+             and its WASAPI loopback carries it; \"Yunhuan Speakers\" can be the canonical \
              client-only sink."
         );
     } else {

@@ -25,20 +25,29 @@
 //! logged).
 //!
 //! Two device kinds are swept here: the pf-vdisplay DISPLAY adapter ([`ensure_vdisplay_brand`],
-//! matched on description/hardware id) and the pad-AUDIO devnodes ([`ensure_pad_audio_brand`],
-//! `ROOT\MEDIA\00NN`, matched on the durable `PunktfunkPadIndex` marker). The virtual MOUSE is
-//! NOT swept here: its `SWD\PUNKTFUNK\PF_MOUSE_0` devnode only exists while the host process
-//! holds it (the keeper closes the handle on exit and PnP removes the node), so a serve-startup
-//! sweep would race its creation — the mouse's Mfg/ProviderName stamping lives in pf-inject's
-//! keeper path (`mouse_windows.rs::stamp_registry_brand` / `stamp_driver_class_brand`).
+//! matched on description/hardware id) and our AUDIO devnodes under `Enum\ROOT\MEDIA\00NN`
+//! ([`ensure_audio_devnode_brand`], matched on their durable `Device Parameters` markers: the
+//! pad-audio `PunktfunkPadIndex`, and the minted endpoints' `PunktfunkAudioRole` = 1 speakers /
+//! 2 mic — "Punktfunk Speakers/Microphone" → "Yunhuan Speakers/Microphone"). The minted audio
+//! ENDPOINT names propagate through minted.rs's own stamp channel (re-stamped every host start);
+//! this sweep covers the DEVNODE half (Device Manager + the fallback name in the endpoint's
+//! parenthetical).
+//!
+//! The virtual MOUSE is NOT swept here: its `SWD\PUNKTFUNK\PF_MOUSE_0` devnode only exists while
+//! the host process holds it (the keeper closes the handle on exit and PnP removes the node), so
+//! a serve-startup sweep would race its creation — the mouse's Mfg/ProviderName stamping lives
+//! in pf-inject's keeper path (`mouse_windows.rs::stamp_registry_brand` /
+//! `stamp_driver_class_brand`).
 
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE};
 use winreg::RegKey;
 
 /// The display-class branch of the Enum tree — every display adapter's instance key lives here.
 const ENUM_ROOT_DISPLAY: &str = r"SYSTEM\CurrentControlSet\Enum\ROOT\DISPLAY";
-/// The MEDIA-class branch of the Enum tree — the pad-audio devnodes (`ROOT\MEDIA\00NN`) that
-/// `audio::windows::pad_endpoint` mints and binds to Steam's Streaming Speakers driver.
+/// The MEDIA-class branch of the Enum tree — our audio devnodes (`ROOT\MEDIA\00NN`): the
+/// pad-audio ones that `audio::windows::pad_endpoint` mints and the "Yunhuan Speakers"/"Yunhuan
+/// Microphone" ones that `audio::windows::minted` mints, all bound to Valve's Steam Streaming
+/// drivers.
 const ENUM_ROOT_MEDIA: &str = r"SYSTEM\CurrentControlSet\Enum\ROOT\MEDIA";
 /// The brand stamped into the Mfg (制造商) and ProviderName (提供商) values.
 const BRAND: &str = "Yunhuan";
@@ -69,14 +78,22 @@ const DISPLAY_POLICY: BrandPolicy = BrandPolicy {
     provider: true,
     driver_desc: "Yunhuan Virtual Display",
 };
-/// Pad audio: the devnode is ours, but the bound DRIVER is Valve's Steam Streaming Speakers —
-/// rebrand the devnode's own fields, never the class key's provider/description.
-const PAD_AUDIO_POLICY: BrandPolicy = BrandPolicy {
-    friendly_name: "Yunhuan Pad Audio",
+/// Audio devnodes (pad-audio AND the minted Speakers/Microphone): the devnode is ours, but the
+/// bound DRIVER is Valve's — rebrand the devnode's own fields, never the class key's
+/// provider/description. `friendly_name` is overridden per node at sweep time.
+const AUDIO_DEVNODE_POLICY: BrandPolicy = BrandPolicy {
+    friendly_name: "",
     mfg: true,
     provider: false,
     driver_desc: "",
 };
+
+/// The pad-audio devnode brand shown in Device Manager ("声音、视频和游戏控制器").
+const PAD_AUDIO_NAME: &str = "Yunhuan Pad Audio";
+/// The minted loopback sink / virtual mic devnode brands (the `PunktfunkAudioRole` marker values
+/// are persisted identity — see `minted.rs::Role::value`).
+const MINTED_SPEAKERS_NAME: &str = "Yunhuan Speakers";
+const MINTED_MIC_NAME: &str = "Yunhuan Microphone";
 
 /// Per-run outcome, so the install-time caller (`install.rs`) can print an honest summary instead
 /// of the old "empty pipe exits 0" fake success.
@@ -333,42 +350,70 @@ pub fn ensure_vdisplay_brand() -> RenameReport {
     report
 }
 
-/// Rebrand every pad-audio devnode (FriendlyName + Mfg — NEVER the ProviderName/DriverDesc: the
-/// bound driver is Valve's Steam Streaming Speakers, a third-party package whose provider stays
-/// "Valve"). A devnode is OURS iff its `Device Parameters` key carries the `PunktfunkPadIndex`
-/// marker ([`crate::audio::pad_endpoint::PAD_INDEX_VALUE`]) — DeviceDesc is not durable (the
-/// bound driver INF can overwrite it), and foreign MEDIA nodes (Steam's own Streaming Speakers
-/// devnode included) must never be touched. Idempotent; never fails startup — same contract as
-/// [`ensure_vdisplay_brand`]. Only the DEVNODE's identity is rebranded here; the audio ENDPOINT
-/// name stamp ("DualSense Wireless Controller") is what games match on and is deliberately not
-/// touched.
-pub fn ensure_pad_audio_brand() -> RenameReport {
+/// Which of our audio devnodes a `ROOT\MEDIA` instance key is, from its `Device Parameters`
+/// markers — the pure half of [`ensure_audio_devnode_brand`]. `audio_role` is the minted
+/// provider's `PunktfunkAudioRole` DWORD (1 = speakers, 2 = mic); `has_pad_index` is the
+/// presence of the pad provisioner's `PunktfunkPadIndex`. The role marker wins if both exist
+/// (they never coexist today — separate devnodes — but the minted roles have the more specific
+/// name).
+fn media_audio_brand_name(audio_role: Option<u32>, has_pad_index: bool) -> Option<&'static str> {
+    match audio_role {
+        Some(1) => Some(MINTED_SPEAKERS_NAME),
+        Some(2) => Some(MINTED_MIC_NAME),
+        Some(_) => None, // an unknown future role: no name to claim it with
+        None if has_pad_index => Some(PAD_AUDIO_NAME),
+        None => None,
+    }
+}
+
+/// Rebrand every audio devnode we minted ("Punktfunk Pad Audio" → "Yunhuan Pad Audio",
+/// "Punktfunk Speakers"/"Punktfunk Microphone" → "Yunhuan Speakers"/"Yunhuan Microphone"):
+/// FriendlyName + Mfg — NEVER the class key's ProviderName/DriverDesc (the bound driver is
+/// Valve's, a third-party package whose provider stays "Valve"). A devnode is OURS iff its
+/// `Device Parameters` key carries one of the durable markers (see [`media_audio_brand_name`]) —
+/// DeviceDesc is not durable (the bound driver INF can overwrite it), and foreign MEDIA nodes
+/// (Steam's own Streaming Speakers devnode included) must never be touched. Idempotent; never
+/// fails startup — same contract as [`ensure_vdisplay_brand`]. Only the DEVNODE's identity is
+/// rebranded here; the endpoint name stamps ("DualSense Wireless Controller" for games, and the
+/// minted endpoints' own stamps — re-stamped by minted.rs on every host start) are not this
+/// sweep's job.
+pub fn ensure_audio_devnode_brand() -> RenameReport {
     let mut report = RenameReport::default();
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let media_root = match hklm.open_subkey_with_flags(ENUM_ROOT_MEDIA, KEY_READ) {
         Ok(k) => k,
         Err(e) => {
-            // NotFound = no MEDIA-class root devnodes at all (pad audio never provisioned).
+            // NotFound = no MEDIA-class root devnodes at all (nothing ever provisioned).
             if e.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(
                     error = %e,
-                    "pad-audio rename: cannot read {ENUM_ROOT_MEDIA} — devnodes keep their old identity"
+                    "audio-devnode rename: cannot read {ENUM_ROOT_MEDIA} — devnodes keep their old identity"
                 );
             }
             return report;
         }
     };
     for name in media_root.enum_keys().flatten() {
-        // Ours iff the durable marker value exists under `Device Parameters` (see the fn doc).
-        let is_ours = media_root
-            .open_subkey_with_flags(format!(r"{name}\Device Parameters"), KEY_READ)
-            .and_then(|k| k.get_raw_value(crate::audio::pad_endpoint::PAD_INDEX_VALUE))
-            .is_ok();
-        if !is_ours {
+        // Ours iff a durable marker value exists under `Device Parameters` (see the fn doc).
+        let params =
+            media_root.open_subkey_with_flags(format!(r"{name}\Device Parameters"), KEY_READ);
+        let (audio_role, has_pad) = match &params {
+            Ok(k) => (
+                k.get_value::<u32, _>(crate::audio::minted::ROLE_MARKER).ok(),
+                k.get_raw_value(crate::audio::pad_endpoint::PAD_INDEX_VALUE)
+                    .is_ok(),
+            ),
+            Err(_) => (None, false),
+        };
+        let Some(brand_name) = media_audio_brand_name(audio_role, has_pad) else {
             continue;
-        }
+        };
         report.matched += 1;
-        stamp_devnode(&hklm, ENUM_ROOT_MEDIA, &name, &PAD_AUDIO_POLICY, &mut report);
+        let policy = BrandPolicy {
+            friendly_name: brand_name,
+            ..AUDIO_DEVNODE_POLICY
+        };
+        stamp_devnode(&hklm, ENUM_ROOT_MEDIA, &name, &policy, &mut report);
     }
     report
 }
@@ -476,8 +521,12 @@ mod tests {
     #[test]
     fn pad_audio_never_plans_the_provider_hop() {
         // Even with a bound driver, the third-party (Valve) class key is off-limits.
+        let policy = BrandPolicy {
+            friendly_name: PAD_AUDIO_NAME,
+            ..AUDIO_DEVNODE_POLICY
+        };
         let plan = plan_stamp(
-            &PAD_AUDIO_POLICY,
+            &policy,
             Some("Punktfunk Pad Audio"),
             Some("Punktfunk"),
             Some("{4d36e96c-e325-11ce-bfc1-08002be10318}\\0012"),
@@ -489,7 +538,11 @@ mod tests {
 
     #[test]
     fn pad_audio_branded_node_is_a_noop() {
-        let plan = plan_stamp(&PAD_AUDIO_POLICY, Some("Yunhuan Pad Audio"), Some("Yunhuan"), None);
+        let policy = BrandPolicy {
+            friendly_name: PAD_AUDIO_NAME,
+            ..AUDIO_DEVNODE_POLICY
+        };
+        let plan = plan_stamp(&policy, Some("Yunhuan Pad Audio"), Some("Yunhuan"), None);
         assert_eq!(
             plan,
             StampPlan {
@@ -498,5 +551,22 @@ mod tests {
                 provider_path: None,
             }
         );
+    }
+
+    #[test]
+    fn media_markers_map_to_the_right_brand() {
+        assert_eq!(media_audio_brand_name(Some(1), false), Some("Yunhuan Speakers"));
+        assert_eq!(media_audio_brand_name(Some(2), false), Some("Yunhuan Microphone"));
+        assert_eq!(media_audio_brand_name(None, true), Some("Yunhuan Pad Audio"));
+    }
+
+    #[test]
+    fn media_foreign_or_unknown_nodes_claim_nothing() {
+        // Steam's own Streaming devnodes carry no marker; an unknown future role value gets no
+        // name rather than a wrong one.
+        assert_eq!(media_audio_brand_name(None, false), None);
+        assert_eq!(media_audio_brand_name(Some(99), false), None);
+        // Both markers (never happens today): the minted role's more specific name wins.
+        assert_eq!(media_audio_brand_name(Some(2), true), Some("Yunhuan Microphone"));
     }
 }

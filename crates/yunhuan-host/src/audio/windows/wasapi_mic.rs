@@ -4,7 +4,7 @@
 //! **capture** endpoint then surfaces as a microphone that host apps can record from.
 //!
 //! The target comes from the [`audio_control::wire_now`] plan (recomputed on every open): VB-Audio
-//! the minted "Punktfunk Microphone" (tier-0, see `super::minted`), then by name: VB-Audio
+//! the minted "Yunhuan Microphone" (tier-0, see `super::minted`), then by name: VB-Audio
 //! "CABLE Input" (bundled by installers until the audio-substrate change), the Steam Streaming
 //! Microphone, VoiceMeeter, or anything with "virtual" in the name; `YUNHUAN_MIC_DEVICE` overrides.
 //! The plan reserves the mic target and points the desktop-audio loopback at a DIFFERENT endpoint, so

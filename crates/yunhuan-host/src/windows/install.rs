@@ -539,7 +539,7 @@ fn driver_uninstall(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Remove the "Punktfunk Speakers"/"Punktfunk Microphone" endpoints and the per-pad DualSense
+/// Remove the "Yunhuan Speakers"/"Yunhuan Microphone" endpoints and the per-pad DualSense
 /// speaker endpoints the running host minted — the audio half of the surviving-virtual-device
 /// complaint. Must run AFTER `service uninstall`: a live host re-mints them on its next wiring
 /// pass, which would make this sweep look like it did nothing.

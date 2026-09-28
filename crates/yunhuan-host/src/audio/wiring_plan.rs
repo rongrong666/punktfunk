@@ -13,8 +13,8 @@
 //! WASAPI loopback captures *everything* an endpoint renders — including what the virtual mic
 //! writes — so if both land on the same device the client's voice echoes straight back into the
 //! client's own audio stream. **Tier-0** avoids the collision by construction: the host mints
-//! its OWN pair from Steam's streaming drivers ([`MintedIds`] — "Punktfunk Microphone" for the
-//! mic, "Punktfunk Speakers" for the loopback, matched by ID because their names are identical
+//! its OWN pair from Steam's streaming drivers ([`MintedIds`] — "Yunhuan Microphone" for the
+//! mic, "Yunhuan Speakers" for the loopback, matched by ID because their names are identical
 //! to Steam's primaries). Below tier-0, the name ladder keeps the old discipline: the mic is
 //! assigned FIRST (VB-CABLE was bundled by installers until the audio-substrate change; a
 //! user-installed cable still serves) and the loopback gets a *different* endpoint; when only
@@ -121,12 +121,12 @@ pub(crate) fn no_formats(_: &Endpoint) -> Option<MixFormat> {
 /// name-based ladder unchanged.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct MintedIds {
-    /// "Punktfunk Speakers" — an SSS-driver instance reserved as the client-only loopback
+    /// "Yunhuan Speakers" — an SSS-driver instance reserved as the client-only loopback
     /// sink. Never contended by Steam's own Remote Play, deterministic across re-plans.
     pub speakers_render: Option<String>,
-    /// "Punktfunk Microphone" render side — the virtual mic's write target.
+    /// "Yunhuan Microphone" render side — the virtual mic's write target.
     pub mic_render: Option<String>,
-    /// "Punktfunk Microphone" capture side — the microphone host apps record.
+    /// "Yunhuan Microphone" capture side — the microphone host apps record.
     pub mic_capture: Option<String>,
 }
 
@@ -242,14 +242,25 @@ pub(crate) fn silent_sink(lname: &str) -> bool {
 }
 
 /// A capture endpoint that surfaces a VIRTUAL device's audio (cables, streaming mics, mixer
-/// strips, the host's own minted "Punktfunk" microphone) rather than a real microphone. The
+/// strips, the host's own minted microphone) rather than a real microphone. The
 /// recording-default hygiene pass must never move the box's default onto one of these.
 pub(crate) fn virtual_capture(lname: &str) -> bool {
     lname.contains("cable output")
         || lname.contains("steam streaming")
         || lname.contains("voicemeeter")
         || lname.contains("virtual")
-        || lname.contains("punktfunk")
+        // The minted mic capture, by brand name — BOTH brands: endpoints minted before the
+        // 2026-09 rebrand read "Punktfunk Microphone" until the next stamp pass renames them to
+        // "Yunhuan Microphone", and the hygiene verdict must not depend on which half of that
+        // window the box is in.
+        || is_our_brand(lname)
+}
+
+/// A lowercased endpoint/devnode name carries either of our brand names. The ONLY use is
+/// name-fallback hygiene (identity is by id/marker everywhere else) — both brands must match or
+/// a mid-rebrand box changes behaviour between the rename landing and the re-stamp pass.
+pub(crate) fn is_our_brand(lname: &str) -> bool {
+    lname.contains("punktfunk") || lname.contains("yunhuan")
 }
 
 /// The first REAL capture endpoint (skipping `avoid_id` and every [`virtual_capture`]) — where
@@ -365,7 +376,7 @@ pub(crate) fn plan_with_formats(
     let minted_sink = find_by_id(&minted.speakers_render);
 
     // 1. Mic target first — it has the narrower requirements (must be a virtual cable). The
-    //    minted "Punktfunk Microphone" outranks every name-based candidate: it exists for
+    //    minted "Yunhuan Microphone" outranks every name-based candidate: it exists for
     //    exactly this role, and taking it can never cost the loopback anything (the minted
     //    sink is its counterpart). An operator override still beats it.
     let mic_render = match mic_want {
@@ -463,7 +474,7 @@ pub(crate) fn plan_with_formats(
             .iter()
             .find(|(n, id)| not_mic(id) && n.to_lowercase().contains("steam streaming speakers"))
     };
-    // Tier-0 sink: the minted "Punktfunk Speakers". Same quality discipline as every silent
+    // Tier-0 sink: the minted "Yunhuan Speakers". Same quality discipline as every silent
     // sink — a narrowing minted instance demotes below real hardware rather than silently
     // costing quality (S2 measured the driver clean at 48 kHz stereo, so this is a guard, not
     // an expectation).
@@ -612,6 +623,19 @@ mod tests {
 
     fn ep(name: &str) -> Endpoint {
         (name.to_string(), format!("id-{}", name.to_lowercase()))
+    }
+
+    #[test]
+    fn minted_capture_is_virtual_under_both_brands() {
+        // The minted mic capture endpoint must never read as REAL hardware to the
+        // recording-default hygiene — before AND after the rebrand re-stamp.
+        assert!(virtual_capture("punktfunk microphone (2- punktfunk)"));
+        assert!(virtual_capture("yunhuan microphone (2- yunhuan)"));
+        assert!(is_our_brand("punktfunk speakers"));
+        assert!(is_our_brand("yunhuan speakers"));
+        // …and a real microphone still reads real.
+        assert!(!virtual_capture("microphone (realtek hd audio)"));
+        assert!(!is_our_brand("microphone (realtek hd audio)"));
     }
 
     /// The shipped configuration: real output + VB-CABLE (no Steam pair). Mic gets the cable;

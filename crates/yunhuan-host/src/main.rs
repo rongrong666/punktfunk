@@ -482,14 +482,17 @@ fn real_main() -> Result<()> {
             // fix. Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             vdisplay_rename::ensure_vdisplay_brand();
-            // The same rebrand for the pad-audio devnodes ("Punktfunk Pad Audio" → "Yunhuan Pad
-            // Audio" + Mfg, ROOT\MEDIA\00NN, matched on the durable PunktfunkPadIndex marker).
-            // Their class key's ProviderName is deliberately NOT touched — the bound driver is
-            // Valve's Steam Streaming Speakers, not ours. Only the Device-Manager devnode
-            // identity: the audio ENDPOINT name stamp games match on stays as is. Best-effort,
-            // never fails startup.
+            // The same rebrand for our audio devnodes (ROOT\MEDIA\00NN): pad-audio ("Punktfunk
+            // Pad Audio" → "Yunhuan Pad Audio" + Mfg) and the minted audio pair ("Punktfunk
+            // Speakers/Microphone" → "Yunhuan Speakers/Microphone" + Mfg) — matched on the
+            // durable Device Parameters markers (PunktfunkPadIndex / PunktfunkAudioRole), never
+            // on names. Their class key's ProviderName is deliberately NOT touched — the bound
+            // driver is Valve's Steam Streaming Speakers/Microphone, not ours. Only the
+            // Device-Manager devnode identity: the audio ENDPOINT name stamps games match on
+            // stay as they are (minted.rs re-stamps those itself on every host start).
+            // Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
-            vdisplay_rename::ensure_pad_audio_brand();
+            vdisplay_rename::ensure_audio_devnode_brand();
             // Middle-platform device report (中台): with report_url configured (env or
             // client-windows-settings.json) and a WG gate key at hand, POST this host's
             // hostname + IPs + WG public key once per serve start — the install script's

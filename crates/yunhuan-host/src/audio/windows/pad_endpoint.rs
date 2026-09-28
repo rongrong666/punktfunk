@@ -1012,7 +1012,7 @@ fn stamp_endpoint(endpoint_id: &str, pad_index: u8) -> Result<()> {
 }
 
 /// The generic stamp writer behind [`stamp_endpoint`], shared with the minted-audio provider
-/// (which stamps "Punktfunk Speakers/Microphone" names — field-measured necessity: without
+/// (which stamps "Yunhuan Speakers/Microphone" names — field-measured necessity: without
 /// them even the box's owner could not tell the minted instances from Steam's primaries in
 /// the Sound settings zoo).
 pub(crate) fn write_stamps(endpoint_id: &str, stamps: &[Stamp]) -> Result<()> {
