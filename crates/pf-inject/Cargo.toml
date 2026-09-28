@@ -68,6 +68,9 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Memory",
     "Win32_System_IO",
+    # RegOpenKeyExW/RegSetValueExW — the resident mouse's FriendlyName belt-and-braces write
+    # straight into the devnode's Enum key (mouse_windows.rs::stamp_registry_friendly_name).
+    "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",

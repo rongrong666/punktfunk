@@ -76,9 +76,15 @@ impl VirtualMouse {
         };
         // SwDeviceCreate REVIVES an existing devnode with its stored properties (see
         // set_swdevice_name), so a pre-existing pf_mouse_0 keeps the old name no matter what
-        // description we just passed — re-stamp both name properties unconditionally.
+        // description we just passed — re-stamp both name properties unconditionally, and write
+        // the FriendlyName straight into the devnode's Enum key as well: the registry property
+        // store is what Device Manager actually reads, and a revived node's in-memory properties
+        // (set by an OLD build's SwDeviceCreate) may not take the API update at all.
         if let Some(h) = hsw {
             set_swdevice_name(h, "Yunhuan Virtual Mouse");
+        }
+        if let Some(id) = instance_id.as_deref() {
+            stamp_registry_friendly_name(id, "Yunhuan Virtual Mouse");
         }
         // The DATA section goes to whoever THIS devnode says is serving it — not to whatever pid
         // the LocalService-writable mailbox names (security-review 2026-07-28).
@@ -136,6 +142,69 @@ impl VirtualMouse {
             std::ptr::read_unaligned(
                 self.channel.data_base().add(OFF_DRIVER_HEARTBEAT) as *const u32
             )
+        }
+    }
+}
+
+/// Belt-and-braces brand stamp: write the FriendlyName straight into the devnode's Enum key
+/// (`HKLM\SYSTEM\CurrentControlSet\Enum\<instance_id>`). The SWD property store IS that registry
+/// key, and it is what Device Manager reads — the same mechanism the serve-startup sweep uses to
+/// rebrand the display adapter (yunhuan-host `vdisplay_rename`). Needed because
+/// `SwDevicePropertySet` is only documented to reliably update a property that was set at
+/// creation, and a REVIVED devnode carries an old build's create-time properties. Runs as
+/// LocalSystem (the host service), the only principal with write access to Enum keys; a failure
+/// (e.g. `vmouse-spike` from an unelevated shell) warns and is ignored — the API half may still
+/// have landed, and the next service start retries.
+fn stamp_registry_friendly_name(instance_id: &str, name: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE,
+        REG_SZ,
+    };
+    let subkey: Vec<u16> = format!(r"SYSTEM\CurrentControlSet\Enum\{instance_id}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value: Vec<u16> = "FriendlyName"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let data: Vec<u8> = name
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .chain([0, 0])
+        .collect();
+    // SAFETY: subkey/value are NUL-terminated UTF-16 and outlive the calls; `key` is opened with
+    // KEY_SET_VALUE and closed exactly once; `data` is the UTF-16LE bytes of `name` + NUL,
+    // matching REG_SZ.
+    unsafe {
+        let mut key = HKEY::default();
+        if let Err(e) = RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut key,
+        )
+        .ok()
+        {
+            tracing::warn!(
+                error = %e,
+                "virtual-mouse brand: cannot open Enum\\{instance_id} for write (needs SYSTEM) — \
+                 Device Manager may keep showing the old name until the service restarts"
+            );
+            return;
+        }
+        let rc = RegSetValueExW(key, PCWSTR(value.as_ptr()), None, REG_SZ, Some(&data));
+        let _ = RegCloseKey(key);
+        match rc.ok() {
+            Ok(()) => tracing::debug!(
+                "virtual-mouse brand: Enum\\{instance_id} FriendlyName = '{name}' written"
+            ),
+            Err(e) => tracing::warn!(
+                error = %e,
+                "virtual-mouse brand: FriendlyName write to Enum\\{instance_id} failed"
+            ),
         }
     }
 }
@@ -400,6 +469,7 @@ pub fn channel_proof_probe() -> Result<()> {
     let Some(instance_id) = instance_id else {
         anyhow::bail!("SwDeviceCreate reported no instance id — cannot look the devnode up");
     };
+    stamp_registry_friendly_name(&instance_id, "Yunhuan Virtual Mouse (channel-proof probe)");
 
     // PnP has to start the driver and hidclass has to publish the collection interface; both happen
     // in tens of milliseconds, but poll rather than sleep a fixed amount so a slow box still reports.

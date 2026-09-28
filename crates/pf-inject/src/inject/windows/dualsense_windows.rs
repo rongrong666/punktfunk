@@ -392,12 +392,35 @@ pub(super) fn create_swdevice(p: &SwDeviceProfile) -> Result<(HSWDEVICE, Option<
     // SAFETY: info + the buffers outlive the call; `ctx` is a live heap allocation that outlives every
     // path below (reclaimed only where the callback provably ran). windows-rs returns the HSWDEVICE
     // (the C out-param) as the Result value.
+    //
+    // FriendlyName is declared as a CREATE-TIME property (not only via the post-create
+    // [`set_swdevice_name`]) for two reasons from the SwDevicePropertySet docs: only a property
+    // SET AT CREATION can be reliably updated afterwards (the update then applies to the
+    // in-memory value AND the persisted store), and the create-time value is what the Software
+    // Device API re-writes if the property store is ever wiped. The value is the same string as
+    // `pszDeviceDescription` — which on its own loses to the bound INF's DeviceDesc, while
+    // FriendlyName is what Device Manager actually displays. For the pads this equals the INF's
+    // own DeviceDesc, so no visible change there.
+    use windows::Win32::Devices::Properties::{
+        DEVPROPERTY, DEVPROPCOMPKEY, DEVPROP_STORE_SYSTEM, DEVPROP_TYPE_STRING,
+        DEVPKEY_Device_FriendlyName,
+    };
+    let name_props = [DEVPROPERTY {
+        CompKey: DEVPROPCOMPKEY {
+            Key: DEVPKEY_Device_FriendlyName,
+            Store: DEVPROP_STORE_SYSTEM,
+            LocaleName: PCWSTR::null(),
+        },
+        Type: DEVPROP_TYPE_STRING,
+        BufferSize: (desc.len() * 2) as u32,
+        Buffer: desc.as_ptr() as *mut c_void,
+    }];
     let hsw = match unsafe {
         SwDeviceCreate(
             w!("punktfunk"),
             w!("HTREE\\ROOT\\0"),
             &info,
-            None,
+            Some(&name_props),
             Some(sw_create_cb),
             Some(ctx as *const c_void),
         )
