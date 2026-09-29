@@ -414,9 +414,17 @@ pub struct KnownHost {
     pub mgmt_port: Option<u16>,
     /// Share this machine's clipboard with THIS host (design/clipboard-and-file-transfer.md
     /// §5.3 — the Apple client's `StoredHost.clipboardSync`). Per-host, not global: handing a
-    /// host your clipboard is a trust decision about that host. Default off; the host must
+    /// host your clipboard is a trust decision about that host. Default ON; the host must
     /// also advertise `HOST_CAP_CLIPBOARD` and have its own policy enabled.
-    #[serde(default)]
+    ///
+    /// The serde default is a named fn, not bare `#[serde(default)]` (false): serde applies a
+    /// field default only when the key is ABSENT, which is exactly the split this change
+    /// needs — a record whose store never wrote the key upgrades to ON, while an explicit
+    /// `"clipboard_sync": false` in the file (the user's own off, written by any client that
+    /// already had the toggle) still loads as off. A bare `default` cannot tell the two
+    /// apart; an `Option<bool>` could, at the cost of changing the field's type for every
+    /// reader.
+    #[serde(default = "default_clipboard_sync")]
     pub clipboard_sync: bool,
     /// This host's default settings profile (design/client-settings-profiles.md §4.1) — the
     /// one a plain click uses. `None`, or an id whose profile was deleted, means the global
@@ -446,11 +454,22 @@ pub struct KnownHost {
     pub last_mode: Option<(u32, u32, u32)>,
 }
 
+/// Serde default for [`KnownHost::clipboard_sync`] — ON. See the field for why this is a
+/// named fn: it fires only when the key was never written, leaving an explicit persisted
+/// `false` untouched.
+fn default_clipboard_sync() -> bool {
+    true
+}
+
 impl Default for KnownHost {
     /// A blank record with a fresh stable id — the base every construction site builds on
     /// (`KnownHost { name, addr, port, ..Default::default() }`), so adding a field here can't
-    /// silently produce records that lack it. That is not hypothetical: `clipboard_sync`
-    /// survives today only because [`KnownHosts::upsert`] happens to skip it.
+    /// silently produce records that lack it.
+    ///
+    /// `clipboard_sync` is ON here too, matching the serde default: a trust-decision record
+    /// (`persist_host` builds one from `..Default::default()`) carries "no decision made" and
+    /// must read as the default, because [`KnownHosts::upsert`] never moves that field on an
+    /// existing record — the blank record's value is what a NEW host starts with.
     fn default() -> KnownHost {
         KnownHost {
             name: String::new(),
@@ -462,7 +481,7 @@ impl Default for KnownHost {
             mac: Vec::new(),
             os: String::new(),
             mgmt_port: None,
-            clipboard_sync: false,
+            clipboard_sync: true,
             profile_id: None,
             pinned_profiles: Vec::new(),
             id: Some(crate::profiles::new_record_uuid()),
@@ -552,12 +571,61 @@ impl KnownHosts {
         minted
     }
 
+    /// Persist the whole store. Prefer [`update`](Self::update) for any load-modify-save
+    /// write — this raw save of a previously loaded copy is exactly the stale-overwrite race
+    /// `update` exists to close.
     pub fn save(&self) -> Result<()> {
         let p = Self::path()?;
         std::fs::create_dir_all(p.parent().unwrap())?;
         // Temp+rename: losing this file to a torn write costs the user every pairing.
         write_atomic(&p, serde_json::to_string_pretty(self)?.as_bytes())?;
         Ok(())
+    }
+
+    /// Load → mutate → save as ONE merge-on-save step — the only way this store should be
+    /// written. Every writer below goes through it, as do the shells' edit sheets.
+    ///
+    /// The race this exists for: this file's writers run in DIFFERENT processes. A spawned
+    /// session writes what the connect learned (fp, display name, mode, mgmt port,
+    /// last-used) while the GUI's edit sheet saves what the user typed — each a load →
+    /// mutate → whole-file save, so two writers that loaded together saved over each other
+    /// and the FIRST one's change silently reverted. The field report: a clipboard toggle
+    /// the user switched on was undone by the very connect it enabled (the session's
+    /// learn-write carried a copy of the record from before the toggle).
+    ///
+    /// So `f` runs twice. First on a fresh load, to decide whether there is anything to
+    /// write at all — the learn_* paths are called on every discovery tick and every
+    /// connect, and no-change must stay no-write. Then the file is RE-READ at save time and
+    /// `f` re-applied onto what is actually on disk, folding this call's fields into any
+    /// write that landed in between instead of paving over it. `f` must therefore be
+    /// idempotent, and must only ever SET its own fields, never clear another writer's.
+    ///
+    /// A writer landing between the final read and the atomic rename can still lose — that
+    /// window is the serialize+rename itself. Closing it entirely would take a
+    /// cross-process lock file, which this store deliberately does without.
+    ///
+    /// Returns `Ok(true)` when the store was written, `Ok(false)` when `f` found nothing to
+    /// change (or the record it targeted vanished between the probe and the re-read — the
+    /// change is moot and what is on disk is left alone).
+    pub fn update(f: impl Fn(&mut KnownHosts) -> bool) -> Result<bool> {
+        Self::merge_save(Self::load, f)
+    }
+
+    /// [`update`](Self::update) with the load swapped out: [`learn_from_advert`] probes
+    /// through [`read`](Self::read) — `punktfunk discover` calls it, and that verb is
+    /// deliberately not an id-minter (see [`read`](Self::read)). Everything else probes
+    /// through [`load`](Self::load).
+    fn merge_save(fresh: fn() -> KnownHosts, f: impl Fn(&mut KnownHosts) -> bool) -> Result<bool> {
+        let mut probe = fresh();
+        if !f(&mut probe) {
+            return Ok(false);
+        }
+        let mut latest = fresh();
+        if !f(&mut latest) {
+            return Ok(false);
+        }
+        latest.save()?;
+        Ok(true)
     }
 
     pub fn find_by_fp(&self, fp_hex: &str) -> Option<&KnownHost> {
@@ -637,13 +705,15 @@ impl KnownHosts {
             }
             // Everything below is state the user set ON this record, which a refresh (a
             // reconnect, a re-pair, a rediscovery) never carries and therefore must never
-            // clear: the per-host clipboard decision — which survives today only because this
-            // function happens not to mention it — plus the profile binding, its pinned
-            // cards, and the stable id. Only an upsert that actually carries a value moves
-            // one of them.
-            if entry.clipboard_sync {
-                h.clipboard_sync = true;
-            }
+            // clear: the profile binding, its pinned cards, and the stable id. Only an
+            // upsert that actually carries a value moves one of them.
+            //
+            // `clipboard_sync` is deliberately NOT in this list at all: it defaults ON now,
+            // so a refresh built from `..Default::default()` reads as "carries true" and the
+            // old upgrade-only rule would force it back on over the user's explicit off on
+            // every reconnect. The field moves only by a direct write on the stored record
+            // (the edit sheet, the console toggle); a NEW record's starting value comes from
+            // `KnownHost::default()` — ON.
             if entry.profile_id.is_some() {
                 h.profile_id = entry.profile_id;
             }
@@ -673,7 +743,9 @@ impl KnownHosts {
     /// record that survives — its MAC, its OS chain, the profile bound to it, its pinned cards,
     /// when it was last used — so a reinstall doesn't quietly cost the user their setup.
     /// Deliberately NOT carried: `paired` and `clipboard_sync`, which are decisions about one
-    /// specific certificate and have to be made again for a new one, and the stable record id
+    /// specific certificate and are made again for a new one (under the clipboard default
+    /// that means the re-keyed host comes back ON until the user switches it off again), and
+    /// the stable record id
     /// (a deep link written from the retired record falls through to the `host=` recovery the
     /// link grammar already specifies, rather than silently pointing at a new identity).
     ///
@@ -729,7 +801,6 @@ impl KnownHosts {
 /// Load-upsert-save in one step — the pin every trust decision (TOFU accept, PIN
 /// ceremony, delegated approval, headless pairing) ends in.
 pub fn persist_host(name: &str, addr: &str, port: u16, fp_hex: &str, paired: bool) {
-    let mut known = KnownHosts::load();
     // `..Default::default()` deliberately: this builds a record from a trust decision only,
     // so every user-set field (clipboard, profile binding, pins) must arrive as "not carried"
     // — `upsert` then leaves an existing host's own settings alone. A hand-written literal
@@ -737,15 +808,17 @@ pub fn persist_host(name: &str, addr: &str, port: u16, fp_hex: &str, paired: boo
     //
     // `upsert_trusted`, not `upsert`: this IS the authorised decision, so it is also the point
     // at which a host that re-keyed retires its own dead record for this address.
-    known.upsert_trusted(KnownHost {
-        name: name.to_string(),
-        addr: addr.to_string(),
-        port,
-        fp_hex: fp_hex.to_string(),
-        paired,
-        ..Default::default()
+    let _ = KnownHosts::update(|known| {
+        known.upsert_trusted(KnownHost {
+            name: name.to_string(),
+            addr: addr.to_string(),
+            port,
+            fp_hex: fp_hex.to_string(),
+            paired,
+            ..Default::default()
+        });
+        true
     });
-    let _ = known.save();
 }
 
 /// This machine's name — the label a host files this client under in its paired-devices list.
@@ -761,14 +834,13 @@ pub fn device_name() -> String {
 /// placeholder has to go or the host list shows the same box twice. No-op (and no disk write)
 /// when there is none, which is the usual case.
 pub fn forget_placeholder(addr: &str, port: u16) {
-    let mut known = KnownHosts::load();
-    let before = known.hosts.len();
-    known
-        .hosts
-        .retain(|h| !((h.fp_hex.is_empty() || is_pending_fp(&h.fp_hex)) && h.addr == addr && h.port == port));
-    if known.hosts.len() != before {
-        let _ = known.save();
-    }
+    let _ = KnownHosts::update(|known| {
+        let before = known.hosts.len();
+        known
+            .hosts
+            .retain(|h| !((h.fp_hex.is_empty() || is_pending_fp(&h.fp_hex)) && h.addr == addr && h.port == port));
+        known.hosts.len() != before
+    });
 }
 
 /// The record an advert's lesson should land on: the fingerprint match if there is one, else
@@ -837,13 +909,12 @@ pub fn learn_from_advert(
     os: &str,
     mgmt_port: Option<u16>,
 ) {
-    let mut known = KnownHosts::read();
-    let Some(h) = learn_target(&mut known, fp_hex, addr, port) else {
-        return;
-    };
-    if apply_advert(h, mac, os, mgmt_port) {
-        let _ = known.save();
-    }
+    let _ = KnownHosts::merge_save(KnownHosts::read, |known| {
+        let Some(h) = learn_target(known, fp_hex, addr, port) else {
+            return false;
+        };
+        apply_advert(h, mac, os, mgmt_port)
+    });
 }
 
 /// Re-key a saved host's address/port after it rediscovered on a new DHCP lease (matched by
@@ -854,29 +925,32 @@ pub fn rekey_addr(fp_hex: &str, addr: &str, port: u16) {
     if fp_hex.is_empty() {
         return;
     }
-    let mut known = KnownHosts::load();
-    let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
-        return;
-    };
-    if h.addr == addr && h.port == port {
-        return;
-    }
-    h.addr = addr.to_string();
-    h.port = port;
-    let _ = known.save();
+    let _ = KnownHosts::update(|known| {
+        let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
+            return false;
+        };
+        if h.addr == addr && h.port == port {
+            return false;
+        }
+        h.addr = addr.to_string();
+        h.port = port;
+        true
+    });
 }
 
 /// Stamp "now" as this host's last successful connect (drives the hosts page's
 /// most-recent accent). No-op when the fingerprint isn't stored.
 pub fn touch_last_used(fp_hex: &str) {
-    let mut known = KnownHosts::load();
-    if let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) {
+    let _ = KnownHosts::update(|known| {
+        let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
+            return false;
+        };
         h.last_used = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .ok();
-        let _ = known.save();
-    }
+        true
+    });
 }
 
 /// Save a host's management-API port learned from the **session's own `Welcome`**, keyed by
@@ -890,15 +964,16 @@ pub fn learn_mgmt_port_by_fp(fp_hex: &str, mgmt_port: u16) {
     if fp_hex.is_empty() || mgmt_port == 0 {
         return;
     }
-    let mut known = KnownHosts::load();
-    let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
-        return;
-    };
-    if h.mgmt_port == Some(mgmt_port) {
-        return;
-    }
-    h.mgmt_port = Some(mgmt_port);
-    let _ = known.save();
+    let _ = KnownHosts::update(|known| {
+        let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
+            return false;
+        };
+        if h.mgmt_port == Some(mgmt_port) {
+            return false;
+        }
+        h.mgmt_port = Some(mgmt_port);
+        true
+    });
 }
 
 /// Placeholder fingerprint prefix for a host saved BEFORE any connect — the WG-mode
@@ -965,20 +1040,21 @@ pub fn learn_fp_by_addr(addr: &str, port: u16, fp_hex: &str) {
     if fp_hex.is_empty() {
         return;
     }
-    let mut known = KnownHosts::load();
-    let Some(h) = known
-        .hosts
-        .iter_mut()
-        .find(|h| h.addr == addr && h.port == port)
-    else {
-        return;
-    };
-    // A pending placeholder is not a pin: overwrite it with the learned fingerprint.
-    if !h.fp_hex.is_empty() && !is_pending_fp(&h.fp_hex) {
-        return;
-    }
-    h.fp_hex = fp_hex.to_string();
-    let _ = known.save();
+    let _ = KnownHosts::update(|known| {
+        let Some(h) = known
+            .hosts
+            .iter_mut()
+            .find(|h| h.addr == addr && h.port == port)
+        else {
+            return false;
+        };
+        // A pending placeholder is not a pin: overwrite it with the learned fingerprint.
+        if !h.fp_hex.is_empty() && !is_pending_fp(&h.fp_hex) {
+            return false;
+        }
+        h.fp_hex = fp_hex.to_string();
+        true
+    });
 }
 
 /// Learn a host's display name from the **session's own `Welcome`**, keyed by the saved record's
@@ -994,21 +1070,22 @@ pub fn learn_name_by_addr(addr: &str, port: u16, name: &str) {
     if name.is_empty() {
         return;
     }
-    let mut known = KnownHosts::load();
-    let Some(h) = known
-        .hosts
-        .iter_mut()
-        .find(|h| h.addr == addr && h.port == port)
-    else {
-        return;
-    };
-    let address_style =
-        h.name.is_empty() || h.name == addr || h.name == format!("{addr}:{port}");
-    if !address_style || h.name == name {
-        return;
-    }
-    h.name = name.to_string();
-    let _ = known.save();
+    let _ = KnownHosts::update(|known| {
+        let Some(h) = known
+            .hosts
+            .iter_mut()
+            .find(|h| h.addr == addr && h.port == port)
+        else {
+            return false;
+        };
+        let address_style =
+            h.name.is_empty() || h.name == addr || h.name == format!("{addr}:{port}");
+        if !address_style || h.name == name {
+            return false;
+        }
+        h.name = name.to_string();
+        true
+    });
 }
 
 /// Learn the display mode a session actually ran at (the Welcome's resolved mode), keyed by
@@ -1020,19 +1097,20 @@ pub fn learn_mode_by_addr(addr: &str, port: u16, mode: (u32, u32, u32)) {
     if mode.0 == 0 || mode.1 == 0 {
         return;
     }
-    let mut known = KnownHosts::load();
-    let Some(h) = known
-        .hosts
-        .iter_mut()
-        .find(|h| h.addr == addr && h.port == port)
-    else {
-        return;
-    };
-    if h.last_mode == Some(mode) {
-        return;
-    }
-    h.last_mode = Some(mode);
-    let _ = known.save();
+    let _ = KnownHosts::update(|known| {
+        let Some(h) = known
+            .hosts
+            .iter_mut()
+            .find(|h| h.addr == addr && h.port == port)
+        else {
+            return false;
+        };
+        if h.last_mode == Some(mode) {
+            return false;
+        }
+        h.last_mode = Some(mode);
+        true
+    });
 }
 
 /// [`learn_name_by_addr`] keyed by fingerprint instead — for connect paths (the console) that
@@ -1043,17 +1121,18 @@ pub fn learn_name_by_fp(fp_hex: &str, name: &str) {
     if fp_hex.is_empty() || name.is_empty() {
         return;
     }
-    let mut known = KnownHosts::load();
-    let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
-        return;
-    };
-    let address_style =
-        h.name.is_empty() || h.name == h.addr || h.name == format!("{}:{}", h.addr, h.port);
-    if !address_style || h.name == name {
-        return;
-    }
-    h.name = name.to_string();
-    let _ = known.save();
+    let _ = KnownHosts::update(|known| {
+        let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
+            return false;
+        };
+        let address_style =
+            h.name.is_empty() || h.name == h.addr || h.name == format!("{}:{}", h.addr, h.port);
+        if !address_style || h.name == name {
+            return false;
+        }
+        h.name = name.to_string();
+        true
+    });
 }
 
 /// Run the SPAKE2 PIN ceremony against a host. `device_name` is the label the HOST
@@ -1835,13 +1914,37 @@ impl Settings {
 
     /// Fire-and-forget by design (a failed settings write must never take a stream down),
     /// but temp+rename: this file has five whole-file writers, and a torn one loads as
-    /// `Default` — i.e. silently resets every setting the user has.
+    /// `Default` — i.e. silently resets every setting the user has. Prefer
+    /// [`update`](Self::update) for any load-modify-save write — a raw save of a previously
+    /// loaded copy is exactly the stale-overwrite race `update` exists to close.
     pub fn save(&self) {
         let Ok(p) = Self::path() else { return };
         let _ = std::fs::create_dir_all(p.parent().unwrap());
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = write_atomic(&p, s.as_bytes());
         }
+    }
+
+    /// [`KnownHosts::update`] for the settings file, and for the same reason: this file's
+    /// writers also run in different processes (the shells' settings pages, the session's
+    /// console settings screen, the spawner's window-size persist), and a whole-struct save
+    /// of a stale copy silently reverts whatever another writer just stored. `edit` runs on
+    /// a fresh load to decide whether there is anything to write, then the file is RE-READ
+    /// at save time and `edit` re-applied onto it, so a write that landed in between
+    /// survives. `edit` must be idempotent and only ever set its own fields.
+    ///
+    /// Returns false (no disk write) when `edit` changed nothing.
+    pub fn update(edit: impl Fn(&mut Settings) -> bool) -> bool {
+        let mut probe = Self::load();
+        if !edit(&mut probe) {
+            return false;
+        }
+        let mut latest = Self::load();
+        if !edit(&mut latest) {
+            return false;
+        }
+        latest.save();
+        true
     }
 }
 
@@ -2233,6 +2336,142 @@ mod tests {
         assert_ne!(k.hosts[0].id.as_deref(), Some(""));
     }
 
+    /// The clipboard default flipped ON — but only for records whose store never wrote the
+    /// key. An explicit `"clipboard_sync": false` (the user's own off, or any older client's
+    /// write) still loads as off. The named serde default is what splits "absent" from
+    /// "explicitly false"; bare `#[serde(default)]` would have turned every pre-existing
+    /// record ON, silently overrunning decisions the user already made.
+    #[test]
+    fn clipboard_sync_defaults_on_only_when_the_key_was_never_written() {
+        let base = |extra: &str| {
+            format!(
+                r#"{{"hosts":[{{"name":"Desk","addr":"192.168.1.50","port":9777,
+                "fp_hex":"{}","paired":true{extra}}}]}}"#,
+                fp('a')
+            )
+        };
+        let absent: KnownHosts = serde_json::from_str(&base("")).unwrap();
+        assert!(absent.hosts[0].clipboard_sync, "never written → ON");
+        let off: KnownHosts = serde_json::from_str(&base(r#", "clipboard_sync": false"#)).unwrap();
+        assert!(!off.hosts[0].clipboard_sync, "explicit false stays off");
+        let on: KnownHosts = serde_json::from_str(&base(r#", "clipboard_sync": true"#)).unwrap();
+        assert!(on.hosts[0].clipboard_sync);
+        // And a freshly built record (what `persist_host` pushes for a new host) starts ON.
+        assert!(KnownHost::default().clipboard_sync);
+    }
+
+    /// The store's writers run in different processes — a spawned session's learn_* beside
+    /// the GUI's edit sheet — and a whole-file save of a stale copy used to silently revert
+    /// the other writer's field (the clipboard toggle undone by the connect it enabled).
+    /// `KnownHosts::update` re-reads the file at save time and re-applies only its own
+    /// change, so a write that landed between the probe and the save survives. The test
+    /// injects that concurrent write from INSIDE the mutation's first (probe) run — the one
+    /// moment a blind save would lose it — and then drives both directions.
+    ///
+    /// THE one env-mutating test in this binary (the discipline `clients/linux/src/spawn.rs`
+    /// documented first): one test, one fake config dir, no restore — nothing else here
+    /// touches the process-wide var, so parallel tests never race on it.
+    #[test]
+    fn merge_on_save_keeps_a_concurrent_writers_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "pf-client-core-merge-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: the only env-mutating test in this binary (see the doc above).
+        #[cfg(windows)]
+        unsafe {
+            std::env::set_var("APPDATA", &dir)
+        };
+        // SAFETY: see above.
+        #[cfg(not(windows))]
+        unsafe {
+            std::env::set_var("HOME", &dir)
+        };
+
+        // A saved host with the clipboard explicitly OFF and an address-style name.
+        let path = KnownHosts::path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let fp_a = fp('a');
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"hosts":[{{"name":"10.0.0.9","addr":"10.0.0.9","port":9777,
+                "fp_hex":"{fp_a}","paired":true,"clipboard_sync":false}}]}}"#
+            ),
+        )
+        .unwrap();
+
+        /// What a concurrent process's write looks like from inside this one: a straight
+        /// read-modify-write of the file, applied to whichever field the scenario needs.
+        let inject = |path: &std::path::Path, f: &dyn Fn(&mut KnownHosts)| {
+            let mut disk: KnownHosts =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            f(&mut disk);
+            std::fs::write(path, serde_json::to_string_pretty(&disk).unwrap()).unwrap();
+        };
+
+        // Direction 1: the edit sheet's save (clipboard ON), with a session learn-write
+        // (the host's display name) landing between our probe and our save.
+        let injected = std::cell::Cell::new(false);
+        KnownHosts::update(|k| {
+            let h = k.hosts.iter_mut().find(|h| h.fp_hex == fp_a).unwrap();
+            h.clipboard_sync = true;
+            if !injected.replace(true) {
+                inject(&path, &|d| {
+                    d.hosts.iter_mut()
+                        .find(|h| h.fp_hex == fp_a)
+                        .unwrap()
+                        .name = "客厅".into();
+                });
+            }
+            true
+        })
+        .unwrap();
+        let back = KnownHosts::read();
+        let h = back.hosts.iter().find(|h| h.fp_hex == fp_a).unwrap();
+        assert!(h.clipboard_sync, "our own change landed");
+        assert_eq!(h.name, "客厅", "the concurrent learn-write survived our save");
+
+        // Direction 2: a learn_*-style write (the session's last-mode), with the edit
+        // sheet's save (clipboard back OFF) landing in between.
+        let injected = std::cell::Cell::new(false);
+        KnownHosts::update(|k| {
+            let h = k.hosts.iter_mut().find(|h| h.fp_hex == fp_a).unwrap();
+            h.last_mode = Some((2560, 1440, 60));
+            if !injected.replace(true) {
+                inject(&path, &|d| {
+                    d.hosts
+                        .iter_mut()
+                        .find(|h| h.fp_hex == fp_a)
+                        .unwrap()
+                        .clipboard_sync = false;
+                });
+            }
+            true
+        })
+        .unwrap();
+        let back = KnownHosts::read();
+        let h = back.hosts.iter().find(|h| h.fp_hex == fp_a).unwrap();
+        assert_eq!(h.last_mode, Some((2560, 1440, 60)), "our own change landed");
+        assert!(!h.clipboard_sync, "the concurrent edit-sheet save survived");
+
+        // No-change stays no-write: the file's mtime must not move.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let wrote = KnownHosts::update(|k| {
+            assert!(k.hosts.iter().any(|h| h.fp_hex == fp_a));
+            false // the stored mode already matches — nothing to write
+        })
+        .unwrap();
+        assert!(!wrote);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `upsert` refreshes what a reconnect actually knows and preserves what the user set:
     /// the profile binding, the pinned cards, the clipboard decision and the stable id all
     /// survive a trust-decision upsert that carries none of them (the bug `clipboard_sync`
@@ -2395,9 +2634,11 @@ mod tests {
         assert_eq!(h.profile_id.as_deref(), Some("aaaaaaaaaaaa"));
         assert_eq!(h.pinned_profiles, vec!["bbbbbbbbbbbb".to_string()]);
         assert_eq!(h.last_used, Some(1000));
-        // What described the dead IDENTITY does not: the clipboard grant is a decision about
-        // one certificate, and the retired record's stable id must not follow a new one.
-        assert!(!h.clipboard_sync);
+        // What described the dead IDENTITY does not ride along: the clipboard grant is a
+        // decision about one certificate, so it is NOT carried — the new record starts at the
+        // default (ON) and the user decides again — and the retired record's stable id must
+        // not follow a new one.
+        assert!(h.clipboard_sync, "not carried: the re-keyed host starts at the default");
         assert_ne!(
             h.id.as_deref(),
             Some("11111111-2222-4333-8444-555555555555")

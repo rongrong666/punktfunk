@@ -25,24 +25,34 @@ use yunhuan_core::quic::ClipOffer;
 pub mod host;
 
 /// Operator clipboard policy from `YUNHUAN_CLIPBOARD` (`design/clipboard-and-file-transfer.md`
-/// §4.2): `off` (default — the whole feature is dark), `on` / `1` (text + files), `text-only` /
-/// `no-files` (text/RTF/HTML/image only). Returns `None` when clipboard is off (the host neither
-/// advertises the cap nor accepts fetch streams); otherwise the permitted-format
-/// [`yunhuan_core::quic::CLIP_POLICY_TEXT`] / `CLIP_POLICY_FILES` bitfield.
+/// §4.2). Returns `None` when clipboard is off (the host neither advertises the cap nor accepts
+/// fetch streams); otherwise the permitted-format [`yunhuan_core::quic::CLIP_POLICY_TEXT`] /
+/// `CLIP_POLICY_FILES` bitfield.
+///
+/// The variable UNSET means ON at text level — shared clipboard defaults on at both ends,
+/// and text/RTF/HTML/image is the conservative tier (no file transfers). An explicit
+/// `off` / `0` / `false` (or a set-but-empty value) keeps the whole feature dark;
+/// `text-only` / `no-files` / `text` pins the text tier; `on` / `1` / any other truthy value
+/// permits text + files.
 ///
 /// The policy gates the advertised capability and whether the [`host::session`] coordinator
 /// starts. `off` keeps the whole feature dark.
 pub fn policy() -> Option<u8> {
+    policy_from(std::env::var("YUNHUAN_CLIPBOARD").ok().as_deref())
+}
+
+/// The pure mapping behind [`policy`], split out so the table is testable without touching
+/// the process-wide env (tests run in parallel threads; an env-driven test would race them).
+fn policy_from(value: Option<&str>) -> Option<u8> {
     use yunhuan_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
-    match std::env::var("YUNHUAN_CLIPBOARD")
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "" | "0" | "off" | "false" => None,
-        "text-only" | "no-files" | "text" => Some(CLIP_POLICY_TEXT),
-        _ => Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES), // "on" / "1" / anything truthy
+    match value {
+        // Unset: the feature defaults ON at text level. Only an explicit off stays off.
+        None => Some(CLIP_POLICY_TEXT),
+        Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "off" | "false" => None,
+            "text-only" | "no-files" | "text" => Some(CLIP_POLICY_TEXT),
+            _ => Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES), // "on" / "1" / anything truthy
+        },
     }
 }
 
@@ -148,4 +158,30 @@ pub fn spawn_decline_loop(conn: quinn::Connection) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::policy_from;
+    use yunhuan_core::quic::{CLIP_POLICY_FILES, CLIP_POLICY_TEXT};
+
+    /// The default flipped ON: `YUNHUAN_CLIPBOARD` unset now means text-level sharing, and
+    /// only an explicit off keeps the feature dark. The truthy/text mappings are unchanged.
+    #[test]
+    fn policy_defaults_on_at_text_level_unless_explicitly_off() {
+        assert_eq!(policy_from(None), Some(CLIP_POLICY_TEXT), "unset → text");
+        for off in ["", "0", "off", "false", " OFF "] {
+            assert_eq!(policy_from(Some(off)), None, "{off:?} keeps the feature dark");
+        }
+        for text in ["text", "text-only", "no-files", "TEXT"] {
+            assert_eq!(policy_from(Some(text)), Some(CLIP_POLICY_TEXT), "{text:?}");
+        }
+        for on in ["on", "1", "yes"] {
+            assert_eq!(
+                policy_from(Some(on)),
+                Some(CLIP_POLICY_TEXT | CLIP_POLICY_FILES),
+                "{on:?} permits text + files"
+            );
+        }
+    }
 }

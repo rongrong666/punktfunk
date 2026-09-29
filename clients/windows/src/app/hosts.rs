@@ -597,8 +597,14 @@ fn edit_editor(
             clip_draft.clone(),
         );
         move || {
-            let mut known = KnownHosts::load();
-            if let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) {
+            // Merge-on-save (`KnownHosts::update`): the spawned session writes what each
+            // connect learned (fp, name, mode, mgmt port, last-used) to the same file from
+            // its own process; saving the snapshot loaded at click time would silently
+            // revert those — the race that used to undo this very sheet's clipboard toggle.
+            let _ = KnownHosts::update(|known| {
+                let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) else {
+                    return false;
+                };
                 // Each field falls back to what was stored: a cleared box means "leave it",
                 // never "erase it" — except the MAC, which is legitimately clearable.
                 let name = name_draft.borrow().trim().to_string();
@@ -624,8 +630,8 @@ fn edit_editor(
                         .collect()
                 };
                 h.clipboard_sync = *clip_draft.borrow();
-            }
-            let _ = known.save();
+                true
+            });
             se.call(None);
         }
     };
@@ -659,11 +665,18 @@ fn edit_editor(
                 let Some(id) = ids.get(i.max(0) as usize) else {
                     return;
                 };
-                let mut known = KnownHosts::load();
-                if let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) {
-                    h.profile_id = (!id.is_empty()).then(|| id.clone());
-                    let _ = known.save();
-                }
+                // Merge-on-save, same reason as Save above.
+                let _ = KnownHosts::update(|known| {
+                    let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) else {
+                        return false;
+                    };
+                    let binding = (!id.is_empty()).then(|| id.clone());
+                    if h.profile_id == binding {
+                        return false;
+                    }
+                    h.profile_id = binding;
+                    true
+                });
             })
     };
     let field = |label: &str, value: String, placeholder: &str, draft: HookRef<String>| {
@@ -730,8 +743,8 @@ fn edit_editor(
                     .off_content("关")
                     .on_toggled(move |v: bool| clip_draft.set(v)),
                 text_block(
-                    "在一台机器上复制，在另一台机器上粘贴。默认对所有主机关闭，需在此\
-                     开启；主机端也必须允许剪贴板共享。",
+                    "在一台机器上复制，在另一台机器上粘贴。默认对所有主机开启（文本），可\
+                     在此按主机关闭；主机端的策略也必须允许剪贴板共享。",
                 )
                 .font_size(12.0)
                 .foreground(ThemeRef::SecondaryText)
@@ -845,7 +858,9 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                     .map(|h| h.mac.join(", "))
                     .unwrap_or_default(),
             );
-            clip_draft.set(stored.as_ref().is_some_and(|h| h.clipboard_sync));
+            // Clipboard defaults ON (the serde default for a record that never wrote the
+            // key); a host with no stored record at all gets the same default here.
+            clip_draft.set(stored.as_ref().map(|h| h.clipboard_sync).unwrap_or(true));
             edit_seed.set(active);
         }
     }
@@ -856,9 +871,10 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     let mut known = KnownHosts::load();
     // Stores written before pending-fp ids existed hold several WG hosts with an EMPTY
     // fingerprint — and every host row is keyed by fp, so they were one and the same row
-    // (the edit sheet showed the first one's values for all of them). Repair in place.
+    // (the edit sheet showed the first one's values for all of them). Repair in place, and
+    // persist through merge-on-save so a concurrent session learn-write isn't reverted.
     if crate::trust::repair_pending_fps(&mut known) {
-        let _ = known.save();
+        let _ = KnownHosts::update(|k| crate::trust::repair_pending_fps(k));
     }
 
     // Responsive column count from the live window width (re-renders on resize): as many
@@ -978,13 +994,15 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                                     return;
                                 }
                                 {
-                                    // Load-modify-save off the file (the speed test's
-                                    // discipline): another writer may have moved it under
-                                    // this snapshot.
-                                    let mut s = c.settings.lock().unwrap();
-                                    *s = crate::trust::Settings::load();
-                                    s.wall_fps = fps;
-                                    s.save();
+                                    // Merge-on-save (`Settings::update`): re-reads the file
+                                    // at save time and re-applies this one field, so another
+                                    // writer's change that landed in between survives.
+                                    crate::trust::Settings::update(|s| {
+                                        s.wall_fps = fps;
+                                        true
+                                    });
+                                    *c.settings.lock().unwrap() =
+                                        crate::trust::Settings::load();
                                 }
                                 // A live wall takes the new rate NOW — start_wall stops the
                                 // old batch before spinning the new one.
@@ -1226,15 +1244,19 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                                 return;
                             };
                             tracing::info!(pin = %id, host = %fp, on, "pin toggle");
-                            let mut known = KnownHosts::load();
-                            if let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) {
+                            let r = KnownHosts::update(|known| {
+                                let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp)
+                                else {
+                                    return false;
+                                };
                                 h.pinned_profiles.retain(|x| x != id);
                                 if on {
                                     h.pinned_profiles.push(id.clone());
                                 }
-                                if let Err(e) = known.save() {
-                                    tracing::warn!(error = %format!("{e:#}"), "saving a pin");
-                                }
+                                true
+                            });
+                            if let Err(e) = r {
+                                tracing::warn!(error = %format!("{e:#}"), "saving a pin");
                             }
                             // The store changed behind the tiles and nothing the page reads
                             // as state did — the bump is what makes the pinned tile appear
@@ -1438,14 +1460,17 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             }
                             other if other == unpin_item => {
                                 tracing::info!(pin = %pin_id, host = %fp, on = false, "pin toggle");
-                                let mut known = KnownHosts::load();
-                                if let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) {
+                                let r = KnownHosts::update(|known| {
+                                    let Some(h) =
+                                        known.hosts.iter_mut().find(|h| h.fp_hex == fp)
+                                    else {
+                                        return false;
+                                    };
                                     h.pinned_profiles.retain(|x| x != &pin_id);
-                                    if let Err(e) = known.save() {
-                                        tracing::warn!(
-                                            error = %format!("{e:#}"), "saving a pin"
-                                        );
-                                    }
+                                    true
+                                });
+                                if let Err(e) = r {
+                                    tracing::warn!(error = %format!("{e:#}"), "saving a pin");
                                 }
                                 // Same reason as the primary tile's toggle: nothing the page reads
                                 // as state changed, so the bump is what makes this tile vanish NOW.
@@ -1508,9 +1533,9 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 if r == ContentDialogResult::Primary
                     && let Some((fp, _)) = &pending
                 {
-                    let mut known = KnownHosts::load();
-                    known.remove_by_fp(fp);
-                    let _ = known.save();
+                    // Merge-on-save: a session learn-write that landed since this dialog
+                    // opened survives the removal.
+                    let _ = KnownHosts::update(|known| known.remove_by_fp(fp));
                 }
                 sf.call(None); // re-renders the page; the row is gone on the next load
             })
@@ -1570,34 +1595,37 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             };
             // Persist the WG keys on this host's record (updating it in place when the
             // address is already saved), so the next connect needs no dialog at all.
-            let mut known = KnownHosts::load();
-            // Repair stores written before pending ids existed: any host still on an
-            // empty fp gets a unique one FIRST, or the addr-match below and every
-            // fp-keyed menu (edit/forget/…) collapses all such hosts into one row.
-            if crate::trust::repair_pending_fps(&mut known) {
-                let _ = known.save();
-            }
-            if let Some(h) = known
-                .hosts
-                .iter_mut()
-                .find(|h| h.addr == addr && h.port == port)
-            {
-                h.wg = Some(peer);
-            } else {
-                // A saved-before-connect host still needs a unique row key: mint a
-                // pending fp (learn_fp_by_addr swaps in the real one on first connect).
-                let pending =
-                    mint_pending_fp(&format!("{addr}:{port}:{}", peer.client_priv));
-                known.hosts.push(KnownHost {
-                    name: addr.clone(),
-                    addr: addr.clone(),
-                    port,
-                    fp_hex: pending,
-                    wg: Some(peer),
-                    ..Default::default()
-                });
-            }
-            if let Err(e) = known.save() {
+            // Merge-on-save (`KnownHosts::update`): a session learn-write that landed since
+            // the modal opened survives this save.
+            let r = KnownHosts::update(|known| {
+                // Repair stores written before pending ids existed: any host still on an
+                // empty fp gets a unique one FIRST, or the addr-match below and every
+                // fp-keyed menu (edit/forget/…) collapses all such hosts into one row.
+                crate::trust::repair_pending_fps(known);
+                if let Some(h) = known
+                    .hosts
+                    .iter_mut()
+                    .find(|h| h.addr == addr && h.port == port)
+                {
+                    h.wg = Some(peer.clone());
+                } else {
+                    // A saved-before-connect host still needs a unique row key: mint a
+                    // pending fp (learn_fp_by_addr swaps in the real one on first connect).
+                    // The mint is deterministic, so this closure's two runs agree.
+                    let pending =
+                        mint_pending_fp(&format!("{addr}:{port}:{}", peer.client_priv));
+                    known.hosts.push(KnownHost {
+                        name: addr.clone(),
+                        addr: addr.clone(),
+                        port,
+                        fp_hex: pending,
+                        wg: Some(peer.clone()),
+                        ..Default::default()
+                    });
+                }
+                true
+            });
+            if let Err(e) = r {
                 st.call(format!("无法保存主机记录：{e}"));
                 return;
             }

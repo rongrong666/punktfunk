@@ -423,20 +423,22 @@ fn commit(
     ctx: &Arc<AppCtx>,
     scope: &str,
     rev: (u64, &AsyncSetState<u64>),
-    edit: impl FnOnce(&mut Settings),
+    edit: impl Fn(&mut Settings),
 ) {
     if scope.is_empty() {
-        // Rebase on the file before the whole-struct save: the process-lifetime snapshot
-        // in `ctx.settings` is not the only writer — a spawned session persists its
+        // Merge-on-save through `Settings::update`: the process-lifetime snapshot in
+        // `ctx.settings` is not the file's only writer — a spawned session persists its
         // match-window size, the console's own settings screen saves too — and saving the
         // stale snapshot would silently revert whatever they stored (the same
         // load-modify-save family as the GTK dialog's 2026-07-31 fix; profiles.rs
-        // documents why there's no merge). The edit lands on the fresh load, and the
-        // snapshot follows so every row keeps rendering what's on disk.
-        let mut s = ctx.settings.lock().unwrap();
-        *s = Settings::load();
-        edit(&mut s);
-        s.save();
+        // documents why there's no merge). `update` re-reads the file at save time and
+        // re-applies `edit` onto it, and the snapshot then follows the file so every row
+        // keeps rendering what's on disk.
+        Settings::update(|s| {
+            edit(s);
+            true
+        });
+        *ctx.settings.lock().unwrap() = Settings::load();
         rev.1.call(rev.0 + 1);
         return;
     }
@@ -981,14 +983,15 @@ pub(crate) fn settings_page(
                     keys.get(sel - 1).cloned()
                 };
                 // Apply live to the gamepad service and persist — the spawned session
-                // reads `forward_pad` at connect. Rebase on the file first (the same
-                // discipline as `commit()`): this handler bypasses commit and a stale
-                // whole-struct save would revert other writers.
+                // reads `forward_pad` at connect. Merge-on-save (`Settings::update`):
+                // this handler bypasses commit and a stale whole-struct save would
+                // revert other writers; the snapshot then follows the file.
                 svc.set_pinned(key.clone());
-                let mut s = ctx2.settings.lock().unwrap();
-                *s = Settings::load();
-                s.forward_pad = key.unwrap_or_default();
-                s.save();
+                crate::trust::Settings::update(|s| {
+                    s.forward_pad = key.clone().unwrap_or_default();
+                    true
+                });
+                *ctx2.settings.lock().unwrap() = Settings::load();
             })
             // Dimmed with the master switch above it, like echo cancellation under the mic
             // (see that row) — this and the three below have nothing to act on while no

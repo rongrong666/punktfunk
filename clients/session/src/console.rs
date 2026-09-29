@@ -571,25 +571,28 @@ impl ServiceState {
                     .ok();
             }
             ConsoleCmd::SaveHost { name, addr, port } => {
-                let mut known = trust::KnownHosts::load();
                 // Manual entries have no fingerprint yet, so `upsert` (fp-keyed) would
-                // collide two of them — key manual saves by address instead.
-                if let Some(h) = known
-                    .index_by_addr(&addr, port)
-                    .and_then(|i| known.hosts.get_mut(i))
-                {
-                    if !name.is_empty() {
-                        h.name = name;
+                // collide two of them — key manual saves by address instead. Merge-on-save
+                // (`KnownHosts::update`): the session's own learn-writes hit this file too.
+                let r = trust::KnownHosts::update(|known| {
+                    if let Some(h) = known
+                        .index_by_addr(&addr, port)
+                        .and_then(|i| known.hosts.get_mut(i))
+                    {
+                        if !name.is_empty() {
+                            h.name = name.clone();
+                        }
+                    } else {
+                        known.hosts.push(trust::KnownHost {
+                            name: if name.is_empty() { addr.clone() } else { name.clone() },
+                            addr: addr.clone(),
+                            port,
+                            ..Default::default()
+                        });
                     }
-                } else {
-                    known.hosts.push(trust::KnownHost {
-                        name: if name.is_empty() { addr.clone() } else { name },
-                        addr,
-                        port,
-                        ..Default::default()
-                    });
-                }
-                if let Err(e) = known.save() {
+                    true
+                });
+                if let Err(e) = r {
                     tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
                 }
                 self.last_probe = Instant::now() - Duration::from_secs(60); // probe it now
@@ -600,37 +603,51 @@ impl ServiceState {
                 addr,
                 port,
             } => {
-                let mut known = trust::KnownHosts::load();
-                let Some(h) = index_for_key(&known, &key).and_then(|i| known.hosts.get_mut(i))
-                else {
-                    tracing::warn!(%key, "edit for an unknown host — ignoring");
-                    return;
-                };
                 // Edited IN PLACE rather than removed and re-added: the fingerprint, the
                 // learned MAC, the pinned cards and the profile binding all hang off this
                 // entry, and re-adding would silently unpair a host the user only renamed.
-                h.name = if name.trim().is_empty() {
-                    addr.clone()
-                } else {
-                    name
-                };
-                h.addr = addr;
-                h.port = port;
-                if let Err(e) = known.save() {
+                // Merge-on-save (`KnownHosts::update`), same reason as everywhere else here.
+                let found = std::cell::Cell::new(false);
+                let r = trust::KnownHosts::update(|known| {
+                    let Some(h) =
+                        index_for_key(known, &key).and_then(|i| known.hosts.get_mut(i))
+                    else {
+                        return false;
+                    };
+                    found.set(true);
+                    h.name = if name.trim().is_empty() {
+                        addr.clone()
+                    } else {
+                        name.clone()
+                    };
+                    h.addr = addr.clone();
+                    h.port = port;
+                    true
+                });
+                if !found.get() {
+                    tracing::warn!(%key, "edit for an unknown host — ignoring");
+                }
+                if let Err(e) = r {
                     tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
                 }
                 self.last_probe = Instant::now() - Duration::from_secs(60); // the address moved
             }
             ConsoleCmd::ForgetHost { key } => {
-                let mut known = trust::KnownHosts::load();
-                let Some(i) = index_for_key(&known, &key) else {
+                let gone = std::cell::RefCell::new(None);
+                let r = trust::KnownHosts::update(|known| {
+                    let Some(i) = index_for_key(known, &key) else {
+                        return false;
+                    };
+                    *gone.borrow_mut() = Some(known.hosts.remove(i));
+                    true
+                });
+                if let Err(e) = r {
+                    tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
+                }
+                let Some(gone) = gone.into_inner() else {
                     tracing::warn!(%key, "forget for an unknown host — ignoring");
                     return;
                 };
-                let gone = known.hosts.remove(i);
-                if let Err(e) = known.save() {
-                    tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
-                }
                 // A forgotten host leaves no list of what somebody plays behind on disk. The
                 // catalog cache is keyed on the fingerprint, so this is the only moment that
                 // key is still known.
@@ -695,19 +712,27 @@ impl ServiceState {
             } => {
                 // Presentation only (design §5.2a): order = card order, appended at the
                 // end; never touches `profile_id` (the default binding). Idempotent, so
-                // a repeated press inside one refresh window can't double-pin.
-                let mut known = trust::KnownHosts::load();
-                let idx = index_for_key(&known, &key);
-                let Some(h) = idx.and_then(|i| known.hosts.get_mut(i)) else {
+                // a repeated press inside one refresh window can't double-pin — and so the
+                // merge-on-save closure's second run can't either.
+                let found = std::cell::Cell::new(false);
+                let r = trust::KnownHosts::update(|known| {
+                    let Some(h) =
+                        index_for_key(known, &key).and_then(|i| known.hosts.get_mut(i))
+                    else {
+                        return false;
+                    };
+                    found.set(true);
+                    if pin && !h.pinned_profiles.contains(&profile_id) {
+                        h.pinned_profiles.push(profile_id.clone());
+                    } else if !pin {
+                        h.pinned_profiles.retain(|id| *id != profile_id);
+                    }
+                    true
+                });
+                if !found.get() {
                     tracing::warn!(%key, "pin toggle for an unknown host — ignoring");
-                    return;
-                };
-                if pin && !h.pinned_profiles.contains(&profile_id) {
-                    h.pinned_profiles.push(profile_id);
-                } else if !pin {
-                    h.pinned_profiles.retain(|id| *id != profile_id);
                 }
-                if let Err(e) = known.save() {
+                if let Err(e) = r {
                     tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
                 }
                 // `run` refreshes the rows right after this drain, so the carousel and
@@ -718,33 +743,49 @@ impl ServiceState {
                 // plain A-press on the primary tile connects with. `SetPin` above is the
                 // presentation half and never touches this field; this never touches the
                 // pins. Same store discipline, same refresh-after-drain.
-                let mut known = trust::KnownHosts::load();
-                let idx = index_for_key(&known, &key);
-                let Some(h) = idx.and_then(|i| known.hosts.get_mut(i)) else {
-                    tracing::warn!(%key, "profile bind for an unknown host — ignoring");
-                    return;
-                };
-                if h.profile_id != profile_id {
-                    h.profile_id = profile_id;
-                    if let Err(e) = known.save() {
-                        tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
+                let found = std::cell::Cell::new(false);
+                let r = trust::KnownHosts::update(|known| {
+                    let Some(h) =
+                        index_for_key(known, &key).and_then(|i| known.hosts.get_mut(i))
+                    else {
+                        return false;
+                    };
+                    found.set(true);
+                    if h.profile_id == profile_id {
+                        return false;
                     }
+                    h.profile_id = profile_id.clone();
+                    true
+                });
+                if !found.get() {
+                    tracing::warn!(%key, "profile bind for an unknown host — ignoring");
+                }
+                if let Err(e) = r {
+                    tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
                 }
             }
             ConsoleCmd::SetClipboard { key, on } => {
                 // Per-host clipboard trust (`KnownHost::clipboard_sync`) — the host
                 // menu's toggle. Same store discipline as the two arms above.
-                let mut known = trust::KnownHosts::load();
-                let idx = index_for_key(&known, &key);
-                let Some(h) = idx.and_then(|i| known.hosts.get_mut(i)) else {
-                    tracing::warn!(%key, "clipboard toggle for an unknown host — ignoring");
-                    return;
-                };
-                if h.clipboard_sync != on {
-                    h.clipboard_sync = on;
-                    if let Err(e) = known.save() {
-                        tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
+                let found = std::cell::Cell::new(false);
+                let r = trust::KnownHosts::update(|known| {
+                    let Some(h) =
+                        index_for_key(known, &key).and_then(|i| known.hosts.get_mut(i))
+                    else {
+                        return false;
+                    };
+                    found.set(true);
+                    if h.clipboard_sync == on {
+                        return false;
                     }
+                    h.clipboard_sync = on;
+                    true
+                });
+                if !found.get() {
+                    tracing::warn!(%key, "clipboard toggle for an unknown host — ignoring");
+                }
+                if let Err(e) = r {
+                    tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
                 }
             }
         }

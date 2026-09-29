@@ -181,7 +181,8 @@ fn connect(host: &BizHost, bin: &std::path::Path, fullscreen: bool, timeout: Opt
     // 正式应用可以按用户购买的商品档位改 Settings 再序列化。
     let spec = ResolvedSpec {
         settings: Settings::default(),
-        clipboard: false,
+        // 与推荐默认一致：共享剪贴板两端默认开（主机端未设 YUNHUAN_CLIPBOARD 时为文本级）。
+        clipboard: true,
         profile: None,
     };
     let spec_path = match spec.write_temp() {

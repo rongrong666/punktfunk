@@ -723,13 +723,17 @@ pub fn parse_session_line(line: &str) -> Option<SessionEvent> {
 
 /// Persist a window size the session reported. The spawner's job now, not the renderer's — and
 /// it writes only on a real change, so a session that never resizes never touches the file.
+/// Merge-on-save (`Settings::update`): the shells' settings pages write the same file from
+/// another process, and a whole-struct save of a stale copy would silently revert them.
 pub fn persist_window_size(w: u32, h: u32) {
-    let mut s = Settings::load();
-    if (s.last_window_w, s.last_window_h) != (w, h) {
+    Settings::update(|s| {
+        if (s.last_window_w, s.last_window_h) == (w, h) {
+            return false;
+        }
         s.last_window_w = w;
         s.last_window_h = h;
-        s.save();
-    }
+        true
+    });
 }
 
 /// The session binary: installed next to this executable, else `$PATH` (a dev run out of

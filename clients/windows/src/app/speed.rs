@@ -142,12 +142,14 @@ pub(crate) fn speed_page(props: &SpeedProps, cx: &mut RenderCx) -> Element {
             let write_global = {
                 let (ctx, ss) = (ctx.clone(), set_screen.clone());
                 move || {
-                    // Rebase on the file before the whole-struct save — same discipline as
-                    // `commit()`; another writer may have moved it under this snapshot.
-                    let mut s = ctx.settings.lock().unwrap();
-                    *s = crate::trust::Settings::load();
-                    s.bitrate_kbps = kbps;
-                    s.save();
+                    // Merge-on-save (`Settings::update`) — same discipline as `commit()`;
+                    // another writer may have moved the file under this snapshot, and a
+                    // stale whole-struct save would revert it.
+                    crate::trust::Settings::update(|s| {
+                        s.bitrate_kbps = kbps;
+                        true
+                    });
+                    *ctx.settings.lock().unwrap() = crate::trust::Settings::load();
                     ss.call(Screen::Hosts);
                 }
             };
