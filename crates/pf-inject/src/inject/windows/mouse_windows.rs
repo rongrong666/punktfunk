@@ -20,13 +20,10 @@ use super::brand_stamp::{stamp_driver_class_brand, stamp_registry_brand};
 use super::dualsense_windows::{create_swdevice, set_swdevice_name, SwDeviceProfile};
 use super::gamepad_raii::{DriverAttach, PadChannel, ProofTransport};
 use anyhow::Result;
-use pf_driver_proto::mouse::{
-    input_report, input_report_relative, mouse_boot_name, MouseShm, MOUSE_MAGIC, MOUSE_REPORT_LEN,
-};
+use pf_driver_proto::mouse::{input_report, mouse_boot_name, MouseShm, MOUSE_MAGIC};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::Sender;
-use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -52,14 +49,6 @@ pub struct VirtualMouse {
     /// Whether the driver class key (ProviderName/DriverDesc — the "驱动程序" tab's 提供商) has
     /// been rebranded this process. One-shot per open.
     provider_stamped: bool,
-    /// The button mask carried in EVERY report (absolute and relative personality alike) — the
-    /// session-injection button state, so a position/wheel report never releases a held button.
-    buttons: u8,
-    /// Last observed driver heartbeat + when it last advanced — the stall detector (a wedged
-    /// WUDFHost must flip MOUSE_READY off so injection falls back to SendInput).
-    last_heartbeat: u32,
-    heartbeat_advanced_at: Instant,
-    stall_warned: bool,
     seq: u32,
 }
 
@@ -122,18 +111,15 @@ impl VirtualMouse {
             ),
             instance_id,
             provider_stamped: false,
-            buttons: 0,
-            last_heartbeat: 0,
-            heartbeat_advanced_at: Instant::now(),
-            stall_warned: false,
             seq: 0,
         })
     }
 
-    /// Publish one 8-byte report and bump `in_seq` (Release LAST) — the driver's timer completes a
-    /// pended `READ_REPORT` with it. The bytes go BEFORE the seq so the driver's Acquire load of
-    /// `in_seq` observes the matching report.
-    fn publish_report(&mut self, r: &[u8; MOUSE_REPORT_LEN]) {
+    /// Publish an input report (5-bit buttons, absolute 15-bit x/y, wheel/pan deltas) and bump
+    /// `in_seq` (Release) — the driver's timer completes a pended `READ_REPORT` with it. Unused by
+    /// sessions today (`SendInput` injects); the spike drives it, and a future fidelity mode will.
+    pub fn send_report(&mut self, buttons: u8, x: u16, y: u16, wheel: i8, pan: i8) {
+        let r = input_report(buttons, x, y, wheel, pan);
         self.seq = self.seq.wrapping_add(1).max(1); // never publish seq 0 (= "nothing yet")
         let base = self.channel.data_base();
         // SAFETY: base points at SHM_SIZE bytes; the report slot is OFF_REPORT..+8 and OFF_IN_SEQ
@@ -143,44 +129,6 @@ impl VirtualMouse {
         unsafe {
             std::ptr::copy_nonoverlapping(r.as_ptr(), base.add(OFF_REPORT), r.len());
             (*(base.add(OFF_IN_SEQ) as *const AtomicU32)).store(self.seq, Ordering::Release);
-        }
-    }
-
-    /// Publish an ABSOLUTE input report (id 0x01: 5-bit buttons, absolute 15-bit x/y, wheel/pan).
-    pub fn send_report(&mut self, buttons: u8, x: u16, y: u16, wheel: i8, pan: i8) {
-        let r = input_report(buttons, x, y, wheel, pan);
-        self.publish_report(&r);
-    }
-
-    /// One injection command from the injector thread (the driver-level session mouse route).
-    fn apply_inject(&mut self, cmd: MouseCmd) {
-        match cmd {
-            // Button state rides the RELATIVE personality with zero deltas — button changes never
-            // move the cursor, and every report carries the current mask so the two personalities
-            // can never disagree about which buttons are down.
-            MouseCmd::Buttons(mask) => {
-                self.buttons = mask & 0x1F;
-                let r = input_report_relative(self.buttons, 0, 0, 0, 0);
-                self.publish_report(&r);
-            }
-            MouseCmd::Relative { dx, dy } => {
-                let r = input_report_relative(self.buttons, dx, dy, 0, 0);
-                self.publish_report(&r);
-            }
-            MouseCmd::Absolute { x, y } => {
-                let r = input_report(self.buttons, x, y, 0, 0);
-                self.publish_report(&r);
-            }
-            MouseCmd::Wheel { wheel, pan } => {
-                let r = input_report_relative(self.buttons, 0, 0, wheel, pan);
-                self.publish_report(&r);
-            }
-            // The driver-side half of a route switch away from the driver: release everything.
-            MouseCmd::ReleaseAllButtons => {
-                self.buttons = 0;
-                let r = input_report_relative(0, 0, 0, 0, 0);
-                self.publish_report(&r);
-            }
         }
     }
 
@@ -238,73 +186,9 @@ static KICK: KickSlot = KickSlot {
     wake: Condvar::new(),
 };
 
-/// True while the keeper's mouse is open AND the pf-mouse driver is attached AND its heartbeat
-/// still advances — the only state in which reports actually reach win32k. Gates BOTH the compose
-/// kick and the session-injection route (`sendinput.rs`'s mouse fallback).
+/// True while the keeper's mouse is open AND the pf-mouse driver is attached (its 8 ms timer
+/// stamps `driver_proto`) — the only state in which a kick's reports actually reach win32k.
 static MOUSE_READY: AtomicBool = AtomicBool::new(false);
-
-/// One mouse-injection command from the injector thread to the keeper. Order is the mpsc order —
-/// the route switch's flush (`ReleaseAllButtons`) interleaves correctly with the event stream.
-enum MouseCmd {
-    /// Set the button mask (bit0=left … bit4=X2), published as a zero-delta relative report.
-    Buttons(u8),
-    /// Capture-mode relative movement (i16 per report; the caller splits larger deltas).
-    Relative { dx: i16, dy: i16 },
-    /// Desktop-mode absolute placement, 0..=`MOUSE_ABS_MAX` over the virtual desktop.
-    Absolute { x: u16, y: u16 },
-    /// Wheel detents (vertical positive=up) / AC-pan detents (positive=right).
-    Wheel { wheel: i8, pan: i8 },
-    /// Publish buttons=0 (the driver-side half of a route switch away from the driver).
-    ReleaseAllButtons,
-}
-
-static MS_TX: OnceLock<Sender<MouseCmd>> = OnceLock::new();
-
-/// Is the driver-level mouse currently usable for session injection? The injector checks this per
-/// event; `false` means the SendInput fallback serves the event.
-pub(crate) fn mouse_inject_ready() -> bool {
-    MOUSE_READY.load(Ordering::Relaxed)
-}
-
-/// Queue one injection command. `false` = the driver path is unavailable (not ready, or the
-/// keeper is gone) and the caller MUST serve this event via `SendInput` instead.
-fn enqueue(cmd: MouseCmd) -> bool {
-    if !mouse_inject_ready() {
-        return false;
-    }
-    let Some(tx) = MS_TX.get() else { return false };
-    tx.send(cmd).is_ok()
-}
-
-/// Set the held-button mask on the driver mouse (bit0=left … bit4=X2 — a button CHANGE, not a
-/// delta: the whole mask travels in every report).
-pub(crate) fn inject_buttons(mask: u8) -> bool {
-    enqueue(MouseCmd::Buttons(mask))
-}
-
-/// One relative movement report (capture mode / FPS raw input).
-pub(crate) fn inject_relative(dx: i16, dy: i16) -> bool {
-    enqueue(MouseCmd::Relative { dx, dy })
-}
-
-/// One absolute placement report, 0..=32767 over the virtual desktop (desktop mode).
-pub(crate) fn inject_absolute(x: u16, y: u16) -> bool {
-    enqueue(MouseCmd::Absolute { x, y })
-}
-
-/// Wheel detents (positive=up) / AC-pan detents (positive=right).
-pub(crate) fn inject_wheel(wheel: i8, pan: i8) -> bool {
-    enqueue(MouseCmd::Wheel { wheel, pan })
-}
-
-/// Release every button through the driver (best-effort) — the driver-side half of a route switch
-/// away from the driver. No-op when the keeper is gone (a dead keeper means the devnode is gone
-/// too, and Windows releases a removed mouse's buttons itself).
-pub(crate) fn release_all_buttons_driver() {
-    if let Some(tx) = MS_TX.get() {
-        let _ = tx.send(MouseCmd::ReleaseAllButtons);
-    }
-}
 
 /// Request a pointer jiggle on the given display through the resident virtual mouse — the
 /// COMPOSE KICK's reliable arm. A report from a HID device is REAL input to win32k: it wakes a
@@ -360,16 +244,16 @@ fn perform_kick(m: &mut VirtualMouse, aim: KickAim) {
     let (cx, cy) = map(rx + rw / 2, ry + rh / 2);
     // ~2 desktop pixels in HID units, at least 1 — the wiggle must actually move the pointer.
     let dx = ((2 * 0x7FFF) / bw.max(1)).max(1) as u16;
-    m.send_report(m.buttons, cx, cy, 0, 0);
+    m.send_report(0, cx, cy, 0, 0);
     std::thread::sleep(Duration::from_millis(35));
-    m.send_report(m.buttons, cx.saturating_add(dx).min(0x7FFF), cy, 0, 0);
+    m.send_report(0, cx.saturating_add(dx).min(0x7FFF), cy, 0, 0);
     std::thread::sleep(Duration::from_millis(35));
     match orig {
         Some((ox, oy)) => {
             let (ox, oy) = map(ox, oy);
-            m.send_report(m.buttons, ox, oy, 0, 0);
+            m.send_report(0, ox, oy, 0, 0);
         }
-        None => m.send_report(m.buttons, cx, cy, 0, 0),
+        None => m.send_report(0, cx, cy, 0, 0),
     }
 }
 
@@ -409,51 +293,30 @@ pub(crate) fn ensure_resident() {
 /// Open-with-retry, then hold + pump forever. Open only realistically fails on a mailbox squat
 /// (another punktfunk-host instance) — retry slowly; a missing/failed DRIVER is not an open
 /// failure (the devnode exists but nothing binds), which [`DriverAttach`] diagnoses via the pump.
-/// The 5 ms `recv_timeout` doubles as the service tick: below the driver's own 8 ms report floor,
-/// so injection commands add no perceptible latency (the previous 250 ms condvar tick predates
-/// session injection). Readiness ([`MOUSE_READY`]) requires BOTH an attached driver and a live
-/// heartbeat — a wedged WUDFHost flips it off so the injector falls back to SendInput with the
-/// route-switch flush protecting held buttons.
+/// Each tick also publishes kick-readiness ([`MOUSE_READY`]) and executes at most one pending
+/// compose kick ([`hid_kick`]) — the condvar wait keeps kick latency at "immediately", not "next
+/// 250 ms tick", while an idle keeper still only wakes 4×/s.
 fn keeper_thread() {
-    let (tx, rx) = std::sync::mpsc::channel::<MouseCmd>();
-    if MS_TX.set(tx).is_err() {
-        return; // a second keeper must never own the singleton channel
-    }
     loop {
         match VirtualMouse::open() {
             Ok(mut m) => {
                 tracing::info!(
                     "resident virtual HID mouse created (pf_mouse — keeps SM_MOUSEPRESENT true \
-                     and carries the driver-level session mouse injection route)"
+                     so DWM composites the cursor on headless hosts)"
                 );
                 loop {
-                    match rx.recv_timeout(Duration::from_millis(5)) {
-                        Ok(cmd) => m.apply_inject(cmd),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return, // host is shutting down
-                    }
                     m.service();
-                    // Readiness = driver attached AND heartbeat advancing.
-                    let hb = m.driver_heartbeat();
-                    if hb != m.last_heartbeat {
-                        m.last_heartbeat = hb;
-                        m.heartbeat_advanced_at = Instant::now();
-                    }
-                    let alive = m.driver_proto() != 0
-                        && m.heartbeat_advanced_at.elapsed() < Duration::from_secs(2);
-                    let was = MOUSE_READY.swap(alive, Ordering::Relaxed);
-                    if was && !alive && !m.stall_warned {
-                        m.stall_warned = true;
-                        tracing::warn!(
-                            "virtual mouse driver heartbeat stalled — mouse injection falls back \
-                             to SendInput"
-                        );
-                    }
-                    if !was && alive {
-                        m.stall_warned = false;
-                    }
-                    // At most one pending compose kick per tick (see hid_kick).
-                    let aim = KICK.slot.lock().unwrap().take();
+                    MOUSE_READY.store(m.driver_proto() != 0, Ordering::Relaxed);
+                    let (mut slot, _timeout) = KICK
+                        .wake
+                        .wait_timeout_while(
+                            KICK.slot.lock().unwrap(),
+                            Duration::from_millis(250),
+                            |k| k.is_none(),
+                        )
+                        .unwrap();
+                    let aim = slot.take();
+                    drop(slot);
                     if let Some(aim) = aim {
                         if m.driver_proto() != 0 {
                             perform_kick(&mut m, aim);

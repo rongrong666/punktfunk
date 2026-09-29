@@ -27,8 +27,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
     MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
-    VIRTUAL_KEY,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -49,34 +48,6 @@ pub struct SendInputInjector {
     kb_route: KeyRoute,
     /// Currently-held keys in press order — the stuck-key guard's bookkeeping.
     kb_pressed: Vec<PressedKey>,
-    /// Session mouse route (driver-level virtual mouse vs `SendInput`) — same stuck-button
-    /// discipline as the keyboard route (win32k keeps PER-DEVICE button state).
-    ms_route: KeyRoute,
-    /// Currently-held mouse buttons (bit0=left … bit4=X2) — bookkeeping updates BEFORE dispatch.
-    ms_buttons: u8,
-    /// Sub-detent wheel remainders for the driver route (HID wheel reports are whole detents;
-    /// SendInput accepts fractional 120-units natively). Cleared on every route switch.
-    wheel_acc: DetentAccumulator,
-    pan_acc: DetentAccumulator,
-}
-
-/// Whole-detent accumulator for the driver's i8 wheel field: the wire protocol sends 120-scaled
-/// deltas (one detent = 120) and high-resolution wheels send FRACTIONS — truncating per event
-/// would silently eat slow scrolls, so the remainder carries forward. Pure (unit-tested).
-#[derive(Default)]
-struct DetentAccumulator {
-    rem: f32,
-}
-
-impl DetentAccumulator {
-    /// Feed one 120-scaled delta; returns the whole detents to emit now (clamped to the HID
-    /// logical range — an oversize single event loses its overshoot, same as any i8 wheel).
-    fn push(&mut self, delta120: i32) -> i8 {
-        let detents = delta120 as f32 / 120.0 + self.rem;
-        let whole = detents.trunc();
-        self.rem = detents - whole;
-        (whole as i32).clamp(-127, 127) as i8
-    }
 }
 
 /// Which route session keyboard events currently take. The transition is where stuck keys are
@@ -113,10 +84,6 @@ impl SendInputInjector {
             touch_failed: false,
             kb_route: KeyRoute::SendInput,
             kb_pressed: Vec::new(),
-            ms_route: KeyRoute::SendInput,
-            ms_buttons: 0,
-            wheel_acc: DetentAccumulator::default(),
-            pan_acc: DetentAccumulator::default(),
         };
         me.reattach_input_desktop(); // best-effort
         tracing::info!("SendInput injector ready (Win32 KeyboardAndMouse)");
@@ -254,81 +221,6 @@ impl SendInputInjector {
             }
         }
     }
-
-    /// Evaluate the mouse route for THIS event: `true` = the driver mouse serves it, `false` =
-    /// serve it via `SendInput`. Performs the route-switch flush on any change — the
-    /// stuck-button guard, same contract as the keyboard's `inject_key`:
-    ///   * leaving the driver: `release_all_buttons_driver()` first (one zero-delta report with
-    ///     an empty mask), then held buttons are re-pressed via `SendInput`;
-    ///   * leaving `SendInput`: every held button is released via `SendInput`, then re-pressed on
-    ///     the driver (its mask rebuilds from the re-press).
-    /// Sub-detent wheel remainders are dropped on a switch (they exist only for the driver's
-    /// whole-detent quantization; a fraction of one detent is below any perceptible threshold).
-    fn mouse_route(&mut self) -> Result<bool> {
-        let want = if super::mouse_windows::mouse_inject_ready() {
-            KeyRoute::Driver
-        } else {
-            KeyRoute::SendInput
-        };
-        if want == self.ms_route {
-            return Ok(matches!(want, KeyRoute::Driver));
-        }
-        match self.ms_route {
-            KeyRoute::Driver => super::mouse_windows::release_all_buttons_driver(),
-            KeyRoute::SendInput => {
-                for code in 1u8..=5 {
-                    if self.ms_buttons & (1 << (code - 1)) != 0 {
-                        let Some((flag, data)) = button_flags(code as u16, false) else {
-                            continue;
-                        };
-                        self.send(&[mouse(MOUSEINPUT {
-                            dx: 0,
-                            dy: 0,
-                            mouseData: data,
-                            dwFlags: flag,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        })])?;
-                    }
-                }
-            }
-        }
-        self.ms_route = want;
-        self.wheel_acc = DetentAccumulator::default();
-        self.pan_acc = DetentAccumulator::default();
-        // Re-press held buttons on the NEW route so a physically-held button never reads
-        // released across the switch.
-        if self.ms_buttons != 0 {
-            match self.ms_route {
-                KeyRoute::Driver => {
-                    let _ = super::mouse_windows::inject_buttons(self.ms_buttons);
-                }
-                KeyRoute::SendInput => self.repress_buttons_sendinput()?,
-            }
-        }
-        Ok(matches!(self.ms_route, KeyRoute::Driver))
-    }
-
-    /// SendInput-down every currently-held button (the re-press half of a mouse route switch
-    /// INTO SendInput, or the mid-flight fallback).
-    fn repress_buttons_sendinput(&mut self) -> Result<()> {
-        for code in 1u8..=5 {
-            if self.ms_buttons & (1 << (code - 1)) != 0 {
-                let Some((flag, data)) = button_flags(code as u16, true) else {
-                    continue;
-                };
-                self.send(&[mouse(MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
-                    mouseData: data,
-                    dwFlags: flag,
-                    time: 0,
-                    dwExtraInfo: 0,
-                })])?;
-            }
-        }
-        Ok(())
-    }
 }
 
 impl Drop for SendInputInjector {
@@ -350,46 +242,15 @@ impl InputInjector for SendInputInjector {
         // switch). The injector is bound to the input desktop at open() and follows switches on demand.
         match event.kind {
             InputKind::MouseMove => {
-                // Capture mode (FPS): relative deltas go 1:1 onto the driver mouse's relative
-                // report — the game's raw input sees this device's HID stream. Larger-than-i16
-                // deltas split into multiple reports.
-                if !self.mouse_route()? {
-                    let mi = MOUSEINPUT {
-                        dx: event.x,
-                        dy: event.y,
-                        mouseData: 0,
-                        dwFlags: MOUSEEVENTF_MOVE,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    };
-                    return self.send(&[mouse(mi)]);
-                }
-                let mut xs = Vec::with_capacity(2);
-                let mut ys = Vec::with_capacity(2);
-                split_i16(event.x, &mut xs);
-                split_i16(event.y, &mut ys);
-                for i in 0..xs.len().max(ys.len()) {
-                    let dx = xs.get(i).copied().unwrap_or(0);
-                    let dy = ys.get(i).copied().unwrap_or(0);
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    if !super::mouse_windows::inject_relative(dx, dy) {
-                        // Driver died mid-split: serve THIS chunk via SendInput and stay there
-                        // (the next event re-evaluates readiness).
-                        self.ms_route = KeyRoute::SendInput;
-                        let mi = MOUSEINPUT {
-                            dx: dx as i32,
-                            dy: dy as i32,
-                            mouseData: 0,
-                            dwFlags: MOUSEEVENTF_MOVE,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        };
-                        return self.send(&[mouse(mi)]);
-                    }
-                }
-                Ok(())
+                let mi = MOUSEINPUT {
+                    dx: event.x,
+                    dy: event.y,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                };
+                self.send(&[mouse(mi)])
             }
             InputKind::MouseMoveAbs => {
                 let w = (event.flags >> 16) & 0xffff;
@@ -402,131 +263,93 @@ impl InputInjector for SendInputInjector {
                 // 0..65535 over the virtual desktop for MOUSEEVENTF_VIRTUALDESK. Mapping over
                 // the desktop alone is the Extend-topology offset bug the pen plane exposed
                 // (design/pen-tablet-input.md): correct only when the streamed display IS the
-                // whole desktop. The mapping runs BEFORE the route choice so both routes aim at
-                // the same pixel; the driver route then scales 0..65535 → the HID absolute
-                // range (0..32767), which mouclass maps over the same virtual desktop —
-                // positioning is EXACT either way (absolute-position devices are never
-                // pointer-accelerated, unlike relative reports on the desktop).
+                // whole desktop.
                 let cx = (event.x.clamp(0, w as i32)) as f64 / w as f64;
                 let cy = (event.y.clamp(0, h as i32)) as f64 / h as f64;
                 let px = crate::stream_target::map_normalized(cx, cy);
                 let (ax, ay) = crate::stream_target::desktop_px_to_virtualdesk(px);
-                if !self.mouse_route()? {
-                    let mi = MOUSEINPUT {
-                        dx: ax,
-                        dy: ay,
-                        mouseData: 0,
-                        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    };
-                    return self.send(&[mouse(mi)]);
-                }
-                let (x15, y15) = (vdesk_to_abs15(ax), vdesk_to_abs15(ay));
-                if !super::mouse_windows::inject_absolute(x15, y15) {
-                    self.ms_route = KeyRoute::SendInput;
-                    let mi = MOUSEINPUT {
-                        dx: ax,
-                        dy: ay,
-                        mouseData: 0,
-                        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    };
-                    return self.send(&[mouse(mi)]);
-                }
-                Ok(())
+                let mi = MOUSEINPUT {
+                    dx: ax,
+                    dy: ay,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    time: 0,
+                    dwExtraInfo: 0,
+                };
+                self.send(&[mouse(mi)])
             }
             InputKind::MouseButtonDown | InputKind::MouseButtonUp => {
                 let down = event.kind == InputKind::MouseButtonDown;
-                let Some((flag, data)) = button_flags(event.code as u16, down) else {
-                    return Ok(());
+                let (flag, data) = match event.code {
+                    1 => (
+                        if down {
+                            MOUSEEVENTF_LEFTDOWN
+                        } else {
+                            MOUSEEVENTF_LEFTUP
+                        },
+                        0u32,
+                    ),
+                    2 => (
+                        if down {
+                            MOUSEEVENTF_MIDDLEDOWN
+                        } else {
+                            MOUSEEVENTF_MIDDLEUP
+                        },
+                        0,
+                    ),
+                    3 => (
+                        if down {
+                            MOUSEEVENTF_RIGHTDOWN
+                        } else {
+                            MOUSEEVENTF_RIGHTUP
+                        },
+                        0,
+                    ),
+                    4 => (
+                        if down {
+                            MOUSEEVENTF_XDOWN
+                        } else {
+                            MOUSEEVENTF_XUP
+                        },
+                        XBUTTON1,
+                    ),
+                    5 => (
+                        if down {
+                            MOUSEEVENTF_XDOWN
+                        } else {
+                            MOUSEEVENTF_XUP
+                        },
+                        XBUTTON2,
+                    ),
+                    _ => return Ok(()),
                 };
-                // Bookkeeping FIRST (the stuck-button guard: a held button is released through
-                // the SAME route that pressed it — win32k keeps PER-DEVICE button state).
-                let bit = 1u8 << (event.code as u8 - 1);
-                if down {
-                    self.ms_buttons |= bit;
-                } else {
-                    self.ms_buttons &= !bit;
-                }
-                if !self.mouse_route()? {
-                    return self.send(&[mouse(MOUSEINPUT {
-                        dx: 0,
-                        dy: 0,
-                        mouseData: data,
-                        dwFlags: flag,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    })]);
-                }
-                if !super::mouse_windows::inject_buttons(self.ms_buttons) {
-                    // Driver died mid-flight: switch back, re-press what's held via SendInput,
-                    // then serve this event there.
-                    self.ms_route = KeyRoute::SendInput;
-                    self.repress_buttons_sendinput()?;
-                    return self.send(&[mouse(MOUSEINPUT {
-                        dx: 0,
-                        dy: 0,
-                        mouseData: data,
-                        dwFlags: flag,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    })]);
-                }
-                Ok(())
+                let mi = MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: data,
+                    dwFlags: flag,
+                    time: 0,
+                    dwExtraInfo: 0,
+                };
+                self.send(&[mouse(mi)])
             }
             InputKind::MouseScroll => {
                 // GameStream WHEEL_DELTA(120) units. Windows WHEEL positive=up (matches GameStream —
                 // no flip, unlike Wayland); HWHEEL positive=right (matches). x is 120-scaled already.
-                // The driver's HID wheel is whole DETENTS (i8): the accumulator carries the
-                // fractional remainder forward so high-resolution scrolls don't vanish.
                 let horizontal = event.code == 1;
-                if !self.mouse_route()? {
-                    let mi = MOUSEINPUT {
-                        dx: 0,
-                        dy: 0,
-                        mouseData: event.x as u32, // signed wheel delta reinterpreted as DWORD
-                        dwFlags: if horizontal {
-                            MOUSEEVENTF_HWHEEL
-                        } else {
-                            MOUSEEVENTF_WHEEL
-                        },
-                        time: 0,
-                        dwExtraInfo: 0,
-                    };
-                    return self.send(&[mouse(mi)]);
-                }
-                let detents = if horizontal {
-                    self.pan_acc.push(event.x)
-                } else {
-                    self.wheel_acc.push(event.x)
+                let mi = MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: event.x as u32, // signed wheel delta reinterpreted as DWORD
+                    dwFlags: if horizontal {
+                        MOUSEEVENTF_HWHEEL
+                    } else {
+                        MOUSEEVENTF_WHEEL
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
                 };
-                if detents == 0 {
-                    return Ok(()); // sub-detent fraction — carried forward
-                }
-                let (wheel, pan) = if horizontal {
-                    (0i8, detents)
-                } else {
-                    (detents, 0i8)
-                };
-                if !super::mouse_windows::inject_wheel(wheel, pan) {
-                    self.ms_route = KeyRoute::SendInput;
-                    let mi = MOUSEINPUT {
-                        dx: 0,
-                        dy: 0,
-                        mouseData: event.x as u32,
-                        dwFlags: if horizontal {
-                            MOUSEEVENTF_HWHEEL
-                        } else {
-                            MOUSEEVENTF_WHEEL
-                        },
-                        time: 0,
-                        dwExtraInfo: 0,
-                    };
-                    return self.send(&[mouse(mi)]);
-                }
-                Ok(())
+                self.send(&[mouse(mi)])
             }
             InputKind::KeyDown | InputKind::KeyUp => {
                 let down = event.kind == InputKind::KeyDown;
@@ -694,69 +517,6 @@ fn keybd(scan: u16, extended: bool, down: bool) -> KEYBDINPUT {
     }
 }
 
-/// Wire mouse-button code (1=left, 2=middle, 3=right, 4/5=X) → the SendInput flag + data pair.
-fn button_flags(code: u16, down: bool) -> Option<(MOUSE_EVENT_FLAGS, u32)> {
-    Some(match code {
-        1 => (
-            if down {
-                MOUSEEVENTF_LEFTDOWN
-            } else {
-                MOUSEEVENTF_LEFTUP
-            },
-            0,
-        ),
-        2 => (
-            if down {
-                MOUSEEVENTF_MIDDLEDOWN
-            } else {
-                MOUSEEVENTF_MIDDLEUP
-            },
-            0,
-        ),
-        3 => (
-            if down {
-                MOUSEEVENTF_RIGHTDOWN
-            } else {
-                MOUSEEVENTF_RIGHTUP
-            },
-            0,
-        ),
-        4 => (
-            if down {
-                MOUSEEVENTF_XDOWN
-            } else {
-                MOUSEEVENTF_XUP
-            },
-            XBUTTON1,
-        ),
-        5 => (
-            if down {
-                MOUSEEVENTF_XDOWN
-            } else {
-                MOUSEEVENTF_XUP
-            },
-            XBUTTON2,
-        ),
-        _ => return None,
-    })
-}
-
-/// Split a wire relative delta (i32) into i16 report-sized chunks (sign-preserving). Pure.
-fn split_i16(delta: i32, out: &mut Vec<i16>) {
-    let mut rest = delta;
-    while rest != 0 {
-        let step = rest.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        out.push(step);
-        rest -= step as i32;
-    }
-}
-
-/// Scale a 0..=65535 virtual-desktop coordinate onto the HID absolute range 0..=32767 (mouclass
-/// maps the device over the same virtual desktop). Pure.
-fn vdesk_to_abs15(v: i32) -> u16 {
-    (v.clamp(0, 65535) as u32 * 32767 / 65535) as u16
-}
-
 // VKs Windows wants flagged extended even when the scancode high bits aren't set: the editing
 // cluster (Ins/Del/Home/End/PgUp/PgDn = 0x21..0x28, 0x2D, 0x2E), the Win keys (0x5B/0x5C/0x5D),
 // RCtrl (0xA3), RAlt (0xA5), Pause (0x90). MAPVK_VK_TO_VSC_EX already encodes E0 for most; this is a
@@ -845,51 +605,6 @@ fn foreground_hkl() -> Option<HKL> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn relative_deltas_split_into_i16_chunks() {
-        let mut v = Vec::new();
-        split_i16(0, &mut v);
-        assert!(v.is_empty());
-        split_i16(70000, &mut v);
-        assert_eq!(v, [32767, 32767, 4466]);
-        let mut v = Vec::new();
-        split_i16(-70000, &mut v);
-        assert_eq!(v, [-32768, -32768, -4464]);
-        let mut v = Vec::new();
-        split_i16(3, &mut v);
-        assert_eq!(v, [3]);
-        let mut v = Vec::new();
-        split_i16(i32::MIN, &mut v);
-        assert_eq!(v.iter().map(|s| *s as i32).sum::<i32>(), i32::MIN);
-    }
-
-    #[test]
-    fn virtualdesk_scales_onto_the_hid_absolute_range() {
-        assert_eq!(vdesk_to_abs15(0), 0);
-        assert_eq!(vdesk_to_abs15(65535), 32767);
-        assert_eq!(vdesk_to_abs15(32768), 16383); // (32768 * 32767) / 65535, truncated
-        // Out-of-range wire values clamp, never wrap.
-        assert_eq!(vdesk_to_abs15(-5), 0);
-        assert_eq!(vdesk_to_abs15(70000), 32767);
-    }
-
-    #[test]
-    fn detent_accumulator_carries_fractional_scrolls() {
-        let mut a = DetentAccumulator::default();
-        // A 120-unit notch is exactly one detent.
-        assert_eq!(a.push(120), 1);
-        // Three 40-unit hi-res ticks emit one detent on the third.
-        assert_eq!(a.push(40), 0);
-        assert_eq!(a.push(40), 0);
-        assert_eq!(a.push(40), 1);
-        // Negative fractions accumulate the same way.
-        assert_eq!(a.push(-60), 0);
-        assert_eq!(a.push(-60), -1);
-        // Oversize single events clamp to the HID logical range.
-        assert_eq!(a.push(120 * 500), 127);
-        assert_eq!(a.push(-120 * 500), -127);
-    }
 
     /// The positional table must mirror the Linux host's `vk_to_evdev` exactly — for the typing
     /// area the evdev code IS the set-1 scancode, so any divergence would make the same wire VK

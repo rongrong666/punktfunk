@@ -1409,12 +1409,6 @@ pub mod mouse {
     /// The one input report (id `0x01`): `[id, buttons(5 bits), x_lo, x_hi, y_lo, y_hi, wheel,
     /// pan]` — absolute X/Y over `0..=`[`MOUSE_ABS_MAX`], relative wheel/pan.
     pub const MOUSE_REPORT_ID: u8 = 0x01;
-    /// The second input report (id `0x02`): `[id, buttons(5 bits), dx_lo, dx_hi, dy_lo, dy_hi,
-    /// wheel, pan]` — RELATIVE X/Y (i16), for the session-injection capture-mode path (FPS games
-    /// read raw-input relative deltas; absolute reports would present MOUSE_MOVE_ABSOLUTE raw
-    /// data and no usable delta). Same 8-byte length as report `0x01`, so [`MouseShm`] serves
-    /// both unchanged.
-    pub const MOUSE_RELATIVE_REPORT_ID: u8 = 0x02;
     pub const MOUSE_REPORT_LEN: usize = 8;
     /// Logical maximum of the absolute X/Y axes (15-bit, the HID-descriptor convention).
     pub const MOUSE_ABS_MAX: u16 = 0x7FFF;
@@ -1433,28 +1427,6 @@ pub mod mouse {
             (x >> 8) as u8,
             (y & 0xFF) as u8,
             (y >> 8) as u8,
-            wheel as u8,
-            pan as u8,
-        ]
-    }
-
-    /// Build the 8-byte RELATIVE input report (id [`MOUSE_RELATIVE_REPORT_ID`]). Same byte
-    /// layout as [`input_report`], only the report id and the X/Y semantics differ.
-    #[must_use]
-    pub fn input_report_relative(
-        buttons: u8,
-        dx: i16,
-        dy: i16,
-        wheel: i8,
-        pan: i8,
-    ) -> [u8; MOUSE_REPORT_LEN] {
-        [
-            MOUSE_RELATIVE_REPORT_ID,
-            buttons & 0x1F,
-            (dx & 0xFF) as u8,
-            (dx >> 8) as u8,
-            (dy & 0xFF) as u8,
-            (dy >> 8) as u8,
             wheel as u8,
             pan as u8,
         ]
@@ -2047,9 +2019,6 @@ mod tests {
         // The 8-byte report layout the driver ferries and the host builds.
         let r = mouse::input_report(0b0000_0101, 0x1234, 0x7FFF, -3, 7);
         assert_eq!(r, [0x01, 0x05, 0x34, 0x12, 0xFF, 0x7F, 0xFD, 0x07]);
-        // …and its relative sibling (id 0x02, i16 deltas — negative values are two's complement).
-        let r = mouse::input_report_relative(0b0000_0101, -2, 300, -1, 0);
-        assert_eq!(r, [0x02, 0x05, 0xFE, 0xFF, 0x2C, 0x01, 0xFF, 0x00]);
         // Clamps: axes to the 15-bit logical max, buttons to the declared 5.
         let r = mouse::input_report(0xFF, 0xFFFF, 0, 0, 0);
         assert_eq!((r[1], r[2], r[3]), (0x1F, 0xFF, 0x7F));
