@@ -28,8 +28,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
 use pf_driver_proto::gamepad::ChannelProof;
 use pf_driver_proto::mouse::{
-    MOUSE_PID, MOUSE_RELATIVE_REPORT_ID, MOUSE_REPORT_ID, MOUSE_REPORT_LEN, MOUSE_VER, MOUSE_VID,
-    MouseShm,
+    MOUSE_PID, MOUSE_REPORT_ID, MOUSE_REPORT_LEN, MOUSE_VER, MOUSE_VID, MouseShm,
 };
 use pf_umdf_util::channel::{ChannelClient, ChannelConfig};
 use pf_umdf_util::nt_success;
@@ -65,18 +64,12 @@ const WdfUseDefault: i32 = 2; // WDF_TRI_STATE
 const WdfExecutionLevelInheritFromParent: i32 = 1; // WDF_EXECUTION_LEVEL
 const WdfSynchronizationScopeInheritFromParent: i32 = 1; // WDF_SYNCHRONIZATION_SCOPE
 
-// HID report descriptor: one application collection (Generic Desktop / Mouse) with TWO reports —
-//   * id 0x01 (the original): 5 buttons, ABSOLUTE 15-bit X/Y (logical 0..=32767), relative wheel +
-//     AC-pan. Absolute axes = exact cursor placement with NO pointer acceleration (Windows never
-//     accelerates absolute-position devices) — the desktop-mode injection route, and what the
-//     resident presence/compose-kick paths already used.
-//   * id 0x02 (2026-09, session injection): 5 buttons, RELATIVE 16-bit X/Y (i16), relative wheel +
-//     AC-pan. The capture-mode (FPS) route: games read raw-input RELATIVE deltas, and raw input
-//     carries them unaccelerated by construction — an absolute-only report would surface
-//     MOUSE_MOVE_ABSOLUTE raw data and no usable delta stream, which is exactly what anti-cheat
-//     means by "non-standard input signal".
+// HID report descriptor (80 bytes): one application collection (Generic Desktop / Mouse), report
+// id 0x01 — 5 buttons, ABSOLUTE 15-bit X/Y (logical 0..=32767), relative wheel + AC-pan. Absolute
+// axes so a future report-driven injection maps 1:1 onto the desktop, and so the OS treats the
+// device as a pointer that never "drifts"; presence (not fidelity) is this driver's job today.
 #[rustfmt::skip]
-static MOUSE_RDESC: [u8; 154] = [
+static MOUSE_RDESC: [u8; 80] = [
     0x05, 0x01,        // Usage Page (Generic Desktop)
     0x09, 0x02,        // Usage (Mouse)
     0xA1, 0x01,        // Collection (Application)
@@ -115,49 +108,13 @@ static MOUSE_RDESC: [u8; 154] = [
     0x75, 0x08,        //     Report Size (8)
     0x95, 0x01,        //     Report Count (1)
     0x81, 0x06,        //     Input (Data,Var,Rel) — horizontal wheel
-    0xC0,              //   End Collection (Physical, report 1)
-    0x85, 0x02,        //   Report ID (2) — the RELATIVE personality
-    0x09, 0x01,        //   Usage (Pointer)
-    0xA1, 0x00,        //   Collection (Physical)
-    0x05, 0x09,        //     Usage Page (Button)
-    0x19, 0x01,        //     Usage Minimum (1)
-    0x29, 0x05,        //     Usage Maximum (5)
-    0x15, 0x00,        //     Logical Minimum (0)
-    0x25, 0x01,        //     Logical Maximum (1)
-    0x75, 0x01,        //     Report Size (1)
-    0x95, 0x05,        //     Report Count (5)
-    0x81, 0x02,        //     Input (Data,Var,Abs) — buttons 1..5
-    0x75, 0x03,        //     Report Size (3)
-    0x95, 0x01,        //     Report Count (1)
-    0x81, 0x03,        //     Input (Const) — pad
-    0x05, 0x01,        //     Usage Page (Generic Desktop)
-    0x09, 0x30,        //     Usage (X)
-    0x09, 0x31,        //     Usage (Y)
-    0x16, 0x01, 0x80,  //     Logical Minimum (-32767)
-    0x26, 0xFF, 0x7F,  //     Logical Maximum (32767)
-    0x75, 0x10,        //     Report Size (16)
-    0x95, 0x02,        //     Report Count (2)
-    0x81, 0x06,        //     Input (Data,Var,Rel) — RELATIVE X/Y
-    0x09, 0x38,        //     Usage (Wheel)
-    0x15, 0x81,        //     Logical Minimum (-127)
-    0x25, 0x7F,        //     Logical Maximum (127)
-    0x75, 0x08,        //     Report Size (8)
-    0x95, 0x01,        //     Report Count (1)
-    0x81, 0x06,        //     Input (Data,Var,Rel) — wheel
-    0x05, 0x0C,        //     Usage Page (Consumer)
-    0x0A, 0x38, 0x02,  //     Usage (AC Pan)
-    0x15, 0x81,        //     Logical Minimum (-127)
-    0x25, 0x7F,        //     Logical Maximum (127)
-    0x75, 0x08,        //     Report Size (8)
-    0x95, 0x01,        //     Report Count (1)
-    0x81, 0x06,        //     Input (Data,Var,Rel) — horizontal wheel
-    0xC0,              //   End Collection (Physical, report 2)
-    0xC0,              // End Collection (Application)
+    0xC0,              //   End Collection
+    0xC0,              // End Collection
 ];
 
 // HID descriptor (9 bytes, packed): len, type=0x21, bcdHID=0x0100, country=0, numDesc=1, then
-// {reportType=0x22, wReportLength = 154 (0x009A)}.
-static HID_DESC: [u8; 9] = [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0x9A, 0x00];
+// {reportType=0x22, wReportLength = 80 (0x0050)}.
+static HID_DESC: [u8; 9] = [0x09, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 0x50, 0x00];
 
 // HID_DEVICE_ATTRIBUTES (32 bytes): Size(u32)=32, VendorID, ProductID, VersionNumber, Reserved[11].
 fn hid_attrs() -> [u8; 32] {
@@ -523,10 +480,7 @@ extern "C" fn evt_timer(timer: WDFTIMER) {
     let mut report = [0u8; MOUSE_REPORT_LEN];
     view.read_bytes(OFF_REPORT, &mut report);
     DELIVERED_SEQ.store(seq, Ordering::Relaxed);
-    if report[0] == MOUSE_REPORT_ID || report[0] == MOUSE_RELATIVE_REPORT_ID {
-        // The freshest report of EITHER personality wins the single GET_INPUT_REPORT slot (that
-        // query names no report id on this path; hidclass's interrupt READ_REPORT stream — the
-        // one that matters — always gets the fresh bytes above).
+    if report[0] == MOUSE_REPORT_ID {
         if let Ok(mut g) = INPUT_REPORT.lock() {
             *g = report;
         }
