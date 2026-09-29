@@ -86,6 +86,11 @@ mod sas_policy;
 #[cfg(target_os = "windows")]
 #[path = "windows/vdisplay_rename.rs"]
 mod vdisplay_rename;
+// The WG public package's one-click init (`setup` subcommand) — the retired plaintext
+// init-and-start-host.cmd, in-tree (see the module doc).
+#[cfg(target_os = "windows")]
+#[path = "windows/setup.rs"]
+mod setup;
 // What this host launched, for whom, and when — so a client that re-dials and re-sends its
 // `Hello::launch` verbatim neither gets a second copy of its game nor loses sight of the one it has
 // (design/session-game-lifetime.md).
@@ -357,6 +362,8 @@ fn is_management_cli(args: &[String]) -> bool {
         | Some("openapi")
         | Some("library")
         | Some("report")
+        // The WG public package's one-click init — a management CLI by every measure below.
+        | Some("setup")
         | Some("detect-conflicts")
         // Reads the compositor's output list and exits — none of the host-startup work applies,
         // and it must not re-run the pin's own startup report while printing that same list.
@@ -533,6 +540,10 @@ fn real_main() -> Result<()> {
         // client-windows-settings.json (or YUNHUAN_REPORT_URL in the env); unconfigured = a
         // logged skip, exit 0.
         Some("report") => report::run(&args[1..]),
+        // The WG public package's one-click init (drivers check, GPU pin, WG key, firewall,
+        // host.env, service, platform report) — the retired dist init-and-start-host.cmd, in-tree.
+        #[cfg(target_os = "windows")]
+        Some("setup") => setup::run(&args[1..]),
         // Dump the resolved game library (installed stores + custom entries) as JSON — the same
         // payload `GET /api/v1/library` serves. A diagnostic for "does the host see my games?".
         Some("library") => {

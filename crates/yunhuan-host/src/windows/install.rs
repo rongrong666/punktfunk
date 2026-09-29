@@ -28,7 +28,7 @@ fn flag_present(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 /// Run a command, discard output, return whether it succeeded.
-fn run_quiet(cmd: &str, args: &[&str]) -> bool {
+pub(crate) fn run_quiet(cmd: &str, args: &[&str]) -> bool {
     Command::new(cmd)
         .args(args)
         .stdout(Stdio::null())
@@ -38,7 +38,7 @@ fn run_quiet(cmd: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 /// Run a command, capture stdout (lossy UTF-8); empty on failure.
-fn run_capture(cmd: &str, args: &[&str]) -> String {
+pub(crate) fn run_capture(cmd: &str, args: &[&str]) -> String {
     Command::new(cmd)
         .args(args)
         .output()
@@ -605,7 +605,7 @@ fn uninstall_gamepad() -> Result<()> {
 /// per-device blocks (blank-line separated); a block is ours if it mentions the pf_vdisplay
 /// hardware id / description, and its instance ID is the first line's VALUE (never the localized
 /// label) — pnputil prints "Instance ID:" (or its translation) first in every block.
-fn pf_vdisplay_instance_ids() -> Vec<String> {
+pub(crate) fn pf_vdisplay_instance_ids() -> Vec<String> {
     let out = run_capture("pnputil", &["/enum-devices", "/class", "Display"]);
     let mut ids = Vec::new();
     for block in out.split("\r\n\r\n").flat_map(|b| b.split("\n\n")) {

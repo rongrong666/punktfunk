@@ -817,7 +817,7 @@ fn require_elevation(what: &str) -> Result<()> {
 /// returned true. `CheckTokenMembership(None, …)` uses the effective token and honors deny-only
 /// SIDs — the same test PowerShell's `IsInRole([…]::Administrator)` performs.
 #[cfg(target_os = "windows")]
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::{
         AllocateAndInitializeSid, CheckTokenMembership, FreeSid, PSID, SID_IDENTIFIER_AUTHORITY,

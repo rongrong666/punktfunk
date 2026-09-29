@@ -290,6 +290,18 @@ Filename: "{app}\yunhuan-host.exe"; Parameters: "driver install --gamepad --dir 
 ; --gamestream=on|off carries the wizard's GameStream task choice into host.env's YUNHUAN_HOST_CMD.
 Filename: "{app}\yunhuan-host.exe"; Parameters: "service install {code:GamestreamParam}{code:PublicFwParam}"; WorkingDir: "{app}"; \
   StatusMsg: "正在注册云环云电脑主机服务..."; Flags: runhidden waituntilterminated
+#ifdef WithWgSetup
+; WG 公发变体专用(编译期开关: pack-host-installer.ps1 -WgSetup; 零售包不带此入口——setup 会把
+; host.env 收敛为 WG serve 命令,与零售向导的 GameStream 选择互斥)。
+; The WG public package's one-click init, in-tree: pf-vdisplay driver presence check, the REALTIME
+; GPU-priority pin, the host WG keypair, the UDP 9777 firewall rule, host.env convergence to the WG
+; serve command, service (re)start, and the platform report.env pickup. {src} = the folder this
+; setup.exe was launched from — where the platform drops a per-machine-model report.env (read,
+; persisted, deleted). Replaces the retired plaintext init-and-start-host.cmd. Idempotent — an
+; upgrade re-runs it harmlessly; a step failure lands in the install log, never a dialog.
+Filename: "{app}\yunhuan-host.exe"; Parameters: "setup --env-dir ""{src}"""; WorkingDir: "{app}"; \
+  StatusMsg: "正在初始化云环云电脑主机 (WG)..."; Flags: runhidden waituntilterminated
+#endif
 Filename: "{app}\yunhuan-host.exe"; Parameters: "service start"; WorkingDir: "{app}"; \
   StatusMsg: "正在启动云环云电脑主机服务..."; Flags: runhidden waituntilterminated; Tasks: startservice
 #ifdef WithWeb

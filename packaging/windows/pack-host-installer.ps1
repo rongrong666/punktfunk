@@ -53,6 +53,11 @@ param(
     [string]$BunExe = $env:BUN_EXE,                                # portable bun.exe runtime for the console + runner
     [switch]$NoDriver,                                              # build without the bundled pf-vdisplay driver
     [switch]$NoSign,                                                # skip signing (local debug)
+    # WG 公发变体: the installer auto-runs `yunhuan-host.exe setup` (the in-tree one-click init —
+    # WG key, host.env convergence, platform report.env pickup) at the end of [Run]. OFF for the
+    # retail pack: setup converges host.env to the WG serve command, which contradicts the retail
+    # wizard's GameStream choice. See punktfunk-host.iss `WithWgSetup`.
+    [switch]$WgSetup,
     # 'auto' (default) = required iff this is a v* tag build; 'true'/'false' to force. See below.
     [ValidateSet('auto', 'true', 'false')][string]$RequireSignedCert = 'auto'
 )
@@ -275,6 +280,7 @@ $defines = @(
     "/DReadme=$readme",
     "/DLicensesDir=$licStage"
 )
+if ($WgSetup) { $defines += "/DWithWgSetup" }
 
 # --- build (from source) + stage the pf-vdisplay virtual-display driver -----------------------
 # pf-vdisplay is our all-Rust IddCx driver (packaging/windows/drivers/). It is now BUILT FROM SOURCE

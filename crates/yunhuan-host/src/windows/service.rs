@@ -60,7 +60,7 @@ use windows::Win32::System::Threading::{
 /// SCM service name (the key under HKLM\SYSTEM\CurrentControlSet\Services). Stable identity —
 /// renamed PunktfunkHost → YunhuanHost in the 2026-09-01 brand rename; `install` stops+deletes
 /// a pre-rename service first (see `remove_legacy_service`).
-const SERVICE_NAME: &str = "YunhuanHost";
+pub(crate) const SERVICE_NAME: &str = "YunhuanHost";
 /// The pre-rename service's SCM name, removed by `install` before the new one is created.
 const LEGACY_SERVICE_NAME: &str = "PunktfunkHost";
 const SERVICE_DISPLAY: &str = "云环云电脑 Host";
@@ -200,7 +200,7 @@ pub fn init_file_logging(filter: tracing_subscriber::EnvFilter) {
 
 // ── host.env config ─────────────────────────────────────────────────────────────────────────────
 
-fn host_env_path() -> PathBuf {
+pub(crate) fn host_env_path() -> PathBuf {
     pf_paths::config_dir().join("host.env")
 }
 
