@@ -1471,6 +1471,98 @@ pub mod mouse {
     };
 }
 
+/// Virtual-keyboard host↔driver wire contract (`pf-keyboard`, the UMDF HID boot keyboard): the
+/// driver-level session-keyboard injection route (SendInput stays the fallback).
+///
+/// Same channel shape as [`mouse`]: the **sealed pad channel** verbatim
+/// (`design/gamepad-channel-sealing.md`), a keyboard-specific mailbox name
+/// ([`keyboard_boot_name`]) and DATA magic, `pad_index` validation (a single resident keyboard =
+/// index 0), and event-driven report delivery — an idle section generates NO HID traffic (a
+/// constant stream would read as user activity: idle timers, display sleep).
+pub mod keyboard {
+    use alloc::string::String;
+    use bytemuck::{Pod, Zeroable};
+
+    /// Keyboard DATA-section magic ("PFKB" LE) — distinct from the mouse/pad magics so a
+    /// cross-wired delivery fails validation.
+    pub const KEYBOARD_MAGIC: u32 = 0x424B_4650;
+
+    /// `Global\pfkbd-boot-<index>` — the virtual keyboard's bootstrap mailbox
+    /// ([`crate::gamepad::PadBootstrap`]).
+    pub fn keyboard_boot_name(index: u8) -> String {
+        alloc::format!("Global\\pfkbd-boot-{index}")
+    }
+
+    /// HID identity both sides report/expect ("PF" / "KB" — an obviously-virtual identity, same
+    /// policy as the mouse's PF:MO).
+    pub const KEYBOARD_VID: u16 = 0x5046;
+    pub const KEYBOARD_PID: u16 = 0x4B42;
+    pub const KEYBOARD_VER: u16 = 0x0100;
+
+    /// The one input report (id `0x01`): `[id, modifiers, reserved, key1..key6]` — the standard
+    /// HID boot keyboard report (usage page 0x07).
+    pub const KEYBOARD_REPORT_ID: u8 = 0x01;
+    pub const KEYBOARD_REPORT_LEN: usize = 9;
+
+    /// Usage page-0x07 `ErrorRollOver` — stuffed into ALL six key slots when more than six
+    /// non-modifier keys are down, the boot-protocol answer real keyboards give (see the host
+    /// state machine in pf-inject `keyboard_windows`).
+    pub const ROLLOVER_USAGE: u8 = 0x01;
+
+    /// Build the 9-byte input report. Pure so the byte layout is unit-tested on every dev machine
+    /// (the driver workspace is `panic = "abort"` and hosts no test harness); the driver only
+    /// ferries these bytes, it never builds them. `modifiers` is the E0–E7 bit mask (bit 0 =
+    /// LeftControl … bit 7 = RightGUI); `keys` are the six keycode slots (0 = empty).
+    #[must_use]
+    pub fn input_report(modifiers: u8, keys: &[u8; 6]) -> [u8; KEYBOARD_REPORT_LEN] {
+        [
+            KEYBOARD_REPORT_ID,
+            modifiers,
+            0, // reserved byte (boot protocol)
+            keys[0], keys[1], keys[2], keys[3], keys[4], keys[5],
+        ]
+    }
+
+    /// Virtual-keyboard shared section (64 B) — identical layout to [`mouse::MouseShm`]: the host
+    /// writes a report then bumps `in_seq` (Release); the driver's timer Acquire-loads `in_seq`
+    /// and completes a pended `READ_REPORT` with the fresh report.
+    #[repr(C)]
+    #[derive(Clone, Copy, Pod, Zeroable, Debug)]
+    pub struct KeyboardShm {
+        pub magic: u32,
+        /// Bumped by the host AFTER `report` is in place (Release) — the driver's new-input
+        /// trigger. `0` = nothing published yet.
+        pub in_seq: u32,
+        /// The latest HID input report (id [`KEYBOARD_REPORT_ID`], [`KEYBOARD_REPORT_LEN`] bytes).
+        pub report: [u8; KEYBOARD_REPORT_LEN],
+        /// Explicit alignment padding (bytemuck `Pod` forbids implicit padding).
+        pub _pad: [u8; 3],
+        /// Written by the driver's timer while attached: [`crate::gamepad::GAMEPAD_PROTO_VERSION`]
+        /// (the keyboard channel rides the gamepad handshake). `0` = no driver attached — the
+        /// host health check keys off it.
+        pub driver_proto: u32,
+        /// Bumped by the driver's timer each tick — liveness (advances whether or not input flows).
+        pub driver_heartbeat: u32,
+        /// The device index this section serves (host-stamped before the magic; the driver
+        /// validates it against its devnode Location — same fail-closed check as the pads).
+        pub pad_index: u32,
+        pub _reserved: [u8; 32],
+    }
+
+    // Offsets are the cross-process wire contract — pin every one (same discipline as `mouse`).
+    const _: () = {
+        use core::mem::{offset_of, size_of};
+
+        assert!(size_of::<KeyboardShm>() == 64);
+        assert!(offset_of!(KeyboardShm, magic) == 0);
+        assert!(offset_of!(KeyboardShm, in_seq) == 4);
+        assert!(offset_of!(KeyboardShm, report) == 8);
+        assert!(offset_of!(KeyboardShm, driver_proto) == 20);
+        assert!(offset_of!(KeyboardShm, driver_heartbeat) == 24);
+        assert!(offset_of!(KeyboardShm, pad_index) == 28);
+    };
+}
+
 /// The v5 hardware-cursor channel (remote-desktop-sweep M2c): one unnamed file mapping per
 /// monitor, host-created, delivered by handle value ([`control::IOCTL_SET_CURSOR_CHANNEL`]).
 /// The DRIVER's cursor thread (woken by its IddCx `hNewCursorDataAvailable` event) seqlock-writes
@@ -1932,6 +2024,22 @@ mod tests {
         assert_eq!((r[1], r[2], r[3]), (0x1F, 0xFF, 0x7F));
         // A zeroed section reads as "nothing published" (in_seq 0) — the driver's idle state.
         let shm = mouse::MouseShm::zeroed();
+        assert_eq!(shm.in_seq, 0);
+        assert_eq!(bytemuck::bytes_of(&shm).len(), 64);
+    }
+
+    #[test]
+    fn keyboard_report_and_names_are_stable() {
+        assert_eq!(keyboard::keyboard_boot_name(0), "Global\\pfkbd-boot-0");
+        // "PFKB" little-endian, and never colliding with the mouse/pad magics.
+        assert_eq!(keyboard::KEYBOARD_MAGIC.to_le_bytes(), *b"PFKB");
+        assert_ne!(keyboard::KEYBOARD_MAGIC, mouse::MOUSE_MAGIC);
+        assert_ne!(keyboard::KEYBOARD_MAGIC, gamepad::PAD_MAGIC);
+        // The 9-byte boot-keyboard report layout the driver ferries and the host builds.
+        let r = keyboard::input_report(0b0000_0011, &[0x04, 0x05, 0, 0, 0, 0]);
+        assert_eq!(r, [0x01, 0x03, 0x00, 0x04, 0x05, 0, 0, 0, 0]);
+        // A zeroed section reads as "nothing published" (in_seq 0) — the driver's idle state.
+        let shm = keyboard::KeyboardShm::zeroed();
         assert_eq!(shm.in_seq, 0);
         assert_eq!(bytemuck::bytes_of(&shm).len(), 64);
     }

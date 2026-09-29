@@ -62,6 +62,10 @@ $drivers = @(
     # (`driver install --gamepad` adds every staged .inf): the resident virtual HID mouse that
     # keeps SM_MOUSEPRESENT true so DWM composites a cursor on headless hosts.
     @{ crate = 'pf-mouse';     dll = 'pf_mouse.dll';     inx = 'pf-mouse\pf_mouse.inx';         inf = 'pf_mouse.inf';     cat = 'pf_mouse.cat' }
+    # Not a gamepad either: the driver-level virtual HID keyboard (boot keyboard) — the session
+    # keyboard injection route that replaces SendInput when present. Same UMDF HID pipeline +
+    # the same `driver install --gamepad` staging path as the mouse.
+    @{ crate = 'pf-keyboard';  dll = 'pf_keyboard.dll';  inx = 'pf-keyboard\pf_keyboard.inx';   inf = 'pf_keyboard.inf';  cat = 'pf_keyboard.cat' }
 )
 foreach ($d in $drivers) {
     if (-not (Test-Path (Join-Path $DriversDir $d.inx))) { throw "no $($d.inx) under $DriversDir" }

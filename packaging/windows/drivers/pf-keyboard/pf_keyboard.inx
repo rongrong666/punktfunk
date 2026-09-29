@@ -1,0 +1,80 @@
+;/*++
+; Yunhuan virtual HID keyboard (boot keyboard) — UMDF2 HID minidriver INF.
+; Same skeleton as pf_mouse.inx (the WDK vhidmini2 UMDF2 shape).
+; Depends on MsHidUmdf.inf (build >= 22000).
+; Install: the host SwDeviceCreate's the resident devnode (hardware id pf_keyboard).
+;--*/
+[Version]
+Signature="$WINDOWS NT$"
+Class=HIDClass
+ClassGuid={745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider=%ProviderString%
+CatalogFile=pf_keyboard.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1=%Disk_Description%,,,
+
+[SourceDisksFiles]
+pf_keyboard.dll=1
+
+[Manufacturer]
+%ManufacturerString%=pf, NT$ARCH$.10.0...22000
+
+[pf.NT$ARCH$.10.0...22000]
+; Hardware ids: `root\pf_keyboard` for a root-enumerated devnode (devgen/devcon tests); `pf_keyboard`
+; for the host's SwDeviceCreate'd resident keyboard (the `root\` prefix is reserved for root
+; enumeration, so SwDeviceCreate rejects it with E_INVALIDARG).
+%DeviceDesc%=pfKeyboard, root\pf_keyboard, pf_keyboard
+
+[pfKeyboard.NT]
+CopyFiles=UMDriverCopy
+Include=MsHidUmdf.inf
+Needs=MsHidUmdf.NT
+Include=WUDFRD.inf
+Needs=WUDFRD_LowerFilter.NT
+
+[pfKeyboard.NT.hw]
+Include=MsHidUmdf.inf
+Needs=MsHidUmdf.NT.hw
+Include=WUDFRD.inf
+Needs=WUDFRD_LowerFilter.NT.hw
+
+[pfKeyboard.NT.Services]
+Include=MsHidUmdf.inf
+Needs=MsHidUmdf.NT.Services
+Include=WUDFRD.inf
+Needs=WUDFRD_LowerFilter.NT.Services
+
+[pfKeyboard.NT.Filters]
+Include=WUDFRD.inf
+Needs=WUDFRD_LowerFilter.NT.Filters
+
+[pfKeyboard.NT.Wdf]
+UmdfService="pf_keyboard", pf_keyboard_Install
+UmdfServiceOrder=pf_keyboard
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+UmdfMethodNeitherAction=Copy
+UmdfFsContextUsePolicy=CanUseFsContext2
+; Its own WUDFHost so the driver's per-device statics never collide with another device's (parity
+; with the pad/mouse INFs — and the resident keyboard outlives any session, so isolation is cheap
+; insurance).
+UmdfHostProcessSharing=ProcessSharingDisabled
+
+[pf_keyboard_Install]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary="%13%\pf_keyboard.dll"
+
+[UMDriverCopy]
+pf_keyboard.dll
+
+[Strings]
+ProviderString     ="Yunhuan"
+ManufacturerString ="Yunhuan"
+ClassName          ="HID device"
+Disk_Description   ="Yunhuan Keyboard Installation Disk"
+DeviceDesc         ="Yunhuan Virtual Keyboard"

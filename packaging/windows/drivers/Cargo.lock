@@ -412,6 +412,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-keyboard"
+version = "0.0.1"
+dependencies = [
+ "pf-driver-proto",
+ "pf-umdf-util",
+ "wdk-build",
+ "wdk-sys",
+]
+
+[[package]]
 name = "pf-mouse"
 version = "0.0.1"
 dependencies = [

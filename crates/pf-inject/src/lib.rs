@@ -510,6 +510,17 @@ pub mod dualsense_usbip;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/dualsense_windows.rs"]
 pub mod dualsense_windows;
+/// Windows: driver-level virtual HID keyboard (`pf-keyboard`) — the preferred session keyboard
+/// injection route (SendInput stays the fallback). Same sealed-channel/devnode pattern as the
+/// resident virtual mouse.
+#[cfg(target_os = "windows")]
+#[path = "inject/windows/keyboard_windows.rs"]
+pub mod keyboard_windows;
+/// Windows: brand stamping for the SwDevice devnodes (FriendlyName/Mfg on the Enum key, class-key
+/// ProviderName/DriverDesc for our own drivers) — shared by the mouse + keyboard keepers.
+#[cfg(target_os = "windows")]
+#[path = "inject/windows/brand_stamp.rs"]
+mod brand_stamp;
 #[cfg(target_os = "linux")]
 #[path = "inject/linux/dualshock4.rs"]
 pub mod dualshock4;

@@ -44,6 +44,28 @@ pub struct SendInputInjector {
     /// the historical no-op.
     touch: Option<crate::pen::SyntheticTouch>,
     touch_failed: bool,
+    /// Session keyboard route (driver-level virtual keyboard vs `SendInput`) — see [`KeyRoute`].
+    kb_route: KeyRoute,
+    /// Currently-held keys in press order — the stuck-key guard's bookkeeping.
+    kb_pressed: Vec<PressedKey>,
+}
+
+/// Which route session keyboard events currently take. The transition is where stuck keys are
+/// born: win32k keeps PER-DEVICE key state, so a key that went DOWN on one route and UP on the
+/// other would stay logically held forever. [`SendInputInjector::inject_key`] therefore flushes
+/// the old route on every switch (and re-presses held keys on the new one).
+#[derive(Clone, Copy, PartialEq)]
+enum KeyRoute {
+    SendInput,
+    Driver,
+}
+
+/// One held key, resolved for BOTH routes (the flush needs to reproduce it on either).
+#[derive(Clone, Copy)]
+struct PressedKey {
+    scan: u16,
+    extended: bool,
+    usage: u8,
 }
 
 // SAFETY: `SendInputInjector` holds only an `Option<HDESK>` (a desktop handle). The host creates
@@ -60,6 +82,8 @@ impl SendInputInjector {
             desktop: None,
             touch: None,
             touch_failed: false,
+            kb_route: KeyRoute::SendInput,
+            kb_pressed: Vec::new(),
         };
         me.reattach_input_desktop(); // best-effort
         tracing::info!("SendInput injector ready (Win32 KeyboardAndMouse)");
@@ -120,6 +144,82 @@ impl SendInputInjector {
             );
         }
         Ok(())
+    }
+
+    /// Route one RESOLVED key event: the driver-level virtual keyboard when it is usable,
+    /// `SendInput` otherwise — with the route-switch flush that makes stuck keys impossible.
+    ///
+    /// The flush contract (win32k keeps PER-DEVICE key state, so a down on route A + an up on
+    /// route B = a key held forever):
+    ///   * leaving the driver: `release_all_driver()` publishes the all-up report FIRST (the
+    ///     driver's whole state vanishes in one report — keyboards are state devices), then held
+    ///     keys are re-pressed via `SendInput`;
+    ///   * leaving `SendInput`: every held key is released via `SendInput`, then re-pressed on
+    ///     the driver (its state machine starts empty and rebuilds from the re-presses);
+    ///   * bookkeeping updates BEFORE dispatch, so a dispatch error never desyncs the held set
+    ///     from what the OS believes.
+    /// Key repeat needs no special case: a repeat KeyDown re-presses an already-held key — the
+    /// driver state machine dedupes it, and kbdclass generates OS-level repeat from the held key
+    /// exactly like a physical keyboard.
+    fn inject_key(&mut self, scan: u16, extended: bool, down: bool) -> Result<()> {
+        let Some(usage) = super::keyboard_windows::scan_ex_to_hid_usage(scan, extended) else {
+            return Ok(()); // unmappable → drop, same as the pre-driver SendInput path
+        };
+        let want = if super::keyboard_windows::keyboard_ready() {
+            KeyRoute::Driver
+        } else {
+            KeyRoute::SendInput
+        };
+        if want != self.kb_route {
+            let held = self.kb_pressed.clone();
+            match self.kb_route {
+                KeyRoute::Driver => super::keyboard_windows::release_all_driver(),
+                KeyRoute::SendInput => {
+                    for k in &held {
+                        self.send(&[key(keybd(k.scan, k.extended, false))])?;
+                    }
+                }
+            }
+            self.kb_route = want;
+            for k in held.iter().copied() {
+                self.dispatch_key(&k, true)?;
+            }
+        }
+        let k = PressedKey {
+            scan,
+            extended,
+            usage,
+        };
+        if down {
+            self.kb_pressed.retain(|p| p.usage != usage);
+            self.kb_pressed.push(k);
+        } else {
+            self.kb_pressed.retain(|p| p.usage != usage);
+        }
+        self.dispatch_key(&k, down)
+    }
+
+    /// Send one event down the CURRENT route, falling back to `SendInput` (with a re-press of
+    /// the held set) if the driver path dies mid-flight.
+    fn dispatch_key(&mut self, k: &PressedKey, down: bool) -> Result<()> {
+        match self.kb_route {
+            KeyRoute::SendInput => self.send(&[key(keybd(k.scan, k.extended, down))]),
+            KeyRoute::Driver => {
+                if super::keyboard_windows::inject_key(k.usage, down) {
+                    Ok(())
+                } else {
+                    // Readiness flipped between the check and the enqueue (keeper gone → devnode
+                    // gone → Windows already released the driver's keys itself). Switch back and
+                    // rebuild the held set on SendInput, then serve this event there.
+                    self.kb_route = KeyRoute::SendInput;
+                    let held = self.kb_pressed.clone();
+                    for h in &held {
+                        self.send(&[key(keybd(h.scan, h.extended, true))])?;
+                    }
+                    self.send(&[key(keybd(k.scan, k.extended, down))])
+                }
+            }
+        }
     }
 }
 
@@ -262,7 +362,10 @@ impl InputInjector for SendInputInjector {
                 // keeps the proven extended-bit handling). Semantic VKs (Moonlight) skip the table
                 // and resolve under the FOREGROUND app's layout — the layout the receiving app
                 // will decode our scancode with (Sunshine's model; the service thread's own layout
-                // is not the user's).
+                // is not the user's). The driver keyboard shares this exact resolution: both
+                // scancodes and HID usages name physical positions, so its usage table
+                // (`keyboard_windows::scan_ex_to_hid_usage`) hangs off the same (scan, extended)
+                // pair — layout semantics are settled HERE for both routes.
                 let table = if semantic {
                     None
                 } else {
@@ -286,21 +389,7 @@ impl InputInjector for SendInputInjector {
                         )
                     }
                 };
-                let mut flags = KEYEVENTF_SCANCODE;
-                if extended {
-                    flags |= KEYEVENTF_EXTENDEDKEY;
-                }
-                if !down {
-                    flags |= KEYEVENTF_KEYUP;
-                }
-                let ki = KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: scan,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: 0,
-                };
-                self.send(&[key(ki)])
+                self.inject_key(scan, extended, down)
             }
             InputKind::TextInput => {
                 // Committed IME text: one Unicode scalar per event, injected as
@@ -406,6 +495,25 @@ fn key(ki: KEYBDINPUT) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki },
+    }
+}
+
+/// Build a scancode keyboard event (the form both the plain SendInput path and the route-switch
+/// flush share).
+fn keybd(scan: u16, extended: bool, down: bool) -> KEYBDINPUT {
+    let mut flags = KEYEVENTF_SCANCODE;
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    KEYBDINPUT {
+        wVk: VIRTUAL_KEY(0),
+        wScan: scan,
+        dwFlags: flags,
+        time: 0,
+        dwExtraInfo: 0,
     }
 }
 
