@@ -167,19 +167,25 @@ Name: "gamestream"; Description: "启用 GameStream（Moonlight）兼容——�
 ; some headless / no-gateway LAN setups) - it opens the streaming + console ports on Public too.
 Name: "allowpublicfw"; Description: "允许在公用网络上接受连接（仅用于你信任、但被 Windows 标记为公用网络的环境）"; Flags: unchecked
 Name: "startservice"; Description: "立即启动 Yunhuan Host 服务（每次开机也会自动启动）"
+#ifndef NoTray
 ; The per-user status tray (yunhuan-tray.exe): shows running/stopped/failed at a glance and
 ; offers open-console / start / stop / restart without a terminal. HKLM Run = every user who signs
 ; in to this host box gets one (each session keeps exactly one via a Local\ mutex).
+; (NoTray — the WG public variant — ships no tray at all: cloud hosts need no status icon, and a
+; previous tray install is swept by `yunhuan-host.exe setup`.)
 Name: "trayicon"; Description: "登录时在通知区域显示云环云电脑状态图标"
+#endif
 
 [Files]
 Source: "{#BinDir}\yunhuan-host.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The WireGuard tunnel tool (genkey for the WG-only deployment's host keypair; the gate itself
 ; runs in-process in yunhuan-host.exe via the pf_wgtunnel lib).
 Source: "{#BinDir}\pf-wgtunnel.exe"; DestDir: "{app}"; Flags: ignoreversion
+#ifndef NoTray
 ; The status tray companion (windows-subsystem, embeds its own icons). Installed unconditionally
 ; (small); only STARTED/registered when the trayicon task is selected.
 Source: "{#BinDir}\yunhuan-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "{#HostEnv}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Readme}"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
 ; The branded icon, referenced by UninstallDisplayIcon (Apps & features shows it for the entry).
@@ -243,6 +249,7 @@ Source: "{#VkLayerDir}\pf_vkhdr_layer.json"; DestDir: "{app}\vklayer"; Flags: ig
 Type: files; Name: "{app}\web\web-run.cmd"
 
 [Registry]
+#ifndef NoTray
 ; Auto-start the status tray at sign-in (all users of this host box; uninsdeletevalue removes it
 ; with the app). No --mgmt-port needed for a moved --mgmt-bind: the tray follows the port the host
 ; publishes in %ProgramData%yunhuan\mgmt-endpoint (pf_paths::published_mgmt_port); the flag pins it.
@@ -258,6 +265,7 @@ Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.yunhuan.tray"; Value
   ValueName: "DisplayName"; ValueData: "云环云电脑"; Flags: uninsdeletekey
 Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.yunhuan.tray"; ValueType: string; \
   ValueName: "IconUri"; ValueData: "{app}\punktfunk.ico"
+#endif
 ; Put {app} on the MACHINE PATH so `yunhuan-host plugins add …` / `yunhuan-host service …` are
 ; runnable by name. Appended to the existing value ({olddata}) and guarded by PathNeedsAdd so a
 ; repair/upgrade never appends a duplicate. Deliberately NOT `uninsdeletevalue` — that would delete
@@ -337,9 +345,11 @@ Filename: "powershell.exe"; Parameters: "{code:RestoreTasksParams}"; \
   StatusMsg: "正在恢复控制台与脚本运行器任务..."; \
   Flags: runhidden waituntilterminated; Check: NeedsTaskRestore
 #endif
+#ifndef NoTray
 ; Launch the status tray as the SIGNED-IN user (not the elevated install user) right away, so the
 ; icon appears without waiting for the next sign-in.
 Filename: "{app}\yunhuan-tray.exe"; Flags: runasoriginaluser nowait skipifsilent; Tasks: trayicon
+#endif
 
 [UninstallRun]
 ; Quit the tray FIRST - it is this exe being deleted, so it must not be running. --quit closes the

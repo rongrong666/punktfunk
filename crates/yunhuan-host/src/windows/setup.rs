@@ -30,7 +30,9 @@
 //!    missing — the old script's behaviour);
 //! 7. service install + (re)start, reusing the crate's own service module (idempotent
 //!    reconfigure-in-place, legacy PunktfunkHost removal included);
-//! 8. the platform report: `report.env` detection in `--env-dir` (the installer passes `{src}` —
+//! 8. the legacy tray sweep (the WG variant ships no tray: remove the Run value, kill running
+//!    processes, delete the exe + the toast AUMID key — idempotent, absent = fine);
+//! 9. the platform report: `report.env` detection in `--env-dir` (the installer passes `{src}` —
 //!    the folder the setup.exe was launched from) or next to the exe; the file is read,
 //!    persisted into client-windows-settings.json by the existing `report` subcommand, then
 //!    DELETED (it carries the device token). Package ships no report.env — the platform drops a
@@ -321,6 +323,46 @@ pub fn run(args: &[String]) -> Result<()> {
             s.say("[svc] YunhuanHost service is RUNNING (open WG gate on UDP 9777).");
         } else {
             s.hard_fail("the YunhuanHost service is not running after restart — check logs.");
+        }
+    }
+
+    // ── legacy tray sweep ─────────────────────────────────────────────────────────────
+    // The WG public package ships NO status tray (cloud hosts need none). A machine upgraded
+    // from an older package keeps the tray otherwise — HKLM Run value + running processes +
+    // the exe on disk — so sweep all three (plus the inert toast-AUMID key). Best-effort and
+    // idempotent: absent pieces are not errors. setup is WG-variant-only (the installer gates
+    // it behind WithWgSetup), so this never touches a retail install's tray.
+    {
+        if dry_run {
+            s.say("[tray] would sweep the legacy tray (Run value + running processes + exe + AUMID key).");
+        } else {
+            // Kill first (the exe can't be deleted while a session runs it).
+            let _ = crate::install::run_quiet("taskkill", &["/F", "/IM", "yunhuan-tray.exe"]);
+            use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_SET_VALUE};
+            use winreg::RegKey;
+            let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+            match hklm
+                .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", KEY_SET_VALUE)
+                .and_then(|k| k.delete_value("YunhuanTray"))
+            {
+                Ok(()) => s.say("[tray] removed the YunhuanTray auto-start registry value."),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => s.say(&format!("[tray] WARNING: could not remove the Run value: {e}")),
+            }
+            match hklm
+                .open_subkey_with_flags(r"SOFTWARE\Classes\AppUserModelId", KEY_ALL_ACCESS)
+                .and_then(|k| k.delete_subkey_all("unom.yunhuan.tray"))
+            {
+                Ok(()) => s.say("[tray] removed the toast AppUserModelId key."),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => s.say(&format!("[tray] WARNING: could not remove the AUMID key: {e}")),
+            }
+            let tray_exe = exe_dir.join("yunhuan-tray.exe");
+            match std::fs::remove_file(&tray_exe) {
+                Ok(()) => s.say("[tray] deleted the legacy yunhuan-tray.exe."),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => s.say(&format!("[tray] WARNING: could not delete {}: {e}", tray_exe.display())),
+            }
         }
     }
 
