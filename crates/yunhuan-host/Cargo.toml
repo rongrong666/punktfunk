@@ -303,6 +303,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_Devices_Properties",
     "Win32_System_Registry",
+    # GetSystemFirmwareTable(RSMB) — the clone-guard machine fingerprint's SMBIOS UUID source
+    # (windows/identity_guard.rs).
+    "Win32_System_SystemInformation",
     # SetUnhandledExceptionFilter + EXCEPTION_POINTERS — the last-resort native-crash logger
     # (src/windows/crash.rs); Kernel gates the CONTEXT type EXCEPTION_POINTERS embeds.
     "Win32_System_Diagnostics_Debug",

@@ -91,6 +91,11 @@ mod vdisplay_rename;
 #[cfg(target_os = "windows")]
 #[path = "windows/setup.rs"]
 mod setup;
+// The clone guard for image-deployed WG hosts (machine fingerprint + provenance stamp on
+// host.key; regenerates a cloned host's identity at serve start) — see the module doc.
+#[cfg(target_os = "windows")]
+#[path = "windows/identity_guard.rs"]
+mod identity_guard;
 // What this host launched, for whom, and when — so a client that re-dials and re-sends its
 // `Hello::launch` verbatim neither gets a second copy of its game nor loses sight of the one it has
 // (design/session-game-lifetime.md).
@@ -500,6 +505,14 @@ fn real_main() -> Result<()> {
             // Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             vdisplay_rename::ensure_audio_devnode_brand();
+            // Image-clone identity self-heal (WG mode): if this machine's fingerprint doesn't
+            // match the WG key's provenance stamp, the host is a CLONE — regenerate the keypair
+            // and sweep the cloned identity files. Runs BEFORE the gate reads the key (inside
+            // the serve below) and before the startup report publishes it (right after).
+            #[cfg(target_os = "windows")]
+            if let Some(wg) = native.wg.as_ref() {
+                identity_guard::ensure_identity(&wg.key_path);
+            }
             // Middle-platform device report (中台): with report_url configured (env or
             // client-windows-settings.json) and a WG gate key at hand, POST this host's
             // hostname + IPs + WG public key once per serve start — the install script's

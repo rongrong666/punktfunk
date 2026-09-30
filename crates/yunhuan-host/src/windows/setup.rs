@@ -236,6 +236,13 @@ pub fn run(args: &[String]) -> Result<()> {
         pf_wgtunnel::keys::save_private_key(&key_path, &private)
             .and_then(|()| pf_wgtunnel::keys::save_key(&pub_path, &public))
             .context("write host.key / host.key.pub")?;
+        // Clone guard (identity_guard): stamp the generating machine's fingerprint next to the
+        // key, so an image clone of this box gets a fresh identity at its first serve start.
+        if let Some(fp) = crate::identity_guard::machine_fingerprint() {
+            if let Err(e) = crate::identity_guard::stamp_provenance(&key_path, &fp) {
+                s.say(&format!("[key] WARNING: could not write host.key.mach: {e:#}"));
+            }
+        }
         s.say("[key] generated host.key (DPAPI-protected at rest) + host.key.pub");
     }
     match std::fs::read_to_string(&pub_path) {
