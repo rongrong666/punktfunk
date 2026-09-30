@@ -57,6 +57,11 @@
 #ifdef FfmpegBin
   #define WithFfmpeg
 #endif
+; CrtDir (the three VC++ CRT redist DLLs: vcruntime140/vcruntime140_1/msvcp140) — staged by
+; pack-host-installer.ps1 (fail-closed there). App-local CRT so redist-less boxes still start.
+#ifdef CrtDir
+  #define WithCrt
+#endif
 ; WebDir (the built web .output tree) + BunExe (a portable bun.exe) are passed together by
 ; pack-host-installer.ps1 to bundle the management console. Both required -> WithWeb.
 #ifdef WebDir
@@ -196,6 +201,12 @@ Source: "{#LicensesDir}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 ; only builds simply omit this block. These are unmodified BtbN *lgpl-shared* builds, linked
 ; dynamically (replaceable DLLs) - FFmpeg is used under the LGPL v2.1+; see {app}\licenses.
 Source: "{#FfmpegBin}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+#endif
+#ifdef WithCrt
+; VC++ CRT redist DLLs, app-local (Microsoft's sanctioned redistribution): vcruntime140.dll +
+; vcruntime140_1.dll + msvcp140.dll next to yunhuan-host.exe — a box without the VC++ 2015-2022
+; redist installed still starts the host (field failure: "VCRUNTIME140.dll not found").
+Source: "{#CrtDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 ; The portable bun runtime -> {app}\bun\bun.exe. Shared by the web console AND the plugin/script
 ; runner (both run on bun), so stage it once when EITHER is bundled.
