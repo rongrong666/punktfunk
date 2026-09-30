@@ -48,12 +48,6 @@ param(
     [string]$AzureProfile = $env:AZURE_CODESIGNING_PROFILE,         # certificate profile name
     [string]$AzureDlib = $env:AZURE_CODESIGNING_DLIB,               # path to Azure.CodeSigning.Dlib.dll
     [string]$FfmpegDir = $env:FFMPEG_DIR,                           # bundle its bin\*.dll (amf-qsv build)
-    # VC++ CRT redist DLLs (app-local deployment — Microsoft's sanctioned redistribution model):
-    # vcruntime140.dll + vcruntime140_1.dll + msvcp140.dll land in {app} next to yunhuan-host.exe,
-    # so a box WITHOUT the VC++ 2015-2022 redist installed still starts (field failure:
-    # "VCRUNTIME140.dll not found"). Default = auto-detect the NEWEST VS2022 BuildTools redist
-    # (never pin the version dir). Fail-closed: a pack without them must not ship.
-    [string]$VcRedistDir,
     [string]$WebDir = $env:WEB_OUTPUT_DIR,                          # built web .output tree -> bundle the mgmt console
     [string]$ScriptingBundle = $env:SCRIPTING_BUNDLE,              # built runner-cli.js -> bundle the plugin/script runner
     [string]$BunExe = $env:BUN_EXE,                                # portable bun.exe runtime for the console + runner
@@ -357,33 +351,6 @@ if ($ffmpegBinSrc -and (Test-Path $ffmpegBinSrc)) {
     }
 }
 else { Write-Host "no FFMPEG_DIR\bin -> installer built WITHOUT FFmpeg DLLs (nvenc/software-only host)" }
-
-# --- stage the VC++ CRT redist DLLs (app-local; {app} next to yunhuan-host.exe) ---------------
-# See -VcRedistDir. Auto-detect: the newest VC\Redist\MSVC\<ver>\x64\Microsoft.VC143.CRT under the
-# VS2022 BuildTools install. Fail-closed: a release pack that silently loses the CRT ships a host
-# that won't start on redist-less boxes.
-if (-not $VcRedistDir) {
-    $redistRoot = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC'
-    $VcRedistDir = Get-ChildItem -Path $redistRoot -Directory -ErrorAction SilentlyContinue |
-        # Newer VS redist trees also carry a non-version "v143" alias dir — only real version
-        # dirs parse (a bare [version] cast on "v143" throws).
-        Where-Object { $_.Name -match '^\d+\.\d+(\.\d+)*$' } |
-        Sort-Object { [version]$_.Name } | Select-Object -Last 1 |
-        ForEach-Object { Join-Path $_.FullName 'x64\Microsoft.VC143.CRT' }
-}
-$crtNames = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
-if (-not $VcRedistDir -or -not (Test-Path $VcRedistDir)) {
-    throw "VC++ CRT redist dir not found ($VcRedistDir) — pass -VcRedistDir, or install the VS2022 BuildTools VC redist."
-}
-$crtStage = Join-Path $OutDir 'crt'
-New-Item -ItemType Directory -Force -Path $crtStage | Out-Null
-foreach ($n in $crtNames) {
-    $p = Join-Path $VcRedistDir $n
-    if (-not (Test-Path $p)) { throw "VC++ CRT redist file missing: $p" }
-    Copy-Item $p -Destination $crtStage -Force
-}
-$defines += "/DCrtDir=$crtStage"
-Write-Host "bundling VC++ CRT redist ($($crtNames -join ', ')) from $VcRedistDir"
 
 # --- stage the bun runtime + the two bun payloads (web console, plugin/script runner) --------------
 # Both the web console and the runner run on bun. Stage everything ISCC reads into $OutDir (the
