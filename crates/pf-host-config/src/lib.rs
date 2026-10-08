@@ -412,17 +412,18 @@ pub struct HostConfig {
     /// gamescope there is only the one output. Values are clamped into 1..=240.
     pub max_fps: Option<u32>,
     /// `YUNHUAN_VDISPLAY_HZ_MULT` — run the VIRTUAL DISPLAY at this multiple of the session's
-    /// frame rate while the stream stays paced at the session rate. Default 1 (off); 2 is the
-    /// interesting one, hence the name this shipped under.
+    /// frame rate while the stream stays paced at the session rate. **Unset (0) is automatic**
+    /// ([`Self::vdisplay_hz_mult_for`]): 2 on Windows whenever the panel fits the driver's EDID
+    /// range (see there), 1 otherwise. Set a value (1..=4, clamped) to pin it.
     ///
-    /// A compositor only paints on its own vblank, so at 1× a frame can be finished just after
-    /// the capture sampled and then waits nearly a whole interval to be picked up — up to
-    /// ~16 ms of pure age at 60 Hz, and it is the jittery part of the latency, not the steady
-    /// part. Driving the display at 2× halves that worst case without sending a single extra
-    /// frame: the pacing clamp below keeps the wire at exactly the rate the client negotiated.
+    /// DWM composes a virtual display on a fixed tick at the panel's refresh. At 1× a frame that
+    /// misses one tick collides with the next and one of the two is never shown; a capped game
+    /// near that tick stutters steadily, and a fixed-refresh client gets uneven spacing. A panel
+    /// at 2× keeps every frame without putting one extra frame on the wire — the pacing clamp
+    /// keeps the wire at exactly the rate the client negotiated.
     ///
-    /// It is not free — the compositor and the GPU do the extra composites — so it stays opt-in.
-    /// Clamped to 1..=4; a backend that cannot honor the multiplied rate simply reports what it
+    /// It is not free — the compositor and the GPU do the extra composites — so a pin stays
+    /// available. A backend that cannot honor the multiplied rate simply reports what it
     /// achieved and the pacing follows that, exactly as it does for any other refusal.
     pub vdisplay_hz_mult: u32,
 }
@@ -541,8 +542,7 @@ impl HostConfig {
                 .map(|f| f.clamp(1, 240)),
             vdisplay_hz_mult: val("YUNHUAN_VDISPLAY_HZ_MULT")
                 .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(1)
-                .clamp(1, 4),
+                .map_or(0, |m| m.clamp(1, 4)),
         }
     }
 }
@@ -572,6 +572,28 @@ impl HostConfig {
         match self.max_fps {
             Some(cap) if session_hz > cap => cap,
             _ => session_hz,
+        }
+    }
+
+    /// The virtual display's refresh multiple for a `session_hz` session: the configured one, or
+    /// automatically 2 on Windows while the PANEL stays inside the deployed pf-vdisplay EDID's
+    /// declared range (max 240 Hz — so 2× only at or under a 120 Hz session), else 1. DWM composes
+    /// on the panel's fixed tick, so at 1× a frame that misses one tick collides with the next and
+    /// one of the two is never shown.
+    ///
+    /// (Upstream v0.43.1's rule is `session_hz <= 500` — their EDID declares a ~1000 Hz ceiling.
+    /// Ours declares 240 Hz (driver edid.rs), and Windows refuses to activate a path above the
+    /// declared range, so the auto-2 gate here is EDID-bounded. Raising the EDID ceiling is a
+    /// driver change of its own — see the port notes.)
+    pub fn vdisplay_hz_mult_for(&self, session_hz: u32) -> u32 {
+        self.mult_for(session_hz, cfg!(windows))
+    }
+
+    fn mult_for(&self, session_hz: u32, windows: bool) -> u32 {
+        match self.vdisplay_hz_mult {
+            0 if windows && session_hz <= 120 => 2,
+            0 => 1,
+            set => set,
         }
     }
 }
@@ -608,6 +630,31 @@ mod tests {
         assert_eq!(c.game_fps(30), 30);
         // An invalid rate stays invalid rather than being laundered into a real one.
         assert_eq!(c.game_fps(0), 0);
+    }
+
+    #[test]
+    fn display_multiple_is_automatic_until_set() {
+        let auto = HostConfig::default();
+        // Auto: 2× while the panel fits the deployed EDID's 240 Hz ceiling (Windows only).
+        assert_eq!(auto.mult_for(60, true), 2);
+        assert_eq!(auto.mult_for(120, true), 2);
+        assert_eq!(
+            auto.mult_for(121, true),
+            1,
+            "a 242 Hz panel would exceed the EDID's declared 240 Hz maximum"
+        );
+        assert_eq!(auto.mult_for(60, false), 1, "auto-2 is a Windows behavior");
+        // A pin wins over the auto choice, clamped to the documented range.
+        let pinned = HostConfig {
+            vdisplay_hz_mult: 1,
+            ..Default::default()
+        };
+        assert_eq!(pinned.mult_for(60, true), 1);
+        let pinned4 = HostConfig {
+            vdisplay_hz_mult: 4,
+            ..Default::default()
+        };
+        assert_eq!(pinned4.mult_for(60, true), 4);
     }
 
     #[test]

@@ -4644,26 +4644,30 @@ fn is_permanent_build_error(chain: &str) -> bool {
 }
 
 /// The mode the VIRTUAL DISPLAY is created at, which is the session's mode with its refresh rate
-/// multiplied by `YUNHUAN_VDISPLAY_HZ_MULT` (default 1 — off, and then this is the identity).
+/// multiplied by the display multiple ([`HostConfig::vdisplay_hz_mult_for`]). Unset,
+/// `YUNHUAN_VDISPLAY_HZ_MULT` is now 2 on Windows while the panel fits the deployed EDID's 240 Hz
+/// ceiling; 1 pins the old behavior (and a 121+ Hz session auto-stays at 1×).
 ///
 /// The stream is NOT paced at this rate; [`pacing_hz`] clamps it straight back down. Overdriving
-/// only the display buys freshness: a compositor paints on its own vblank, so at 1× a frame that
-/// finished just after the capture sampled waits nearly a full interval to be picked up. Doubling
-/// the display's rate halves that worst case without putting one extra frame on the wire.
+/// only the display buys freshness: DWM composes the panel on a fixed tick, so at 1× a frame that
+/// misses one tick collides with the next and one of the two is never shown — a capped game near
+/// that tick stutters steadily (the upstream finding this ports: v0.43.1 commit 66363768a2). The
+/// long-run wire rate is separately pinned by [`PaceBudget`], which is exactly what an overdriven
+/// source needs.
 ///
 /// Capped at the 0xffff the mode word packs into ([`crate::native::pack_mode`]) so an absurd
 /// combination can't wrap; in practice the backend refuses long before that and reports what it
 /// achieved instead.
 ///
 /// FLOORED at [`VDISPLAY_MIN_HZ`]: the deployed pf-vdisplay driver's EDID range-limits descriptor
-/// declares 23-240 Hz, and Windows REFUSES to activate a display path whose mode falls below the
-/// declared minimum — a 15/20 Hz session's ADD succeeded but every `SetDisplayConfig` failed
-/// 0x1f, the path never went active, and the client saw 0 frames until the first-frame timeout
-/// ended the session (field report 2026-08-28; the threshold on glass sits between 20 and 24 Hz).
-/// The floor only overdrive-raises the DISPLAY's rate, exactly like `YUNHUAN_VDISPLAY_HZ_MULT`:
+/// declares 1-240 Hz, and Windows REFUSES to activate a display path whose mode falls outside the
+/// declared range (field report 2026-08-28; the threshold on glass sits between 20 and 24 Hz).
+/// The floor only overdrive-raises the DISPLAY's rate, exactly like the multiplier:
 /// [`pacing_hz`] still clamps the wire + encoder to the session's negotiated rate.
+///
+/// [`HostConfig::vdisplay_hz_mult_for`]: pf_host_config::HostConfig::vdisplay_hz_mult_for
 fn display_mode_for(session: yunhuan_core::Mode) -> yunhuan_core::Mode {
-    let mult = pf_host_config::config().vdisplay_hz_mult.max(1);
+    let mult = pf_host_config::config().vdisplay_hz_mult_for(session.refresh_hz);
     yunhuan_core::Mode {
         refresh_hz: session
             .refresh_hz
@@ -4674,11 +4678,12 @@ fn display_mode_for(session: yunhuan_core::Mode) -> yunhuan_core::Mode {
     }
 }
 
-/// The lowest refresh a virtual display is ever created at — one tick above the deployed
-/// pf-vdisplay EDID's declared 23 Hz minimum (see [`display_mode_for`]). 24 Hz is the lowest rate
-/// measured streaming cleanly on the Windows IDD stack (2026-08-28: 24/30 Hz flowed, 15/20 Hz
-/// activated no path). A driver whose EDID declares a lower floor (the pending EDID fix declares
-/// 1 Hz) makes this floor unnecessary but harmless: the display just overdrive-runs.
+/// The lowest refresh a virtual display is ever created at. The CURRENT driver EDID declares a
+/// 1 Hz floor (driver edid.rs), but 24 Hz is the lowest rate measured streaming cleanly on the
+/// Windows IDD stack (2026-08-28: 24/30 Hz flowed, 15/20 Hz activated no path — measured while
+/// the deployed EDID still declared a 23 Hz minimum; the floor now only guards older deployed
+/// drivers, and keeps sub-24 sessions off an unproven rate). Harmless otherwise: the display
+/// just overdrive-runs.
 const VDISPLAY_MIN_HZ: u32 = 24;
 
 /// The rate the stream is PACED and the encoder opened at: never above what the session
@@ -5282,8 +5287,9 @@ mod tests {
 
     #[test]
     fn display_mode_multiplier_scales_only_the_refresh() {
-        // Default (no env set in the test process) is 1× — the identity, which is what every
-        // host that never touches the knob must keep getting.
+        // Auto (no env set in the test process): 2× on Windows while the panel fits the EDID's
+        // 240 Hz ceiling — a 60 Hz session drives a 120 Hz panel. (The old default was 1× = the
+        // identity; a host that pins YUNHUAN_VDISPLAY_HZ_MULT=1 keeps it.)
         let session = yunhuan_core::Mode {
             width: 2560,
             height: 1440,
@@ -5293,14 +5299,27 @@ mod tests {
         assert_eq!((display.width, display.height), (2560, 1440));
         assert_eq!(
             display.refresh_hz,
-            session.refresh_hz * pf_host_config::config().vdisplay_hz_mult.max(1)
+            session.refresh_hz * pf_host_config::config().vdisplay_hz_mult_for(60)
         );
+        // A session above the EDID-bounded auto gate stays 1× (a 242 Hz panel would exceed the
+        // deployed EDID's declared 240 Hz maximum and Windows would refuse to activate the path).
+        let fast = yunhuan_core::Mode {
+            refresh_hz: 121,
+            ..session
+        };
+        assert_eq!(
+            display_mode_for(fast).refresh_hz,
+            121 * pf_host_config::config().vdisplay_hz_mult_for(121)
+        );
+        assert_eq!(pf_host_config::config().vdisplay_hz_mult_for(121), 1);
     }
 
     #[test]
     fn display_mode_floors_a_sub_minimum_refresh() {
-        // A 15 Hz screen-wall session must not create a 15 Hz virtual display: the deployed
-        // pf-vdisplay EDID declares a 23 Hz floor and Windows activates no path below it.
+        // A 15 Hz screen-wall session must not create a 15 Hz virtual display: a 15 Hz panel
+        // activated no path on the IDD stack (2026-08-28 field report; the deployed EDID then
+        // declared a 23 Hz floor — 1 Hz today, but the 24 Hz measured-clean floor stays).
+        // Auto-2 lifts the panel to 30 Hz, the floor pins it at 24 Hz minimum either way.
         let session = yunhuan_core::Mode {
             width: 2560,
             height: 1440,
@@ -5308,7 +5327,7 @@ mod tests {
         };
         let display = display_mode_for(session);
         assert_eq!((display.width, display.height), (2560, 1440));
-        let mult = pf_host_config::config().vdisplay_hz_mult.max(1);
+        let mult = pf_host_config::config().vdisplay_hz_mult_for(15);
         assert_eq!(
             display.refresh_hz,
             (session.refresh_hz * mult).max(VDISPLAY_MIN_HZ)
