@@ -60,12 +60,11 @@ $drivers = @(
     @{ crate = 'pf-xusb';      dll = 'pf_xusb.dll';      inx = 'pf-xusb\pf_xusb.inx';           inf = 'pf_xusb.inf';      cat = 'pf_xusb.cat' }
     # Not a gamepad, but it rides the identical UMDF HID pipeline + the same install path
     # (`driver install --gamepad` adds every staged .inf): the resident virtual HID mouse that
-    # keeps SM_MOUSEPRESENT true so DWM composites a cursor on headless hosts.
+    # keeps SM_MOUSEPRESENT true so DWM composites a cursor on headless hosts. Since the
+    # v0.43.1 unified-device port it ALSO carries the session mouse + keyboard input (the
+    # separate pf_keyboard driver is retired — its host-side keeper is gone; source stays
+    # in-tree for reference but no longer ships).
     @{ crate = 'pf-mouse';     dll = 'pf_mouse.dll';     inx = 'pf-mouse\pf_mouse.inx';         inf = 'pf_mouse.inf';     cat = 'pf_mouse.cat' }
-    # Not a gamepad either: the driver-level virtual HID keyboard (boot keyboard) — the session
-    # keyboard injection route that replaces SendInput when present. Same UMDF HID pipeline +
-    # the same `driver install --gamepad` staging path as the mouse.
-    @{ crate = 'pf-keyboard';  dll = 'pf_keyboard.dll';  inx = 'pf-keyboard\pf_keyboard.inx';   inf = 'pf_keyboard.inf';  cat = 'pf_keyboard.cat' }
 )
 foreach ($d in $drivers) {
     if (-not (Test-Path (Join-Path $DriversDir $d.inx))) { throw "no $($d.inx) under $DriversDir" }

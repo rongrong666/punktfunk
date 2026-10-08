@@ -248,6 +248,34 @@ fn ask_hid_path(path: &str, expect_pad_index: u32) -> Result<u32> {
         .map_err(|why| anyhow!("{why}"))
 }
 
+/// Device path of `instance_id`'s HID collection with this top-level usage — the lookup the
+/// vendor doorbell collection (usage page 0xFF00, usage 1) rides. `None` until hidclass has
+/// published it. (Port of upstream v0.43.1's `hid_collection_path`.)
+pub(super) fn hid_collection_path(instance_id: &str, usage_page: u16, usage: u16) -> Option<String> {
+    for child in child_device_ids(instance_id).ok()? {
+        for path in interface_paths(&GUID_DEVINTERFACE_HID, &child).unwrap_or_default() {
+            let Ok(handle) = open_device(&path) else {
+                continue;
+            };
+            let mut pp = PHIDP_PREPARSED_DATA::default();
+            // SAFETY: `handle` is the live HID interface handle; `pp` receives an owned
+            // preparsed-data handle.
+            if !unsafe { HidD_GetPreparsedData(HANDLE(handle.as_raw_handle()), &mut pp) } {
+                continue;
+            }
+            let mut caps = HIDP_CAPS::default();
+            // SAFETY: `pp` is the handle just obtained (freed below); `caps` is a valid out-param.
+            let st = unsafe { HidP_GetCaps(pp, &mut caps) };
+            // SAFETY: `pp` came from `HidD_GetPreparsedData` and is not used after this.
+            let _ = unsafe { HidD_FreePreparsedData(pp) };
+            if st.0 >= 0 && (caps.UsagePage, caps.Usage) == (usage_page, usage) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 /// [`query`] for the `channel-proof-probe` subcommand — same call the delivery path makes, so the
 /// probe reports the production answer rather than a re-implementation of it.
 pub fn probe_pid(

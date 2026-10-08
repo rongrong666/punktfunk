@@ -69,10 +69,14 @@ windows = { version = "0.62", features = [
     "Win32_System_Memory",
     "Win32_System_IO",
     # RegOpenKeyExW/RegSetValueExW — the resident mouse's FriendlyName belt-and-braces write
-    # straight into the devnode's Enum key (mouse_windows.rs::stamp_registry_friendly_name).
+    # straight into the devnode's Enum key (brand_stamp.rs).
     "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
+    # The HID selftest's hidden window + low-level hooks.
+    "Win32_System_LibraryLoader",
+    # Raw input, for the HID selftest's recorder.
+    "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
     # Synthetic pointer devices (PT_PEN / PT_TOUCH) — the pen/touch injectors. The device
     # create/destroy + POINTER_TYPE_INFO live under Controls in this metadata layout;

@@ -504,20 +504,79 @@ pub fn deck_windows_spike(args: &[String]) -> Result<()> {
     crate::inject::dualsense_windows::deck_spike_hold(0, secs)
 }
 
-/// Windows vmouse SPIKE: hold the pf-mouse virtual HID pointer and sweep the REAL cursor via HID
-/// reports — proves devnode → INF bind → mshidumdf → mouhid → win32k on-glass, and that a resident
-/// virtual pointer makes `SM_MOUSEPRESENT` true (DWM then composites the cursor) with no dongle
-/// attached. Run with the host service STOPPED (the resident mouse owns the mailbox otherwise).
-/// `--seconds N` (default 30).
+/// Windows vmouse SPIKE: hold the pf-mouse virtual HID device and sweep the REAL cursor via HID
+/// reports — proves devnode → INF bind → mshidumdf → mouhid/kbdhid → win32k on-glass, and that a
+/// resident virtual pointer makes `SM_MOUSEPRESENT` true (DWM then composites the cursor) with no
+/// dongle attached. Run with the host service STOPPED (the resident mouse owns the mailbox
+/// otherwise). `--seconds N` (default 30). `--relative` turns a focused game's view and clicks
+/// instead. `--selftest` checks every report kind arrives as hardware (raw input device, no
+/// injected flag) and exits non-zero if one does not.
 #[cfg(target_os = "windows")]
 pub fn vmouse_spike(args: &[String]) -> Result<()> {
+    // An elevated admin, unlike the SYSTEM service, may open WUDFHost to hand it the section
+    // only with SeDebugPrivilege on.
+    enable_se_debug_privilege();
+    if args.iter().any(|a| a == "--selftest") {
+        return crate::inject::hid_selftest::run();
+    }
     let secs: u64 = args
         .iter()
         .skip_while(|a| *a != "--seconds")
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(30);
-    crate::inject::mouse_windows::spike_hold(secs)
+    let relative = args.iter().any(|a| a == "--relative");
+    crate::inject::mouse_windows::spike_hold(secs, relative)
+}
+
+/// Enable `SeDebugPrivilege` on the current process token (best-effort) — an elevated ADMIN,
+/// unlike the SYSTEM service, needs it to OpenProcess a driver's WUDFHost when handing over the
+/// sealed DATA section (spike/selftest paths). Mirrors pf-frame's GPU-priority token helper.
+#[cfg(target_os = "windows")]
+fn enable_se_debug_privilege() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_DEBUG_NAME,
+        SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = HANDLE::default();
+    // SAFETY: the current-process pseudo-handle is always valid and never closed; `token` is a
+    // local the callee only writes. Below, `luid`/`tp` are correctly sized locals borrowed only
+    // for their calls, and a successfully opened `token` is closed exactly once.
+    let opened = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+    }
+    .is_ok();
+    if !opened {
+        return;
+    }
+    let mut luid = LUID::default();
+    let found =
+        unsafe { LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &mut luid) }.is_ok();
+    if found {
+        let tp = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        let adjusted = unsafe {
+            AdjustTokenPrivileges(token, false, Some(&tp as *const TOKEN_PRIVILEGES), 0, None, None)
+        };
+        if adjusted.is_err() {
+            tracing::warn!("could not enable SeDebugPrivilege for the HID spikes");
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(token);
+    }
 }
 
 /// Windows CHANNEL-PROOF PROBE: settle, on a real box, which HID IOCTL hidclass forwards to a UMDF

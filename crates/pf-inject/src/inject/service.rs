@@ -23,11 +23,9 @@ impl InjectorService {
         // into the IDD frame — SendInput injection alone moves an invisible pointer.
         #[cfg(target_os = "windows")]
         super::mouse_windows::ensure_resident();
-        // Windows: bring up the driver-level virtual keyboard too (idempotent). Session keyboard
-        // injection prefers it over SendInput (no LLKHF_INJECTED, real-HID provenance); the
-        // SendInput fallback covers a missing/unattached driver.
-        #[cfg(target_os = "windows")]
-        super::keyboard_windows::ensure_resident();
+        // NOTE: the separate pf_keyboard resident (keyboard_windows.rs) is retired — upstream
+        // v0.43.1's unified pf_mouse carries keyboard as its third HID collection, so mouse AND
+        // keyboard both ride the one device ([`crate::mouse_windows::with_hid`]).
 
         let (tx, rx) = std::sync::mpsc::channel::<InputEvent>();
         if let Err(e) = std::thread::Builder::new()

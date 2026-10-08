@@ -1,69 +1,128 @@
-//! Resident virtual HID mouse on Windows via the UMDF minidriver (`packaging/windows/drivers/pf-mouse`).
+//! Resident virtual HID mouse + keyboard via the UMDF minidriver
+//! (`packaging/windows/drivers/pf-mouse`).
 //!
-//! **Why**: with no pointing device attached (a headless streaming box — no dongle), win32k reports
-//! the cursor as absent (`GetSystemMetrics(SM_MOUSEPRESENT)` = 0) and DWM never composites a cursor
-//! into the pf-vdisplay frame — the streamed desktop has an invisible pointer even though
-//! `SendInput` moves it. Keeping ONE virtual HID mouse devnode alive for the host's lifetime makes
-//! Windows always consider a pointer present and draw the cursor — the Sunshine/Parsec-class fix,
-//! with zero client changes. Injection stays [`super::sendinput`]; the report path here is
-//! exercised by `punktfunk-host vmouse-spike` (on-glass validation) and is the future
-//! higher-fidelity injection route.
+//! With no pointing device, win32k reports `SM_MOUSEPRESENT` = 0 and DWM never composites a
+//! cursor into the pf-vdisplay frame. One `pf_mouse_0` devnode for the host process lifetime
+//! makes Windows draw it. The host also sends its mouse and keyboard input through the same
+//! device ([`with_hid`]): a HID report reaches raw input with a device handle and no injected
+//! flag, which kernel anti-cheat requires (the upstream v0.43.1 unified-device design this file
+//! ports). `SendInput` stays the fallback for what the device cannot carry (text, touch,
+//! off-primary absolute points, a stale/legacy driver).
 //!
-//! Transport is the **sealed pad channel** verbatim ([`PadChannel`],
-//! `design/gamepad-channel-sealing.md`): an unnamed 64-B `MouseShm` DATA section the host
-//! duplicates into the driver's WUDFHost, bootstrapped via the named `Global\pfmouse-boot-0`
-//! mailbox. The devnode is `SwDeviceCreate`'d like a pad but held for the PROCESS lifetime (the
-//! [`ensure_resident`] thread never drops it), so the pointer survives across sessions; it
-//! disappears with the host service, which is exactly when nobody is streaming.
+//! Transport is the sealed pad channel ([`PadChannel`], `design/gamepad-channel-sealing.md`):
+//! the unnamed `MouseShm` duplicated into WUDFHost, bootstrapped via `Global\pfmouse-boot-0`.
+//! Reports travel in order through [`MouseShm::ring`]; a write to the vendor doorbell collection
+//! makes the driver drain it at once (the 8 ms timer backs that up). [`ensure_resident`] never
+//! drops the devnode; it dies with the host service.
 
 use super::brand_stamp::{stamp_driver_class_brand, stamp_registry_brand};
 use super::dualsense_windows::{create_swdevice, set_swdevice_name, SwDeviceProfile};
 use super::gamepad_raii::{DriverAttach, PadChannel, ProofTransport};
-use anyhow::Result;
-use pf_driver_proto::mouse::{input_report, mouse_boot_name, MouseShm, MOUSE_MAGIC};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex};
-use std::time::Duration;
-use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use anyhow::{Context, Result};
+use pf_driver_proto::mouse::{
+    abs_report, keyboard_report, mouse_boot_name, relative_report, ring_slot_off, MouseShm,
+    DOORBELL_REPORT_ID, DOORBELL_USAGE_PAGE, KEYBOARD_BITMAP_LEN, MOUSE_FEATURE_RING, MOUSE_MAGIC,
+    MOUSE_RING_LEN,
+};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING,
+};
 
 const SHM_SIZE: usize = core::mem::size_of::<MouseShm>();
-const OFF_IN_SEQ: usize = core::mem::offset_of!(MouseShm, in_seq);
-const OFF_REPORT: usize = core::mem::offset_of!(MouseShm, report);
 const OFF_DRIVER_PROTO: usize = core::mem::offset_of!(MouseShm, driver_proto);
 const OFF_DRIVER_HEARTBEAT: usize = core::mem::offset_of!(MouseShm, driver_heartbeat);
 const OFF_PAD_INDEX: usize = core::mem::offset_of!(MouseShm, pad_index);
+const OFF_MAGIC: usize = core::mem::offset_of!(MouseShm, magic);
+const OFF_FEATURES: usize = core::mem::offset_of!(MouseShm, driver_features);
+const OFF_RING_HEAD: usize = core::mem::offset_of!(MouseShm, ring_head);
+const OFF_RING_TAIL: usize = core::mem::offset_of!(MouseShm, ring_tail);
+const OFF_WHEEL_COUNTS: usize = core::mem::offset_of!(MouseShm, wheel_counts);
+const OFF_PAN_COUNTS: usize = core::mem::offset_of!(MouseShm, pan_counts);
 
-/// The one resident virtual mouse: the `SwDeviceCreate`'d `pf_mouse_0` devnode (the pf-mouse HID
-/// minidriver loads on it → Windows counts a pointer present) plus the sealed shared-memory
-/// channel. Dropping it removes the devnode — [`ensure_resident`] therefore never drops it.
+const GENERIC_WRITE: u32 = 0x4000_0000;
+/// The driver's timer stamps the heartbeat every 8–16 ms; a second without one means it stopped
+/// taking reports.
+const DRIVER_STALE: Duration = Duration::from_secs(1);
+/// Between doorbell lookups while hidclass has not published the collection yet.
+const DOORBELL_RETRY: Duration = Duration::from_secs(1);
+/// `YUNHUAN_HID_INPUT=0` keeps every event on `SendInput` (upstream's `PUNKTFUNK_HID_INPUT`,
+/// bridged onto the legacy name by the env-prefix migration).
+const HID_INPUT_ENV: &str = "YUNHUAN_HID_INPUT";
+
+// ── shm view helpers over the channel's mapped base (the section is page-aligned) ──────────────
+
+/// Read a u32 at `off` in the DATA section with the given ordering. `base` is the page-aligned
+/// mapping base (`PadChannel::data_base`), so any in-struct offset is 4-aligned.
+fn shm_load(base: *const u8, off: usize, order: Ordering) -> u32 {
+    // SAFETY: the view is `SHM_SIZE` bytes; `off` is a pinned MouseShm offset, 4-aligned and in
+    // range, so the AtomicU32 view is valid.
+    unsafe { (*(base.add(off) as *const AtomicU32)).load(order) }
+}
+
+/// Store a u32 at `off` with the given ordering.
+fn shm_store(base: *mut u8, off: usize, v: u32, order: Ordering) {
+    // SAFETY: as `shm_load`.
+    unsafe { (*(base.add(off) as *const AtomicU32)).store(v, order) }
+}
+
+/// Copy `src` into the section at `off`.
+fn shm_write(base: *mut u8, off: usize, src: &[u8]) {
+    // SAFETY: `off..off+src.len()` is within the section (ring slots are pre-bounded).
+    unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), base.add(off), src.len()) }
+}
+
+/// Process-lifetime `pf_mouse_0` plus sealed `MouseShm`. Dropping it removes the device.
 pub struct VirtualMouse {
     /// Devnode RAII (`SwDeviceClose` on drop). `None` falls back to an out-of-band devnode.
     _sw: Option<super::gamepad_raii::SwDevice>,
     channel: PadChannel,
     attach: DriverAttach,
-    /// The devnode's instance id (`SWD\PUNKTFUNK\PF_MOUSE_0`) — kept for the one-shot class-key
-    /// brand stamp, which can only run once the driver BINDS (the `Driver` value doesn't exist
-    /// before that).
+    /// The devnode the doorbell collection hangs off. `None` on the out-of-band path.
     instance_id: Option<String>,
-    /// Whether the driver class key (ProviderName/DriverDesc — the "驱动程序" tab's 提供商) has
-    /// been rebranded this process. One-shot per open.
+    /// Whether the driver class key (ProviderName/DriverDesc) has been rebranded — one-shot per
+    /// open, once the driver BINDS (the `Driver` value doesn't exist before that).
     provider_stamped: bool,
-    seq: u32,
+    /// Console host with HID input allowed (`YUNHUAN_HID_INPUT` not `0`).
+    route_input: bool,
+    /// Write handle on the doorbell collection; `None` until hidclass publishes it.
+    doorbell: Option<OwnedHandle>,
+    doorbell_next_try: Instant,
+    /// Heartbeat last seen, and when it last moved.
+    beat: (u32, Instant),
+    /// Whether the last [`Self::ready`] said yes, to log each change once.
+    was_ready: bool,
+    full_warned: bool,
+    /// What the device reports held, in HID button order (primary, secondary, middle, X1, X2).
+    buttons: u8,
+    keys: [u8; KEYBOARD_BITMAP_LEN],
+    /// Wheel and pan motion below one count, in 1/120 counts.
+    wheel_rem: [i64; 2],
 }
 
+// SAFETY: the non-`Send` parts are the mapped section view pointer and the `HSWDEVICE` handle.
+// Both are process-wide, not thread-affine, and every access goes through `RESIDENT`'s mutex or
+// the one thread that owns a spike's instance.
+unsafe impl Send for VirtualMouse {}
+
 impl VirtualMouse {
-    /// Create the sealed channel (unnamed DATA section + `Global\pfmouse-boot-0` mailbox), stamp
-    /// the index + the magic LAST, then spawn the devnode and eagerly deliver the DATA handle.
+    /// Unnamed DATA + `Global\pfmouse-boot-0`, stamp the index + the magic LAST, then spawn the
+    /// devnode and eagerly deliver the DATA handle (the exact bring-up order the pads use).
     pub fn open() -> Result<VirtualMouse> {
         let boot_name = mouse_boot_name(0);
         let mut channel = PadChannel::create(boot_name.clone(), SHM_SIZE)?;
         let base = channel.data_base();
-        // SAFETY: base points at SHM_SIZE writable bytes; the OFF_* offsets are in range. Index
-        // first, magic LAST — the same publish order the pads use.
+        // SAFETY: base points at SHM_SIZE writable bytes; the offsets are pinned MouseShm fields.
+        // Index first, magic LAST — the same publish order the pads use.
         unsafe {
             std::ptr::write_unaligned(base.add(OFF_PAD_INDEX) as *mut u32, 0u32);
-            std::ptr::write_unaligned(base as *mut u32, MOUSE_MAGIC);
+            std::ptr::write_unaligned(base.add(OFF_MAGIC) as *mut u32, MOUSE_MAGIC);
         }
         let (hsw, instance_id) = match create_swdevice(&SwDeviceProfile {
             instance: "pf_mouse_0",
@@ -82,12 +141,9 @@ impl VirtualMouse {
                 (None, None)
             }
         };
-        // SwDeviceCreate REVIVES an existing devnode with its stored properties (see
-        // set_swdevice_name), so a pre-existing pf_mouse_0 keeps the old name no matter what
-        // description we just passed — re-stamp both name properties unconditionally, and write
-        // the FriendlyName + Mfg straight into the devnode's Enum key as well: the registry
-        // property store is what Device Manager actually reads, and a revived node's in-memory
-        // properties (set by an OLD build's SwDeviceCreate) may not take the API update at all.
+        // The brand stamps (ours — upstream carries none): SwDeviceCreate REVIVES an existing
+        // devnode with its stored properties, so re-stamp the name unconditionally, and write
+        // FriendlyName + Mfg straight into the devnode's Enum key as well.
         if let Some(h) = hsw {
             set_swdevice_name(h, "Yunhuan Virtual Mouse");
         }
@@ -111,36 +167,23 @@ impl VirtualMouse {
             ),
             instance_id,
             provider_stamped: false,
-            seq: 0,
+            route_input: std::env::var_os(HID_INPUT_ENV).is_none_or(|v| v != "0"),
+            doorbell: None,
+            doorbell_next_try: Instant::now(),
+            beat: (0, Instant::now()),
+            was_ready: false,
+            full_warned: false,
+            buttons: 0,
+            keys: [0; KEYBOARD_BITMAP_LEN],
+            wheel_rem: [0; 2],
         })
     }
 
-    /// Publish an input report (5-bit buttons, absolute 15-bit x/y, wheel/pan deltas) and bump
-    /// `in_seq` (Release) — the driver's timer completes a pended `READ_REPORT` with it. Unused by
-    /// sessions today (`SendInput` injects); the spike drives it, and a future fidelity mode will.
-    pub fn send_report(&mut self, buttons: u8, x: u16, y: u16, wheel: i8, pan: i8) {
-        let r = input_report(buttons, x, y, wheel, pan);
-        self.seq = self.seq.wrapping_add(1).max(1); // never publish seq 0 (= "nothing yet")
-        let base = self.channel.data_base();
-        // SAFETY: base points at SHM_SIZE bytes; the report slot is OFF_REPORT..+8 and OFF_IN_SEQ
-        // (== 4) is 4-aligned off the page-aligned base, so the AtomicU32 view is valid. The report
-        // bytes are published BEFORE the seq (Release) — the driver's Acquire load of `in_seq`
-        // therefore observes the matching report.
-        unsafe {
-            std::ptr::copy_nonoverlapping(r.as_ptr(), base.add(OFF_REPORT), r.len());
-            (*(base.add(OFF_IN_SEQ) as *const AtomicU32)).store(self.seq, Ordering::Release);
-        }
-    }
-
-    /// One service tick: pump the sealed-channel delivery and feed the driver-attach health
-    /// watcher (the driver's 8 ms timer stamps `driver_proto` while it has the section mapped).
+    /// Pump sealed-channel delivery and feed the attach watcher (the driver's 8 ms timer stamps
+    /// `driver_proto`). Also fires the one-shot class-key brand stamp once the driver binds.
     pub fn service(&mut self) {
         self.channel.pump();
         self.attach.observe(self.driver_proto());
-        // One-shot: once the driver is actually BOUND (its timer stamps driver_proto), the
-        // devnode's `Driver` value exists and the class key's ProviderName/DriverDesc (the
-        // "驱动程序" tab) can be rebranded. A failure warns inside and is retried on the next
-        // process start, not every tick.
         if !self.provider_stamped && self.driver_proto() != 0 {
             if let Some(id) = self.instance_id.as_deref() {
                 stamp_driver_class_brand(id, "Yunhuan Virtual Mouse");
@@ -149,122 +192,216 @@ impl VirtualMouse {
         }
     }
 
-    fn driver_proto(&self) -> u32 {
-        // SAFETY: base points at SHM_SIZE bytes; OFF_DRIVER_PROTO is in range.
-        unsafe {
-            std::ptr::read_unaligned(self.channel.data_base().add(OFF_DRIVER_PROTO) as *const u32)
+    /// The driver drains the ring (the ring feature bit is set) and ticked within
+    /// [`DRIVER_STALE`].
+    fn ready(&mut self) -> bool {
+        let base = self.channel.data_base();
+        let ring = shm_load(base, OFF_FEATURES, Ordering::Acquire) & MOUSE_FEATURE_RING != 0;
+        let hb = shm_load(base, OFF_DRIVER_HEARTBEAT, Ordering::Relaxed);
+        if hb != self.beat.0 {
+            self.beat = (hb, Instant::now());
         }
+        let ready = ring && self.beat.1.elapsed() < DRIVER_STALE;
+        if ready != self.was_ready {
+            self.was_ready = ready;
+            if ready {
+                tracing::info!("input: mouse and keyboard go through the virtual HID device");
+            } else {
+                tracing::warn!(
+                    driver_ring = ring,
+                    "input: virtual HID device not taking reports — using SendInput"
+                );
+            }
+        }
+        ready
+    }
+
+    /// Queue one report, ringing the doorbell when the driver may have stopped draining.
+    fn push(&mut self, report: &[u8]) {
+        let base = self.channel.data_base();
+        let head = shm_load(base, OFF_RING_HEAD, Ordering::Relaxed);
+        let tail = shm_load(base, OFF_RING_TAIL, Ordering::SeqCst);
+        if head.wrapping_sub(tail) as usize >= MOUSE_RING_LEN {
+            if !std::mem::replace(&mut self.full_warned, true) {
+                tracing::warn!("virtual HID ring full — the driver stopped taking reports");
+            }
+            return;
+        }
+        self.full_warned = false;
+        shm_write(base, ring_slot_off(head), report);
+        shm_store(base, OFF_RING_HEAD, head.wrapping_add(1), Ordering::SeqCst);
+        // SeqCst against the driver's tail store and head load: its drain either sees this
+        // report or stopped where this load sees it.
+        if shm_load(base, OFF_RING_TAIL, Ordering::SeqCst) == head {
+            self.ring_doorbell();
+        }
+    }
+
+    /// Make the driver drain now. Without a doorbell its timer drains within a tick.
+    fn ring_doorbell(&mut self) {
+        if self.doorbell.is_none() && Instant::now() >= self.doorbell_next_try {
+            self.doorbell_next_try = Instant::now() + DOORBELL_RETRY;
+            self.doorbell = self.open_doorbell();
+        }
+        let Some(h) = &self.doorbell else {
+            return;
+        };
+        let mut written = 0u32;
+        // SAFETY: `h` is a live write handle owned by `self`; the buffer and `written` outlive
+        // this synchronous call.
+        let r = unsafe {
+            WriteFile(
+                HANDLE(h.as_raw_handle()),
+                Some(&[DOORBELL_REPORT_ID, 0]),
+                Some(&mut written),
+                None,
+            )
+        };
+        if let Err(e) = r {
+            tracing::debug!(error = %e, "virtual HID doorbell write failed — reopening");
+            self.doorbell = None;
+        }
+    }
+
+    fn open_doorbell(&self) -> Option<OwnedHandle> {
+        let path = crate::channel_proof::hid_collection_path(
+            self.instance_id.as_deref()?,
+            DOORBELL_USAGE_PAGE,
+            1,
+        )?;
+        open_for_write(&path)
+            .inspect_err(|e| tracing::debug!(error = %format!("{e:#}"), "virtual HID doorbell open"))
+            .ok()
+    }
+
+    /// Relative pointer motion, split into reports of at most ±32767.
+    pub fn move_by(&mut self, mut dx: i32, mut dy: i32) {
+        const MAX: i32 = i16::MAX as i32;
+        while dx != 0 || dy != 0 {
+            let (sx, sy) = (dx.clamp(-MAX, MAX), dy.clamp(-MAX, MAX));
+            self.push(&relative_report(self.buttons, sx as i16, sy as i16, 0, 0));
+            (dx, dy) = (dx - sx, dy - sy);
+        }
+    }
+
+    /// Absolute pointer position on the primary monitor, `0..=32767` per axis.
+    pub fn move_to(&mut self, x: u16, y: u16) {
+        self.push(&abs_report(x, y));
+    }
+
+    /// Button `bit` (HID order: primary, secondary, middle, X1, X2) down or up. Buttons travel
+    /// the relative collection whichever collection moved the pointer.
+    pub fn button(&mut self, bit: u8, down: bool) {
+        let held = if down {
+            self.buttons | 1 << bit
+        } else {
+            self.buttons & !(1 << bit)
+        };
+        if held != self.buttons {
+            self.buttons = held;
+            self.push(&relative_report(held, 0, 0, 0, 0));
+        }
+    }
+
+    /// Wheel motion in 1/120 notches, scaled to the counts per notch Windows set up via the
+    /// Resolution Multiplier feature report.
+    pub fn scroll(&mut self, horizontal: bool, v120: i32) {
+        let base = self.channel.data_base();
+        let off = if horizontal {
+            OFF_PAN_COUNTS
+        } else {
+            OFF_WHEEL_COUNTS
+        };
+        let per_notch = i64::from(shm_load(base, off, Ordering::Relaxed).max(1));
+        let axis = usize::from(horizontal);
+        let total = self.wheel_rem[axis] + i64::from(v120) * per_notch;
+        let mut counts = total / 120;
+        self.wheel_rem[axis] = total - counts * 120;
+        while counts != 0 {
+            let c = counts.clamp(-i64::from(i16::MAX), i64::from(i16::MAX));
+            let (wheel, pan) = if horizontal { (0, c) } else { (c, 0) };
+            self.push(&relative_report(
+                self.buttons,
+                0,
+                0,
+                wheel as i16,
+                pan as i16,
+            ));
+            counts -= c;
+        }
+    }
+
+    /// Key `usage` (keyboard page) down or up. A repeated down changes nothing: Windows repeats
+    /// a held HID key itself.
+    pub fn key(&mut self, usage: u8, down: bool) {
+        let Some(byte) = self.keys.get_mut(usize::from(usage / 8)) else {
+            return;
+        };
+        let bit = 1 << (usage % 8);
+        let held = if down { *byte | bit } else { *byte & !bit };
+        if held != *byte {
+            *byte = held;
+            let report = keyboard_report(&self.keys);
+            self.push(&report);
+        }
+    }
+
+    /// Whether the doorbell collection is open, so reports leave without waiting for a tick.
+    pub fn doorbell_open(&self) -> bool {
+        self.doorbell.is_some()
+    }
+
+    fn driver_proto(&self) -> u32 {
+        shm_load(self.channel.data_base(), OFF_DRIVER_PROTO, Ordering::Relaxed)
     }
 
     fn driver_heartbeat(&self) -> u32 {
-        // SAFETY: base points at SHM_SIZE bytes; OFF_DRIVER_HEARTBEAT is in range.
-        unsafe {
-            std::ptr::read_unaligned(
-                self.channel.data_base().add(OFF_DRIVER_HEARTBEAT) as *const u32
-            )
-        }
+        shm_load(
+            self.channel.data_base(),
+            OFF_DRIVER_HEARTBEAT,
+            Ordering::Relaxed,
+        )
     }
 }
 
-
-/// One pending compose-kick aim, desktop coordinates: the target display's rect plus the
-/// virtual-desktop bounds to normalize against (both from CCD, so they describe the CONSOLE's
-/// layout whatever session this process is in). Newest-wins single slot — kicks are idempotent
-/// damage nudges, queueing them would only multiply pointer blips.
-struct KickAim {
-    rect: (i32, i32, i32, i32),
-    bounds: (i32, i32, i32, i32),
-}
-
-struct KickSlot {
-    slot: Mutex<Option<KickAim>>,
-    wake: Condvar,
-}
-
-static KICK: KickSlot = KickSlot {
-    slot: Mutex::new(None),
-    wake: Condvar::new(),
-};
-
-/// True while the keeper's mouse is open AND the pf-mouse driver is attached (its 8 ms timer
-/// stamps `driver_proto`) — the only state in which a kick's reports actually reach win32k.
-static MOUSE_READY: AtomicBool = AtomicBool::new(false);
-
-/// Request a pointer jiggle on the given display through the resident virtual mouse — the
-/// COMPOSE KICK's reliable arm. A report from a HID device is REAL input to win32k: it wakes a
-/// powered-off display subsystem (lid-closed / display idle-off / modern standby), resets idle
-/// timers, counts as user presence, and is delivered regardless of the calling process's session
-/// or the active desktop — every condition under which the `SendInput` kick is silently impotent
-/// (wrong session → wrong input queue; secure desktop → blocked; display-off → nothing to
-/// damage). Asynchronous: the keeper thread (which owns the one process-wide mouse) executes it
-/// within its tick. Returns `false` when the resident mouse isn't up (opted out, driver not
-/// installed, not yet attached) — the caller falls back to `SendInput`.
-pub(crate) fn hid_kick(rect: (i32, i32, i32, i32), bounds: (i32, i32, i32, i32)) -> bool {
-    if !MOUSE_READY.load(Ordering::Relaxed) {
-        return false;
-    }
-    *KICK.slot.lock().unwrap() = Some(KickAim { rect, bounds });
-    KICK.wake.notify_one();
-    true
-}
-
-/// Execute one compose kick on the keeper thread: park the pointer at the target rect's center,
-/// dwell one composition interval, wiggle ~2 px, then put it back where it was. Every report is
-/// device-level input (see [`hid_kick`]). The dwell is load-bearing (the Stage-W3 on-glass
-/// finding, same as the SendInput jump path): DWM samples the cursor position at the next vsync
-/// tick, so a sub-tick round trip composes nothing. The gaps also respect the driver's 8 ms
-/// report timer — back-to-back writes into the single report slot would coalesce.
-///
-/// The restore is best-effort via `GetCursorPos`: in a wrong-session host it describes the wrong
-/// session's pointer, so the console pointer is instead left near the target's center — which is
-/// the streamed display, exactly where the pointer is about to be useful.
-fn perform_kick(m: &mut VirtualMouse, aim: KickAim) {
-    let (bx, by, bw, bh) = aim.bounds;
-    if bw <= 0 || bh <= 0 {
-        return;
-    }
-    // Field-log which kick arm fired (the SendInput arm logs in kick_dwm_compose) — a lid-closed
-    // repro should show this line followed by the driver's first acquired frame.
-    tracing::debug!(
-        rect = ?aim.rect,
-        bounds = ?aim.bounds,
-        "HID compose kick — parking the pointer on the target display (display wake + damage)"
-    );
-    let map = |px: i32, py: i32| -> (u16, u16) {
-        let nx = ((px - bx).clamp(0, bw - 1) as i64 * 0x7FFF) / i64::from(bw - 1).max(1);
-        let ny = ((py - by).clamp(0, bh - 1) as i64 * 0x7FFF) / i64::from(bh - 1).max(1);
-        (nx as u16, ny as u16)
+/// `CreateFileW` for writing, as a HID vendor collection allows.
+fn open_for_write(path: &str) -> Result<OwnedHandle> {
+    let wide = HSTRING::from(path);
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 path for the duration of the call; the
+    // returned handle is owned solely by the `OwnedHandle` built from it.
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+        .with_context(|| format!("open {path} for write"))?
     };
-    let mut p = POINT::default();
-    // SAFETY: plain FFI; `p` is a valid out-param for this synchronous call.
-    let orig = unsafe { GetCursorPos(&mut p) }
-        .is_ok()
-        .then_some((p.x, p.y));
-    let (rx, ry, rw, rh) = aim.rect;
-    let (cx, cy) = map(rx + rw / 2, ry + rh / 2);
-    // ~2 desktop pixels in HID units, at least 1 — the wiggle must actually move the pointer.
-    let dx = ((2 * 0x7FFF) / bw.max(1)).max(1) as u16;
-    m.send_report(0, cx, cy, 0, 0);
-    std::thread::sleep(Duration::from_millis(35));
-    m.send_report(0, cx.saturating_add(dx).min(0x7FFF), cy, 0, 0);
-    std::thread::sleep(Duration::from_millis(35));
-    match orig {
-        Some((ox, oy)) => {
-            let (ox, oy) = map(ox, oy);
-            m.send_report(0, ox, oy, 0, 0);
-        }
-        None => m.send_report(0, cx, cy, 0, 0),
-    }
+    // SAFETY: `h` is the fresh handle just opened, moved into a single owner that closes it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(h.0 as _) })
 }
 
-/// Make sure the resident virtual mouse exists (idempotent, best-effort). Called whenever an
-/// [`InjectorService`](crate::InjectorService) starts — multiple services (native +
-/// GameStream) share the ONE process-wide mouse, guarded here. Spawns a keeper thread that owns
-/// the devnode for the process lifetime and pumps the channel at a slow tick (delivery is eager at
-/// open; the pump only handles a late WUDFHost + feeds the attach diagnostics).
+/// The resident device, once the keeper opened it.
+static RESIDENT: Mutex<Option<VirtualMouse>> = Mutex::new(None);
+
+/// Run `f` on the resident device when it carries this host's input: HID input allowed
+/// (`YUNHUAN_HID_INPUT` not `0`) and a driver taking reports. `None` = use `SendInput`.
+pub(crate) fn with_hid<R>(f: impl FnOnce(&mut VirtualMouse) -> R) -> Option<R> {
+    let mut resident = RESIDENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let m = resident.as_mut()?;
+    (m.route_input && m.ready()).then(|| f(m))
+}
+
+/// Ensure the one process-wide virtual mouse exists (idempotent, best-effort). Called from
+/// [`crate::InjectorService::start`] next to the other residents; native + GameStream share it.
+/// The keeper thread owns the devnode for the process lifetime.
 ///
 /// `YUNHUAN_NO_VIRTUAL_MOUSE=1` opts out (diagnostics, or an operator who objects to a virtual
-/// pointer device).
+/// pointer device — injection then always falls back to SendInput).
 pub(crate) fn ensure_resident() {
     use std::sync::OnceLock;
     static STARTED: OnceLock<()> = OnceLock::new();
@@ -276,11 +413,6 @@ pub(crate) fn ensure_resident() {
             );
             return;
         }
-        // Hand the capture crate its HID compose-kick hook (the one-way-edge inversion: pf-capture
-        // never reaches back into inject). Registered exactly when the resident mouse is being
-        // brought up; until the driver actually attaches, `hid_kick` reports not-ready and the
-        // kick falls back to SendInput.
-        let _ = pf_capture::HID_COMPOSE_KICK.set(hid_kick);
         if let Err(e) = std::thread::Builder::new()
             .name("punktfunk-vmouse".into())
             .spawn(keeper_thread)
@@ -290,38 +422,27 @@ pub(crate) fn ensure_resident() {
     });
 }
 
-/// Open-with-retry, then hold + pump forever. Open only realistically fails on a mailbox squat
-/// (another punktfunk-host instance) — retry slowly; a missing/failed DRIVER is not an open
-/// failure (the devnode exists but nothing binds), which [`DriverAttach`] diagnoses via the pump.
-/// Each tick also publishes kick-readiness ([`MOUSE_READY`]) and executes at most one pending
-/// compose kick ([`hid_kick`]) — the condvar wait keeps kick latency at "immediately", not "next
-/// 250 ms tick", while an idle keeper still only wakes 4×/s.
+/// Open-with-retry, then publish the device to [`RESIDENT`] and pump it every 250 ms. Open only
+/// realistically fails on a mailbox squat (another punktfunk-host instance) — retry slowly; a
+/// missing/failed DRIVER is not an open failure ([`DriverAttach`] diagnoses via the pump).
 fn keeper_thread() {
     loop {
         match VirtualMouse::open() {
-            Ok(mut m) => {
+            Ok(m) => {
                 tracing::info!(
                     "resident virtual HID mouse created (pf_mouse — keeps SM_MOUSEPRESENT true \
-                     so DWM composites the cursor on headless hosts)"
+                     and carries the driver-level session input route)"
                 );
+                *RESIDENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
                 loop {
-                    m.service();
-                    MOUSE_READY.store(m.driver_proto() != 0, Ordering::Relaxed);
-                    let (mut slot, _timeout) = KICK
-                        .wake
-                        .wait_timeout_while(
-                            KICK.slot.lock().unwrap(),
-                            Duration::from_millis(250),
-                            |k| k.is_none(),
-                        )
-                        .unwrap();
-                    let aim = slot.take();
-                    drop(slot);
-                    if let Some(aim) = aim {
-                        if m.driver_proto() != 0 {
-                            perform_kick(&mut m, aim);
-                        }
+                    if let Some(m) = RESIDENT
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_mut()
+                    {
+                        m.service();
                     }
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             }
             Err(e) => {
@@ -336,74 +457,79 @@ fn keeper_thread() {
     }
 }
 
-/// `vmouse-spike` (dev validation): hold the virtual mouse and drive the REAL cursor through the
-/// HID report path — proves the full chain (SwDeviceCreate → INF bind → mshidumdf → mouhid →
-/// win32k) on-glass. Run with the host service STOPPED (the resident mouse owns the mailbox name
-/// otherwise). Verify while it holds: `Get-PnpDevice` shows the pf_mouse devnode + a HID child,
-/// `GetSystemMetrics(SM_MOUSEPRESENT)` = 1 with no physical mouse, and the cursor sweeps a
-/// horizontal line mid-screen.
-pub fn spike_hold(secs: u64) -> Result<()> {
+/// Open a stand-alone device for the devtests and wait up to 10 s for its driver to take
+/// reports. Stop the host service first: it owns the mailbox.
+pub fn open_for_spike() -> Result<VirtualMouse> {
     let mut m = VirtualMouse::open()?;
-    println!("virtual HID mouse devnode up (5046:4D4F) — waiting for the driver to attach…");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while m.driver_proto() == 0 && std::time::Instant::now() < deadline {
+    println!("virtual HID devnode up (5046:4D4F) — waiting for the driver to take reports…");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !m.ready() && Instant::now() < deadline {
         m.service();
         std::thread::sleep(Duration::from_millis(50));
     }
     if m.driver_proto() == 0 {
-        println!(
-            "driver never attached (10s). Install it: punktfunk-host.exe driver install --gamepad \
-             --dir <stage>  (pf_mouse.inf ships with the gamepad drivers); see the WARN above."
-        );
-    } else {
-        println!(
-            "driver attached (proto {}). Sweeping the cursor for {secs}s — watch the glass: the \
-             pointer should glide left↔right across mid-screen; wheel ticks every second.",
-            m.driver_proto()
+        anyhow::bail!(
+            "the pf_mouse driver never attached. Install it: yunhuan-host.exe driver install \
+             --gamepad --dir <stage>"
         );
     }
-    let t0 = std::time::Instant::now();
-    let mut i: u64 = 0;
+    if !m.ready() {
+        anyhow::bail!("the installed pf_mouse driver predates the report ring — reinstall it");
+    }
+    Ok(m)
+}
+
+/// `vmouse-spike`: drive the real cursor through HID reports for `secs`. The default sweep
+/// glides the pointer left↔right at mid-screen with a wheel notch every second. `--relative`
+/// instead counts down 5 s to focus a game, then yaws the view and clicks every 2 s.
+pub fn spike_hold(secs: u64, relative: bool) -> Result<()> {
+    let mut m = open_for_spike()?;
+    if relative {
+        println!("Focus the game now: relative motion starts in 5 s.");
+        for left in (1..=5).rev() {
+            println!("  {left}…");
+            m.service();
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        println!(
+            "Relative reports for {secs}s: the view should yaw left↔right, firing every 2 s. \
+             A still view means the game ignores this device."
+        );
+    } else {
+        println!("Sweeping the cursor for {secs}s — it should glide left↔right across mid-screen.");
+    }
+    let t0 = Instant::now();
     let beat_before = m.driver_heartbeat();
+    let mut i: u64 = 0;
     while t0.elapsed() < Duration::from_secs(secs) {
-        // Triangle-wave X sweep over the middle 3/4 of the axis, fixed mid-screen Y; one wheel
-        // tick per second so scroll delivery is visible too.
-        let phase = (i % 240) as i32; // 240 steps × 16 ms ≈ 4 s per round trip
-        let tri = if phase < 120 { phase } else { 240 - phase };
-        let x = 4096 + (tri as u32 * (24576 / 120)) as u16;
-        let wheel: i8 = if i % 60 == 0 { 1 } else { 0 };
-        m.send_report(0, x, 0x4000, wheel, 0);
+        let phase = (i % 240) as u16; // 240 steps × 16 ms ≈ 4 s per round trip
+        if relative {
+            m.move_by(if phase < 120 { 6 } else { -6 }, 0);
+            m.button(0, (60..66).contains(&(phase % 120)));
+        } else {
+            let tri = if phase < 120 { phase } else { 240 - phase };
+            m.move_to(4096 + tri * (24576 / 120), 0x4000);
+            if i % 60 == 0 {
+                m.scroll(false, 120);
+            }
+        }
         m.service();
         i += 1;
         std::thread::sleep(Duration::from_millis(16));
     }
-    let beat = m.driver_heartbeat();
+    m.button(0, false); // never leave the button down
+    let ticks = m.driver_heartbeat().wrapping_sub(beat_before);
     println!(
-        "vmouse-spike: done (driver heartbeat advanced {} ticks — {}). Devnode removed on exit.",
-        beat.wrapping_sub(beat_before),
-        if beat != beat_before {
-            "driver alive"
-        } else {
-            "driver NOT ticking"
-        }
+        "vmouse-spike: done (driver timer ≈{:.0} Hz). Devnode removed on exit.",
+        f64::from(ticks) / t0.elapsed().as_secs_f64()
     );
     Ok(())
 }
 
-/// **Channel-proof probe** — settles, on a real box, the one thing the design could not settle by
-/// reading: which HID IOCTL hidclass actually forwards to a UMDF HID minidriver.
-///
-/// The pad channel hands a pad's whole input surface to whichever process the DEVNODE names
-/// (`pf_driver_proto::gamepad::ChannelProof`), because the bootstrap mailbox is writable by
-/// LocalService and therefore cannot be trusted to name it (security-review 2026-07-28). For the two
-/// HID minidrivers that answer travels as a HID string, and both `HidD_GetIndexedString` and a
-/// direct arbitrary-index `IOCTL_HID_GET_STRING` are wired up so only one of them has to work. This
-/// prints which one did.
-///
-/// Self-contained: it spins up its OWN throwaway `pf_mouse_probe` devnode at pad index 9, so it can
-/// run alongside a live host without touching the resident mouse (index 0) or its mailbox, and the
-/// devnode disappears when the command exits. Needs the pf_mouse driver installed
-/// (`punktfunk-host.exe driver install --gamepad`).
+/// Throwaway `pf_mouse_probe` at pad index 9: print which HID IOCTL hidclass forwards to a UMDF
+/// minidriver (`HidD_GetIndexedString` vs `IOCTL_HID_GET_STRING`). The mailbox is
+/// LocalService-writable so the pad channel trusts the devnode's
+/// [`pf_driver_proto::gamepad::ChannelProof`] instead. Needs `pf_mouse` installed.
 pub fn channel_proof_probe() -> Result<()> {
     use crate::channel_proof::{self, ProofTransport};
 
@@ -421,24 +547,23 @@ pub fn channel_proof_probe() -> Result<()> {
         usb_mi: None,
         description: "Yunhuan Virtual Mouse (channel-proof probe)",
     })?;
-    // Same revive-stale-properties caveat as the resident mouse: re-stamp the name.
     set_swdevice_name(hsw, "Yunhuan Virtual Mouse (channel-proof probe)");
     let _sw = super::gamepad_raii::SwDevice::new(hsw);
     let Some(instance_id) = instance_id else {
         anyhow::bail!("SwDeviceCreate reported no instance id — cannot look the devnode up");
     };
-    stamp_registry_brand(&instance_id, "Yunhuan Virtual Mouse (channel-proof probe)");
 
-    // PnP has to start the driver and hidclass has to publish the collection interface; both happen
-    // in tens of milliseconds, but poll rather than sleep a fixed amount so a slow box still reports.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // PnP has to start the driver and hidclass has to publish the collection interface; both
+    // happen in tens of milliseconds, but poll rather than sleep a fixed amount so a slow box
+    // still reports.
+    let deadline = Instant::now() + Duration::from_secs(10);
     let report = loop {
         let r = channel_proof::diagnose(
             &instance_id,
             ProofTransport::HidSerialString,
             PROBE_INDEX as u32,
         );
-        if r.contains("ChannelProof") || std::time::Instant::now() >= deadline {
+        if r.contains("ChannelProof") || Instant::now() >= deadline {
             break r;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -460,7 +585,7 @@ pub fn channel_proof_probe() -> Result<()> {
              IOCTL to a UMDF minidriver and the HID pads/mouse need a different transport (the \
              xusb leg is unaffected — it owns its own device interface). If one says \"answered, \
              but not a proof\", an OLD pf_mouse driver is installed: reinstall with\n\
-             \x20  punktfunk-host.exe driver install --gamepad"
+             \x20  yunhuan-host.exe driver install --gamepad"
         ),
     }
     Ok(())

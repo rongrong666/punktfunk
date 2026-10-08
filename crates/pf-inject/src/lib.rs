@@ -510,14 +510,8 @@ pub mod dualsense_usbip;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/dualsense_windows.rs"]
 pub mod dualsense_windows;
-/// Windows: driver-level virtual HID keyboard (`pf-keyboard`) — the preferred session keyboard
-/// injection route (SendInput stays the fallback). Same sealed-channel/devnode pattern as the
-/// resident virtual mouse.
-#[cfg(target_os = "windows")]
-#[path = "inject/windows/keyboard_windows.rs"]
-pub mod keyboard_windows;
 /// Windows: brand stamping for the SwDevice devnodes (FriendlyName/Mfg on the Enum key, class-key
-/// ProviderName/DriverDesc for our own drivers) — shared by the mouse + keyboard keepers.
+/// ProviderName/DriverDesc for our own drivers) — shared by the mouse keeper and its probes.
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/brand_stamp.rs"]
 mod brand_stamp;
@@ -547,10 +541,17 @@ pub mod gamepad;
 mod gamepad_raii;
 /// Windows: the RESIDENT virtual HID mouse via the pf-mouse UMDF minidriver — keeps
 /// `SM_MOUSEPRESENT` true on headless hosts so DWM composites a cursor into the IDD frame
-/// (`SendInput` alone moves an invisible pointer when no physical mouse is attached).
+/// (`SendInput` alone moves an invisible pointer when no physical mouse is attached). Since the
+/// v0.43.1 unified-device port it also carries the session mouse AND keyboard input (reports
+/// through [`mouse_windows::with_hid`]; `SendInput` stays the fallback).
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/mouse_windows.rs"]
 pub mod mouse_windows;
+/// `vmouse-spike --selftest`: does input from the virtual HID device arrive as hardware (raw
+/// input device name + no injected flag)?
+#[cfg(target_os = "windows")]
+#[path = "inject/windows/hid_selftest.rs"]
+pub mod hid_selftest;
 /// Shared virtual-pad creation-retry policy ([`pad_gate::PadGate`]), driven by [`pad_slots`] for
 /// every backend manager — replaces the per-backend permanent `broken` latch with capped-backoff
 /// retry.
