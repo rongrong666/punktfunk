@@ -1143,6 +1143,10 @@ fn pump(
     // Adaptive bitrate: report the decode stage back to the core controller only when it's armed
     // (Automatic, non-PyroWave). Constant for the session — resolve once, gate the per-frame call.
     let wants_decode = connector.wants_decode_latency();
+    // Host marks a re-encoded hold (`USER_FLAG_REPEAT`); an older host never sets the bit,
+    // and only its advert makes the bit's absence mean "new content" (RFC §4.1).
+    let marks_repeats =
+        connector.host_caps2() & yunhuan_core::quic::HOST_CAP2_REPEAT_MARK != 0;
     // Host/network split (Phase 2): frames awaiting their per-AU 0xCF host timing,
     // correlated by pts_ns. Bounded — an old host never sends any, so entries just age out.
     let mut pending_split: std::collections::VecDeque<(u64, u64)> =
@@ -1537,6 +1541,8 @@ fn pump(
                             let _ = frame_tx.force_send(DecodedFrame {
                                 pts_ns: frame.pts_ns,
                                 decoded_ns,
+                                repeat: marks_repeats
+                                    && frame.flags & yunhuan_core::packet::USER_FLAG_REPEAT != 0,
                                 image,
                             });
                         } else {

@@ -86,6 +86,11 @@ pub(super) async fn run_pump(args: WorkerArgs) {
     let clock_rtt_ns = negotiated.clock_rtt_ns;
     let resolved_bitrate_kbps = negotiated.bitrate_kbps;
     let negotiated_codec = negotiated.codec;
+    let refresh_hz = negotiated.mode.refresh_hz;
+    // Whether the host marks its idle-keepalive repeats (USER_FLAG_REPEAT — RFC §4.1). Only
+    // then can the ABR trust an unflagged AU as new content; an older host leaves the window
+    // arithmetic in its legacy form.
+    let marks_repeats = negotiated.host_caps2 & crate::quic::HOST_CAP2_REPEAT_MARK != 0;
     // What this session's mode + codec could plausibly use — the bound the ABR holds its
     // probe-measured link ceiling to. Computed here because this is where the Welcome-resolved
     // geometry lives; the data pump stays codec-agnostic.
@@ -185,7 +190,7 @@ pub(super) async fn run_pump(args: WorkerArgs) {
             ctrl_send,
             ctrl_recv,
             clock_rtt_ns,
-            mode_slot,
+            mode_slot: mode_slot.clone(),
             probe: probe.clone(),
             bitrate_ack: bitrate_ack.clone(),
             live_bitrate,
@@ -262,6 +267,7 @@ pub(super) async fn run_pump(args: WorkerArgs) {
         decode_lat,
         encode_lat,
         mode_gen,
+        mode_slot,
         frames_dropped,
         fec_recovered,
         bitrate_ack,
@@ -270,6 +276,8 @@ pub(super) async fn run_pump(args: WorkerArgs) {
         bitrate_kbps,
         resolved_bitrate_kbps,
         negotiated_codec,
+        marks_repeats,
+        refresh_hz,
         stream_cap_kbps,
     };
     let _ = tokio::task::spawn_blocking(move || pump.run()).await;

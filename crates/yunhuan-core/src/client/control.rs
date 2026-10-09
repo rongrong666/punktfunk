@@ -90,6 +90,10 @@ pub(crate) struct Negotiated {
     /// [`crate::quic::HOST_CAP_GAMEPAD_STATE`], [`crate::quic::HOST_CAP_CLIPBOARD`]. Exposed to the
     /// embedder via [`NativeClient::host_caps`] so a native client greys out unsupported toggles.
     pub(crate) host_caps: u8,
+    /// The second capability byte ([`crate::quic::Welcome::host_caps2`]):
+    /// [`crate::quic::HOST_CAP2_REPEAT_MARK`] tells the ABR that unflagged AUs are genuinely
+    /// new content. `0` from an older host.
+    pub(crate) host_caps2: u8,
     /// The host's management-API port ([`crate::quic::Welcome::mgmt_port`]), `0` when it did not
     /// advertise one. Surfaced to the embedder via [`crate::NativeClient::mgmt_port`] so a client
     /// can reach the game library without ever having seen an mDNS advert.

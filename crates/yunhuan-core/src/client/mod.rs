@@ -300,6 +300,9 @@ pub struct NativeClient {
     /// The host capability bitfield ([`crate::quic::Welcome::host_caps`]) — see
     /// [`NativeClient::host_caps`].
     pub host_caps: u8,
+    /// The second host capability byte ([`crate::quic::Welcome::host_caps2`]) — see
+    /// [`NativeClient::host_caps2`].
+    pub host_caps2: u8,
     /// The host's management-API port ([`crate::quic::Welcome::mgmt_port`]), or `0` when the host
     /// did not advertise one — see [`NativeClient::mgmt_port`].
     pub mgmt_port: u16,
@@ -1050,6 +1053,7 @@ impl NativeClient {
             next_xfer_id: AtomicU32::new(1),
             pen_seq: AtomicU16::new(0),
             host_caps: negotiated.host_caps,
+            host_caps2: negotiated.host_caps2,
             mgmt_port: negotiated.mgmt_port,
             host_name: negotiated.host_name,
             host_name_len: negotiated.host_name_len,
@@ -1740,6 +1744,14 @@ impl NativeClient {
     /// shared-clipboard toggle.
     pub fn host_caps(&self) -> u8 {
         self.host_caps
+    }
+
+    /// The second host capability byte the [`crate::quic::Welcome`] carried
+    /// ([`crate::quic::HOST_CAP2_REPEAT_MARK`]); `0` from an older host. The ABR and the
+    /// decode pump test `host_caps2() & HOST_CAP2_REPEAT_MARK` to decide whether an AU
+    /// without [`crate::packet::USER_FLAG_REPEAT`] is genuinely new content.
+    pub fn host_caps2(&self) -> u8 {
+        self.host_caps2
     }
 
     /// The host's management-API port, from this session's [`crate::quic::Welcome`] — where its

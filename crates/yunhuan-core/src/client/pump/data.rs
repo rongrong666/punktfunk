@@ -25,6 +25,9 @@ pub(super) struct DataPump {
     /// Accepted-mode-switch generation (control task bumps): a change resets the controller's
     /// mode-scoped learned state ([`BitrateController::on_mode_switch`]).
     pub(super) mode_gen: Arc<AtomicU32>,
+    /// The session's live mode (the control task rewrites it on an accepted switch): the new
+    /// refresh re-arms the controller's frame budget for the utilization proration.
+    pub(super) mode_slot: Arc<Mutex<crate::config::Mode>>,
     pub(super) frames_dropped: Arc<std::sync::atomic::AtomicU64>,
     pub(super) fec_recovered: Arc<std::sync::atomic::AtomicU64>,
     pub(super) bitrate_ack: Arc<Mutex<Option<u32>>>,
@@ -40,6 +43,14 @@ pub(super) struct DataPump {
     /// The rate the host actually configured (echoed in Welcome).
     pub(super) resolved_bitrate_kbps: u32,
     pub(super) negotiated_codec: u8,
+    /// The negotiated refresh rate — seeds the controller's frame budget
+    /// ([`BitrateController::set_frame_budget`]) for the utilization proration (RFC §4.2).
+    pub(super) refresh_hz: u32,
+    /// The host marks idle-keepalive repeats with `USER_FLAG_REPEAT`
+    /// ([`crate::quic::HOST_CAP2_REPEAT_MARK`] in the Welcome — RFC §4.1). Only then do the
+    /// per-window active/repeat counts below mean anything; against an older host the ABR is
+    /// handed `None` and keeps its legacy window arithmetic.
+    pub(super) marks_repeats: bool,
     /// What this session's mode + codec could plausibly use (see
     /// [`crate::abr::stream_ceiling_kbps`]) — the bound the probe-measured link ceiling is held
     /// to. Computed where the negotiated geometry lives, so this module stays codec-agnostic.
@@ -60,6 +71,7 @@ impl DataPump {
             decode_lat: pump_decode_lat,
             encode_lat: pump_encode_lat,
             mode_gen: pump_mode_gen,
+            mode_slot: pump_mode_slot,
             frames_dropped,
             fec_recovered,
             bitrate_ack,
@@ -68,6 +80,8 @@ impl DataPump {
             bitrate_kbps,
             resolved_bitrate_kbps,
             negotiated_codec,
+            marks_repeats,
+            refresh_hz,
             stream_cap_kbps,
         } = self;
         pin_thread_user_interactive(); // feeds the frame channel → the user-interactive video pump
@@ -115,6 +129,9 @@ impl DataPump {
         // no inter-coded stream benefits from — the field session walked to 657 Mbps for 1440p120
         // and drove the client's decode latency from 0.8 ms to 10 ms getting there.
         abr.set_stream_cap(stream_cap_kbps);
+        // The session's frame budget — the unit the utilization proration (RFC §4.2) is
+        // expressed in. Re-armed from the live mode on every accepted switch (below).
+        abr.set_frame_budget(refresh_hz);
         // Startup link-capacity probe (Automatic sessions): the controller's ceiling is the
         // negotiated start rate — the conservative 20 Mbps default, historically a box Automatic
         // could NEVER climb out of. One speed-test burst shortly after the stream settles
@@ -167,6 +184,9 @@ impl DataPump {
         let mut discard_abr_window = false;
         let mut probe_watchdog: Option<Instant> = None;
         let (mut owd_sum_ns, mut owd_frames) = (0i128, 0u32);
+        // Per-window AU activity split (RFC §4.1): total completed video AUs and how many the
+        // host flagged as idle-keepalive repeats. Meaningful only on a `marks_repeats` host.
+        let (mut au_frames, mut au_repeats) = (0u32, 0u32);
         let mut flush_in_window = false;
         // Jump-to-live state (see the guard in the loop below): when the clock-based over-bound
         // run began (`stale_since`, armed only when the skew handshake succeeded so the clocks
@@ -476,6 +496,7 @@ impl DataPump {
                 if mg != seen_mode_gen {
                     seen_mode_gen = mg;
                     abr.on_mode_switch();
+                    abr.set_frame_budget(pump_mode_slot.lock().unwrap().refresh_hz);
                 }
                 if let Some(acked) = bitrate_ack.lock().unwrap().take() {
                     abr.on_ack(acked);
@@ -483,6 +504,15 @@ impl DataPump {
                 let owd_mean_us =
                     (owd_frames > 0).then(|| (owd_sum_ns / owd_frames as i128 / 1000) as i64);
                 (owd_sum_ns, owd_frames) = (0, 0);
+                // Active = new content the source actually produced this window. `None` toward
+                // an older host that doesn't mark repeats — the ABR then keeps its legacy
+                // window arithmetic rather than misreading "no flags" as "all active".
+                let active_frames = if marks_repeats {
+                    Some(au_frames.saturating_sub(au_repeats))
+                } else {
+                    None
+                };
+                (au_frames, au_repeats) = (0, 0);
                 // Drain the embedder's decode-latency window (always, so it stays bounded even when
                 // the controller is disabled) → the mean feeds the decode signal; `None` when the
                 // embedder reported nothing this window (old embedder / no decoded frames).
@@ -532,6 +562,7 @@ impl DataPump {
                         actual_kbps,
                         flush_in_window,
                         recovery_kf_reqs,
+                        active_frames,
                     )
                 };
                 if let Some(kbps) = verdict {
@@ -610,6 +641,14 @@ impl DataPump {
                     // signals, so only the delivery that completes an AU feeds them (parts
                     // would bias OWD low and constantly reset the staleness run).
                     let is_au = frame.complete;
+                    if is_au {
+                        // The window's activity split (RFC §4.1) — repeats are the host's
+                        // idle keepalive, not new content.
+                        au_frames = au_frames.saturating_add(1);
+                        if frame.flags & crate::packet::USER_FLAG_REPEAT != 0 {
+                            au_repeats = au_repeats.saturating_add(1);
+                        }
+                    }
                     if pump_perf_on && is_au {
                         let now = Instant::now();
                         if let Some(prev) = last_arrival.replace(now) {
@@ -890,6 +929,11 @@ mod tests {
             decode_lat: Arc::new(Mutex::new(DecodeLatAcc::default())),
             encode_lat: Arc::new(Mutex::new(Default::default())),
             mode_gen: Arc::new(AtomicU32::new(0)),
+            mode_slot: Arc::new(Mutex::new(crate::config::Mode {
+                width: 1920,
+                height: 1080,
+                refresh_hz: 60,
+            })),
             frames_dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             fec_recovered: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             bitrate_ack: Arc::new(Mutex::new(None)),
@@ -898,6 +942,8 @@ mod tests {
             bitrate_kbps: 20_000,
             resolved_bitrate_kbps: 20_000,
             negotiated_codec: crate::quic::CODEC_HEVC,
+            marks_repeats: false,
+            refresh_hz: 60,
             stream_cap_kbps: 100_000,
         };
         let started = Instant::now();

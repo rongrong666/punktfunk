@@ -317,6 +317,9 @@ struct StreamState {
     /// This window's latch misses (a present that reached glass > 1.5 latch periods
     /// after submit) — the adaptive margin's error signal.
     win_misses: u32,
+    /// Host repeats taken in this window (`USER_FLAG_REPEAT`): shown on arrival, kept
+    /// out of the cadence clock.
+    win_repeats: u32,
     /// This window's peak undisplayed-presents-in-flight (present timing only).
     win_out_max: usize,
     /// One-shot log latch: smoothness was requested but a PyroWave stream collapsed the
@@ -474,6 +477,7 @@ impl StreamState {
             mode_period_ns: 1_000_000_000 / u64::from(native_refresh_hz.max(1)),
             margin_ns: 0,
             win_misses: 0,
+            win_repeats: 0,
             win_out_max: 0,
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             pyro_latency_forced: false,
@@ -2371,6 +2375,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
             // (`video_pyrowave::RETIRE_HANDOVERS`), and all-intra frames make
             // buffering moot anyway.
             while let Ok(f) = st.frames.try_recv() {
+                let repeat = f.repeat;
+                st.win_repeats += u32::from(repeat);
                 #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
                 if st.store.is_smoothing() && matches!(f.image, DecodedImage::PyroWave(_)) {
                     st.store.force_latency();
@@ -2385,10 +2391,16 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 // The intent AFTER any PyroWave collapse above, so a wavelet stream folds
                 // nothing into a loop it will never consult.
                 let smoothing = st.store.is_smoothing();
-                let due_ns = st
-                    .pacer
-                    .due_ns(smoothing, f.pts_ns, f.decoded_ns, st.source_interval_ns)
-                    .unwrap_or(0);
+                // A repeat is shown on arrival and stays out of the cadence clock: it is the
+                // picture already on glass, and its near-free encode would read as an early
+                // arrival. Shown, it keeps a VRR panel off its own refresh filler (RFC §4.1).
+                let due_ns = if repeat {
+                    0
+                } else {
+                    st.pacer
+                        .due_ns(smoothing, f.pts_ns, f.decoded_ns, st.source_interval_ns)
+                        .unwrap_or(0)
+                };
                 st.store.submit(Paced { frame: f, due_ns });
             }
 
@@ -2442,6 +2454,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 let DecodedFrame {
                     pts_ns,
                     decoded_ns,
+                    repeat: _,
                     image,
                 } = f;
                 let did_present = match image {
@@ -2757,6 +2770,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         gated,
                         forced,
                         misses = st.win_misses,
+                        repeats = st.win_repeats,
                         out_max = st.win_out_max,
                         pace_ms = st.presented.pace_ms,
                         latch_ms = st.presented.latch_ms,
@@ -2775,6 +2789,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     );
                 }
                 st.win_misses = 0;
+                st.win_repeats = 0;
                 st.win_out_max = 0;
             }
         }

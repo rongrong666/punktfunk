@@ -714,6 +714,12 @@ fn handle_chunk(
                 yunhuan_core::packet::USER_FLAG_SLICE_STREAM
             } else {
                 0
+            }
+            // Same repeat marking as the whole-frame path (RFC §4.1).
+            | if c.repeat {
+                yunhuan_core::packet::USER_FLAG_REPEAT
+            } else {
+                0
             };
         *open = Some(StreamedOpen {
             au: session
@@ -928,7 +934,16 @@ fn send_loop(
                         &mut session,
                         &msg.data,
                         msg.capture_ns,
-                        msg.flags,
+                        // Repeats are marked on the wire (USER_FLAG_REPEAT, RFC §4.1) so the
+                        // client's ABR can tell an idle window from an active one — the
+                        // Welcome advertised HOST_CAP2_REPEAT_MARK, which is what makes the
+                        // bit's absence mean "new content".
+                        msg.flags
+                            | if msg.repeat {
+                                yunhuan_core::packet::USER_FLAG_REPEAT
+                            } else {
+                                0
+                            },
                         msg.frame_index,
                         msg.deadline,
                         burst_cap,
@@ -3105,6 +3120,8 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
             Ok(None) => {
                 diag_repeat += 1; // no new frame (static desktop / mid-rebuild) — repeat the last
                 repeat = true;
+                // The source stalled past its own cadence: the estimate no longer describes it.
+                src_period_ns = None;
             }
             // The capture source died (PipeWire/compositor thread ended, virtual output gone). Rather
             // than tear the whole session down — the client has no reconnect path and would have to
@@ -3698,9 +3715,13 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
         // legacy tick keeps its fixed grid (with the catch-up reset in the tail). The rate-cap
         // charge lives under the same guard as the tail's gate: the legacy tick paces by its grid
         // alone, and charging it without ever accruing would bank unbounded debt that stalls the
-        // loop if a rebuild later flips the capturer to arrival-wait.
+        // loop if a rebuild later flips the capturer to arrival-wait. A REPEAT spends no credit
+        // (RFC §4.1/e14de3886): it holds no arrival slot, so the real frame after it goes out on
+        // arrival instead of behind a repeat's spent budget.
         next = if frame_driven_enabled() && capturer.supports_arrival_wait() {
-            pace.charge();
+            if !repeat {
+                pace.charge();
+            }
             std::time::Instant::now() + interval
         } else {
             next + interval
@@ -4127,14 +4148,23 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
             // is a no-op for it — which is why H.26x already holds full rate. Arrival-anchoring
             // lets the synchronous encode overlap the interval; the budget, not the floor, is
             // what bounds the sustained rate.
-            let earliest = std::cmp::max(
-                t_cap + interval.mul_f32(0.9),
-                pace.earliest(std::time::Instant::now(), interval),
-            );
-            if let Some(d) = earliest.checked_duration_since(std::time::Instant::now()) {
-                std::thread::sleep(d);
+            //
+            // A REPEAT holds no slot (RFC §4.1/e14de3886): the floor-and-budget wait is skipped
+            // after one, so the real frame that follows goes out on arrival instead of cycling
+            // 0/3.3/6.7 ms of extra delay behind the repeat's spent credit — and the keepalive
+            // deadline follows the measured source cadence (`keepalive_wait`), so a steady
+            // slower source gets no repeat between its own frames while a stalled one still
+            // re-sends after the same wait.
+            if !repeat {
+                let earliest = std::cmp::max(
+                    t_cap + interval.mul_f32(0.9),
+                    pace.earliest(std::time::Instant::now(), interval),
+                );
+                if let Some(d) = earliest.checked_duration_since(std::time::Instant::now()) {
+                    std::thread::sleep(d);
+                }
             }
-            capturer.wait_arrival(next + interval.mul_f32(0.5));
+            capturer.wait_arrival(next + keepalive_wait(interval, src_period_ns));
         } else {
             match next.checked_duration_since(std::time::Instant::now()) {
                 Some(d) => std::thread::sleep(d),
@@ -4625,7 +4655,7 @@ fn build_pipeline_with_retry(
 fn is_permanent_build_error(chain: &str) -> bool {
     const PERMANENT: &[&str] = &[
         "virtual displays require linux",
-        "unknown punktfunk_compositor",
+        "unknown yunhuan_compositor",
         "could not detect compositor",
         // KWin refused the virtual output. Its own reason arrives TRANSLATED (a field report read
         // "Não foi possível encontrar saída" and burned all 8 retries), so match OUR English
@@ -4782,6 +4812,24 @@ fn cadence_budget(
     match src_period_ns {
         Some(p) => std::time::Duration::from_nanos(p).clamp(interval, interval * 4),
         None => interval,
+    }
+}
+
+/// How long past `next` the arrival wait runs before a repeat goes out: half an interval
+/// with no measured source cadence, else until 1.25× the source period after the last
+/// submit. A steady slower source gets no repeat between its own frames; a stalled one
+/// re-sends after that same wait (e14de3886).
+fn keepalive_wait(
+    interval: std::time::Duration,
+    src_period_ns: Option<u64>,
+) -> std::time::Duration {
+    let half = interval.mul_f32(0.5);
+    match src_period_ns {
+        Some(p) => std::time::Duration::from_nanos(p)
+            .mul_f32(1.25)
+            .saturating_sub(interval)
+            .max(half),
+        None => half,
     }
 }
 
@@ -5121,6 +5169,17 @@ mod tests {
         // for. This is the case that used to stay latched for the rest of the session and pin an
         // Automatic client at its slow-start rate.
         assert!(!encode_behind_cadence(true, 0, DEGRADE));
+    }
+
+    /// A source at 2× the interval gets its next frame before any repeat; one at the
+    /// interval, or none measured, keeps the plain half-interval keep-alive (e14de3886).
+    #[test]
+    fn a_slower_steady_source_outlives_the_keepalive() {
+        let i = std::time::Duration::from_micros(8_333);
+        assert_eq!(keepalive_wait(i, None), i.mul_f32(0.5));
+        assert_eq!(keepalive_wait(i, Some(i.as_nanos() as u64)), i.mul_f32(0.5));
+        let two = keepalive_wait(i, Some(2 * i.as_nanos() as u64));
+        assert!(two > i.mul_f32(1.4) && two < i.mul_f32(1.6), "{two:?}");
     }
 
     /// The 2026-08-15 field session: negotiated 2560×1440@120 (interval 8333 µs) while the game

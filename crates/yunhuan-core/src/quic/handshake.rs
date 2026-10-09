@@ -390,6 +390,14 @@ pub struct Welcome {
     pub host_name: [u8; 64],
     /// Byte length of the valid prefix of [`host_name`](Self::host_name); `0` = no name.
     pub host_name_len: u8,
+    /// The second host-capability byte — the `0x80` wall in `host_caps` predicted it; see
+    /// [`HOST_CAP2_REPEAT_MARK`](super::HOST_CAP2_REPEAT_MARK) (currently its only bit).
+    /// The LAST link of the placeholder chain: it trails the host-name block (one byte at
+    /// `audio_off + 9 + host_name_len`), so emitting it forces every earlier placeholder —
+    /// the name block included, which then rides as `len = 0`, exactly what its absence
+    /// decodes to. Absent (an older host) → `0`: no repeat marking, and the client's ABR
+    /// keeps its legacy window arithmetic.
+    pub host_caps2: u8,
 }
 
 /// `client → host`: data plane is bound, begin streaming.
@@ -736,32 +744,40 @@ impl Welcome {
             self.host_name_len as usize <= self.host_name.len(),
             "host_name_len within the 64-byte storage"
         );
+        // `host_caps2` is the chain's last link, trailing the (variable-length) name block: a
+        // set caps2 with no name emits the name block as `len = 0` — the placeholder decodes
+        // to exactly what its absence meant, the discipline every link of the chain keeps.
+        let caps2_present = self.host_caps2 != 0;
         if self.cipher != CIPHER_AES_128_GCM
             || mgmt_present
             || access_present
             || audio_present
             || name_present
+            || caps2_present
         {
             b.push(self.cipher);
             if let Some(k) = &self.key_chacha {
                 b.extend_from_slice(k);
             }
-            if mgmt_present || access_present || audio_present || name_present {
+            if mgmt_present || access_present || audio_present || name_present || caps2_present {
                 b.extend_from_slice(&self.mgmt_port.to_le_bytes());
             }
-            if access_present || audio_present || name_present {
+            if access_present || audio_present || name_present || caps2_present {
                 b.extend_from_slice(&self.grants.to_le_bytes());
                 b.extend_from_slice(&self.expires_in_secs.to_le_bytes());
             }
-            if audio_present || name_present {
+            if audio_present || name_present || caps2_present {
                 b.push(self.audio_codec);
                 b.extend_from_slice(&self.audio_rate_hz.to_le_bytes());
                 b.push(self.audio_bits);
                 b.extend_from_slice(&self.audio_frame_us.to_le_bytes());
             }
-            if name_present {
+            if name_present || caps2_present {
                 b.push(self.host_name_len);
                 b.extend_from_slice(&self.host_name[..self.host_name_len as usize]);
+            }
+            if caps2_present {
+                b.push(self.host_caps2);
             }
         }
         b
@@ -776,7 +792,8 @@ impl Welcome {
         // key_chacha[69..101] mgmt_port[69..71 | 101..103] grants[71..75 | 103..107]
         // expires_in_secs[75..79 | 107..111] audio_codec[79 | 111] audio_rate_hz[80..84 | 112..116]
         // audio_bits[84 | 116] audio_frame_us[85..87 | 117..119] host_name_len[87 | 119]
-        // host_name[88..88+len | 120..120+len] (everything from compositor on is
+        // host_name[88..88+len | 120..120+len] host_caps2[88+len | 120+len] (everything from
+        // compositor on is
         // an optional trailing byte; an older host stops earlier; cipher/key_chacha are present
         // only when ChaCha was negotiated). `mgmt_port`, the access pair and the audio block are
         // the fields whose offsets are NOT fixed: they follow the cipher block, shifted by 32 when
@@ -888,6 +905,17 @@ impl Welcome {
             }
             _ => ([0u8; 64], 0),
         };
+        // `host_caps2` trails the name block — one byte at `name_off + 1 + len`. Absent (an
+        // older host), an unreadable name length, or a truncated tail → 0: no repeat marking,
+        // and the client's ABR keeps its legacy window arithmetic.
+        let host_caps2 = match b.get(name_off).copied() {
+            Some(len) if len as usize <= 64
+                && b.len() >= name_off + 2 + len as usize =>
+            {
+                b[name_off + 1 + len as usize]
+            }
+            _ => 0,
+        };
         Ok(Welcome {
             abi_version: u32at(4),
             udp_port: u16at(8),
@@ -966,6 +994,7 @@ impl Welcome {
             audio_frame_us,
             host_name,
             host_name_len,
+            host_caps2,
         })
     }
 
@@ -1081,6 +1110,7 @@ mod tests {
             audio_frame_us: 0,
             host_name: [0u8; 64],
             host_name_len: 0,
+            host_caps2: 0,
         };
         assert_eq!(Welcome::decode(&w.encode()).unwrap(), w);
 
@@ -1155,6 +1185,7 @@ mod tests {
             audio_frame_us: 0,
             host_name: [0u8; 64],
             host_name_len: 0,
+            host_caps2: 0,
         };
         // An AES session's Welcome is byte-identical to the pre-cipher wire form (68 bytes) —
         // the old-client × new-host interop guarantee.
@@ -1414,6 +1445,7 @@ mod tests {
                 audio_frame_us: 0,
                 host_name: [0u8; 64],
                 host_name_len: 0,
+                host_caps2: 0,
             }
             .encode(),
         )
@@ -1499,6 +1531,7 @@ mod tests {
                 audio_frame_us: 0,
                 host_name: [0u8; 64],
                 host_name_len: 0,
+                host_caps2: 0,
             }
             .encode(),
         )
@@ -1623,6 +1656,7 @@ mod tests {
             audio_frame_us: 0,
             host_name: [0u8; 64],
             host_name_len: 0,
+            host_caps2: 0,
         };
         let wenc = w.encode();
         assert_eq!(wenc.len(), 68); // 60 base + 4 colour + chroma + audio-channels + codec + host-caps
@@ -2099,6 +2133,7 @@ mod tests {
             audio_frame_us: 0,
             host_name: [0u8; 64],
             host_name_len: 0,
+            host_caps2: 0,
         };
         // ── The interop floor: a plain Opus session is byte-identical to the pre-hi-res wire ──
         //
@@ -2466,6 +2501,7 @@ mod tests {
             audio_frame_us: 0,
             host_name: [0u8; 64],
             host_name_len: 0,
+            host_caps2: 0,
         };
         // No name → the wire form is unchanged (68 bytes for AES), and any shorter decode has
         // no name.
@@ -2515,6 +2551,103 @@ mod tests {
         long.set_host_name(&"界".repeat(22));
         assert_eq!(long.host_name_len, 63);
         assert_eq!(long.host_name(), Some("界".repeat(21).as_str()));
+    }
+
+    /// `host_caps2` — the chain's last link, trailing the (variable-length) name block (ABR
+    /// overhaul RFC §4.1): its presence forces every earlier placeholder, the name block
+    /// included (`len = 0`), each of which must decode to exactly what its absence meant;
+    /// absent (an older host) → 0.
+    #[test]
+    fn welcome_host_caps2_wire_under_both_ciphers() {
+        let base = Welcome {
+            abi_version: 1,
+            udp_port: 1,
+            mode: Mode {
+                width: 1920,
+                height: 1080,
+                refresh_hz: 60,
+            },
+            fec: FecConfig {
+                scheme: FecScheme::Gf16,
+                fec_percent: 10,
+                max_data_per_block: 4096,
+            },
+            shard_payload: 1408,
+            encrypt: true,
+            key: [7; 16],
+            salt: [3; 4],
+            frames: 0,
+            compositor: CompositorPref::Auto,
+            gamepad: GamepadPref::Auto,
+            bitrate_kbps: 20_000,
+            bit_depth: 8,
+            color: ColorInfo::SDR_BT709,
+            chroma_format: CHROMA_IDC_420,
+            audio_channels: 2,
+            codec: CODEC_HEVC,
+            host_caps: HOST_CAP_GAMEPAD_STATE,
+            mgmt_port: 0,
+            grants: GRANT_ALL,
+            expires_in_secs: 0,
+            cipher: CIPHER_AES_128_GCM,
+            key_chacha: None,
+            audio_codec: AUDIO_CODEC_OPUS,
+            audio_rate_hz: SAMPLE_RATE_HZ,
+            audio_bits: BITS_16,
+            audio_frame_us: 0,
+            host_name: [0u8; 64],
+            host_name_len: 0,
+            host_caps2: 0,
+        };
+        // Zero = not emitted: the plain Welcome keeps the 68-byte interop floor.
+        assert_eq!(base.encode().len(), 68);
+
+        // Set, over AES, no name: the whole chain is forced as placeholders, the name block
+        // rides as `len = 0`, and caps2 lands at 88 (one past the name-length byte at 87).
+        let marked = Welcome {
+            host_caps2: HOST_CAP2_REPEAT_MARK,
+            ..base
+        };
+        let enc = marked.encode();
+        assert_eq!(enc.len(), 89);
+        assert_eq!(enc[87], 0, "forced name placeholder");
+        assert_eq!(enc[88], HOST_CAP2_REPEAT_MARK);
+        let got = Welcome::decode(&enc).unwrap();
+        assert_eq!(got, marked);
+        // The forced placeholders decode to exactly what absence meant — an Opus session with
+        // caps2 must not read as hi-res, granted-nothing, a mgmt port, or a named host.
+        assert_eq!(got.audio_codec, AUDIO_CODEC_OPUS);
+        assert_eq!(got.audio_rate_hz, SAMPLE_RATE_HZ);
+        assert_eq!(got.grants, GRANT_ALL);
+        assert_eq!(got.mgmt_port, 0);
+        assert_eq!(got.host_name(), None);
+
+        // With a name AND caps2 the byte trails the name (87 len + 4 name + caps2 at 92).
+        let mut named = base;
+        named.set_host_name("客厅主机");
+        named.host_caps2 = HOST_CAP2_REPEAT_MARK;
+        let nenc = named.encode();
+        assert_eq!(nenc.len(), 89 + "客厅主机".len());
+        assert_eq!(Welcome::decode(&nenc).unwrap(), named);
+
+        // Behind a ChaCha key the byte shifts with the rest of the tail (121, total 122).
+        let chacha = Welcome {
+            cipher: CIPHER_CHACHA20_POLY1305,
+            key_chacha: Some([9; 32]),
+            host_caps2: HOST_CAP2_REPEAT_MARK,
+            ..base
+        };
+        let enc = chacha.encode();
+        assert_eq!(enc.len(), 121);
+        assert_eq!(Welcome::decode(&enc).unwrap(), chacha);
+
+        // An older host's shorter wire decodes to 0 — "no repeat marking", never an error.
+        assert_eq!(Welcome::decode(&base.encode()).unwrap().host_caps2, 0);
+        // A named older host (pre-caps2) decodes to 0 too: the byte simply isn't there.
+        let mut old_named = base;
+        old_named.set_host_name("客厅主机");
+        let onenc = old_named.encode();
+        assert_eq!(Welcome::decode(&onenc).unwrap().host_caps2, 0);
     }
 }
 

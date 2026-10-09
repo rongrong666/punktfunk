@@ -125,6 +125,8 @@ pub struct DecodedFrame {
     /// measurement point (design/stats-unification.md); the presenter subtracts it from
     /// its paintable-set stamp for the client-local `display` stage.
     pub decoded_ns: u64,
+    /// The host re-encoded the picture already sent (`USER_FLAG_REPEAT`): nothing new.
+    pub repeat: bool,
     pub image: DecodedImage,
 }
 

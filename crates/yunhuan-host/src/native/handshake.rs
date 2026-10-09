@@ -1150,6 +1150,10 @@ pub(super) async fn negotiate(
         // mutable receiver for the 64-byte char-boundary truncation).
         host_name: [0u8; 64],
         host_name_len: 0,
+        // This host marks its idle-keepalive re-encodes with USER_FLAG_REPEAT (ABR overhaul
+        // RFC §4.1) — the bit is what lets the client's ABR trust an unflagged AU as new
+        // content.
+        host_caps2: yunhuan_core::quic::HOST_CAP2_REPEAT_MARK,
     };
     // The display name this host presents (`YUNHUAN_HOST_NAME`, else the machine hostname) —
     // the channel a manually-added / WireGuard-only host's name reaches the client's saved-hosts
