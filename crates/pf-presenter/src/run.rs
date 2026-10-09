@@ -9,9 +9,9 @@
 //!
 //! Stdout is the machine interface (the shell↔session contract): one `{"ready":true}`
 //! line after the first presented frame, `stats: …` lines once per window while the
-//! overlay tier isn't Off (Ctrl+Alt+Shift+S cycles Off → Compact → Normal → Detailed;
-//! the stdout line always carries the full Detailed text so parsers see a stable
-//! shape). Logs go to stderr (the binary configures tracing so).
+//! overlay tier isn't Off (Ctrl+Alt+Shift+S toggles Off ⇄ Compact; the stdout line
+//! always carries the full Detailed text so parsers see a stable shape). Logs go to
+//! stderr (the binary configures tracing so).
 //!
 //! In-stream chords all share the Ctrl+Alt+Shift prefix: Q release/engage, M mouse model,
 //! D disconnect, S stats tier, V microphone mute.
@@ -67,7 +67,7 @@ pub struct SessionOpts {
     /// this lands on.
     pub window_pos: Option<(i32, i32)>,
     /// Stats overlay tier at start — gates the OSD panel AND the stdout `stats:` lines
-    /// (Ctrl+Alt+Shift+S cycles Off → Compact → Normal → Detailed live).
+    /// (Ctrl+Alt+Shift+S toggles Off ⇄ Compact live; only the Compact tier ships).
     pub stats_verbosity: StatsVerbosity,
     /// Touchscreen input model (Deck/tablet): `Trackpad` (relative cursor + gestures),
     /// `Pointer` (absolute cursor), or `Touch` (real multi-touch passthrough). Latched per
@@ -1959,16 +1959,13 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     }
                 }
                 SessionEvent::Stats(s) => {
-                    st.osd_text = stats_text(
-                        stats_verbosity,
-                        &st.mode_line,
-                        &s,
-                        &st.presented,
-                        st.hdr,
-                        presenter.hdr_active(),
-                        st.hdr_untonemapped,
-                        st.profile.as_deref(),
-                    );
+                    st.osd_text = match stats_verbosity {
+                        StatsVerbosity::Off => String::new(),
+                        // Only the Compact tier ships: a stored Normal/Detailed from an older
+                        // config renders compact too (the OSD is one style, top-right,
+                        // Chinese labels).
+                        _ => compact_osd_text(&s, &st.presented, st.profile.as_deref()),
+                    };
                     if stats_verbosity != StatsVerbosity::Off {
                         // The stdout line is the machine interface (shell status card,
                         // scripts) — always the full Detailed text, whatever the OSD tier.
@@ -3301,13 +3298,18 @@ fn dispatch_finger(
 
 /// Advance the stats-overlay tier and re-render the OSD immediately from the last window
 /// (waiting for the next Stats event would lag the trigger by up to 1 s). Shared by the
-/// Ctrl+Alt+Shift+S chord and the three-finger touch tap.
+/// Ctrl+Alt+Shift+S chord and the three-finger touch tap: the OSD is Off ⇄ Compact (only
+/// the Compact tier ships).
 fn bump_stats_tier(
     verbosity: &mut StatsVerbosity,
     stream: &mut Option<StreamState>,
     presenter: &Presenter,
 ) {
-    set_stats_tier(verbosity.next(), verbosity, stream, presenter);
+    let tier = match *verbosity {
+        StatsVerbosity::Off => StatsVerbosity::Compact,
+        _ => StatsVerbosity::Off,
+    };
+    set_stats_tier(tier, verbosity, stream, presenter);
 }
 
 /// Set the stats-overlay tier directly, re-rendering the OSD immediately from the last
@@ -3322,16 +3324,10 @@ fn set_stats_tier(
     *verbosity = tier;
     if let Some(st) = stream {
         st.osd_text = match &st.last_stats {
-            Some(s) => stats_text(
-                *verbosity,
-                &st.mode_line,
-                s,
-                &st.presented,
-                st.hdr,
-                presenter.hdr_active(),
-                st.hdr_untonemapped,
-                st.profile.as_deref(),
-            ),
+            Some(s) => match *verbosity {
+                StatsVerbosity::Off => String::new(),
+                _ => compact_osd_text(s, &st.presented, st.profile.as_deref()),
+            },
             None => String::new(),
         };
     }
@@ -3658,6 +3654,27 @@ const ACCESS_NOTICE_S: u64 = 6;
 /// (the Android client's vocabulary, each a strict superset of the previous):
 /// Compact = one glanceable line, Normal = mode + end-to-end percentiles + loss,
 /// Detailed = decoder path, HDR tag and the per-stage equation on top. Off reads empty.
+/// The Compact tier's OSD text: one metric per line, Chinese labels, drawn as a vertical
+/// stack in the window's top-right corner ([`draw_osd_panel`]'s right-hand column). Kept
+/// separate from [`stats_text`] — that one is the stdout `stats:` machine interface, whose
+/// format parsers depend on.
+fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>) -> String {
+    let mut lines = vec![format!("帧率 {:.0}", s.fps)];
+    // The latency line waits for the first presenter window (0 = no capture→displayed
+    // samples yet), same rule as the legacy compact tier.
+    if p.e2e_p50_ms > 0.0 {
+        lines.push(format!("延迟 {:.1} ms", p.e2e_p50_ms));
+    }
+    lines.push(format!("码率 {:.0} Mb/s", s.mbps));
+    if s.lost > 0 {
+        lines.push(format!("丢包 {}", s.lost));
+    }
+    if let Some(name) = profile {
+        lines.push(format!("方案 {name}"));
+    }
+    lines.join("\n")
+}
+
 /// Multi-line for the console-UI panel; the stdout `stats:` line joins Detailed with `|`.
 ///
 /// The HDR tag is honest about the display path: `HDR` only when the swapchain actually
@@ -4337,11 +4354,29 @@ mod tests {
         )
     }
 
+    /// The Compact OSD: a vertical stack of Chinese-labelled lines for the top-right
+    /// column; the latency line gates on the first presented window.
+    #[test]
+    fn compact_osd_is_vertical_chinese() {
+        let (s, p) = sample();
+        assert_eq!(
+            compact_osd_text(&s, &p, None),
+            "帧率 120\n延迟 6.4 ms\n码率 24 Mb/s\n丢包 3"
+        );
+        let no_window = PresentedWindow {
+            e2e_p50_ms: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            compact_osd_text(&s, &no_window, Some("游戏")),
+            "帧率 120\n码率 24 Mb/s\n丢包 3\n方案 游戏"
+        );
+    }
+
     /// The tier ladder: Off is empty, Compact is one line, Normal adds the mode + e2e
     /// lines but no stage terms or decoder tag, Detailed carries everything.
     #[test]
-    fn stats_text_tiers() {
-        let (s, p) = sample();
+    fn stats_text_tiers() {        let (s, p) = sample();
         let text = |v| stats_text(v, "1920×1080@120", &s, &p, true, false, false, None);
 
         assert_eq!(text(StatsVerbosity::Off), "");

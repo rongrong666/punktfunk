@@ -619,19 +619,19 @@ impl Overlay for SkiaOverlay {
         if let Some(phase) = resize_phase {
             draw_resize_scrim(canvas, font, ctx.width, ctx.height, phase, scale);
         }
+        // The right-hand chrome column: stats OSD on top, mic badge and access chip
+        // stacking underneath it.
+        let mut right_top = 0.0_f32;
         if let Some(stats) = &want.stats {
-            draw_osd_panel(canvas, font, stats, ctx.width, scale);
+            right_top = draw_osd_panel(canvas, font, stats, ctx.width, scale);
         }
-        // Top-RIGHT, so it never collides with the stats panel or the bottom pill: the badge
-        // has to stay readable at every stats tier, including Off.
+        // The mic badge and the access chip stack in the same right-hand column under the
+        // stats panel (or hold the corner directly when the overlay is Off).
         if want.mic_muted {
-            draw_mic_muted_badge(canvas, font, ctx.width, scale);
+            right_top += draw_mic_muted_badge(canvas, font, ctx.width, right_top, scale);
         }
-        // The access chip shares the top-right corner (same tier-independence argument as
-        // the badge — "what may this session do" must survive the stats overlay being
-        // Off), stacking under the badge when both are up.
         if let Some(access) = &want.access {
-            draw_access_chip(canvas, font, access, ctx.width, want.mic_muted, scale);
+            draw_access_chip(canvas, font, access, ctx.width, right_top, scale);
         }
         // The access toast outranks the capture hint for its few seconds — an "Access
         // ends in 1 m" must not lose the slot to "click to capture".
@@ -887,9 +887,10 @@ fn fit_scale(scale: f32, width_at_scale: f32, budget: f32) -> f32 {
     }
 }
 
-/// The stats OSD: a translucent rounded panel in the top-left, one text line per `\n` (the GTK
-/// OSD's look, minus the toolkit), sized for the display's UI `scale`.
-fn draw_osd_panel(canvas: &Canvas, base_font: &Font, text: &str, width: u32, scale: f32) {
+/// The stats OSD: a translucent rounded panel in the top-right, one text line per `\n`,
+/// sized for the display's UI `scale`. Returns the panel's height plus a stack gap, so the
+/// mic badge / access chip can stack below it in the same right-hand column.
+fn draw_osd_panel(canvas: &Canvas, base_font: &Font, text: &str, width: u32, scale: f32) -> f32 {
     let lines: Vec<&str> = text.lines().collect();
     // Panel width is linear in the scale, so measuring once at the requested scale is enough to
     // solve for the scale that keeps the Detailed tier's long lines inside the window instead of
@@ -912,11 +913,14 @@ fn draw_osd_panel(canvas: &Canvas, base_font: &Font, text: &str, width: u32, sca
         .map(|l| font.measure_str(l, None).0)
         .fold(0.0f32, f32::max);
     let (pad_x, pad_y) = (base::OSD_PAD_X * scale, base::OSD_PAD_Y * scale);
-    let (x, y) = (base::OSD_MARGIN * scale, base::OSD_MARGIN * scale);
+    let margin = base::OSD_MARGIN * scale;
+    let panel_w = widest + 2.0 * pad_x;
+    // Right-anchored column: the panel's right edge sits `margin` off the window's right edge.
+    let (x, y) = (width as f32 - panel_w - margin, margin);
     let panel = Rect::from_xywh(
         x,
         y,
-        widest + 2.0 * pad_x,
+        panel_w,
         line_h * lines.len() as f32 + 2.0 * pad_y,
     );
     let radius = base::OSD_RADIUS * scale;
@@ -933,18 +937,20 @@ fn draw_osd_panel(canvas: &Canvas, base_font: &Font, text: &str, width: u32, sca
             &text_paint,
         );
     }
+    panel.height() + 8.0 * scale
 }
 
 /// The mic-mute badge: a dot in the error colour plus the words, on the same translucent pill
-/// as the rest of the chrome, pinned to the TOP-RIGHT corner.
+/// as the rest of the chrome, in the same right-hand column as the stats panel — `top` is
+/// the vertical offset the column above already occupies (pre-margin pixels).
 ///
 /// It is drawn from `FrameCtx::mic_muted` alone — not from the stats text — because it must
 /// survive the stats overlay being Off, which is where most people leave it. Words, not a
 /// glyph: the chrome font is a system monospace resolved at runtime and cannot be relied on to
 /// carry a crossed-out microphone. Persistent by design (no fade): a fading indicator answers
 /// "did the chord register?" but not "am I muted right now?", and the second question is the
-/// one that matters ten minutes later.
-fn draw_mic_muted_badge(canvas: &Canvas, base_font: &Font, width: u32, scale: f32) {
+/// one that matters ten minutes later. Returns the badge's height plus a stack gap.
+fn draw_mic_muted_badge(canvas: &Canvas, base_font: &Font, width: u32, top: f32, scale: f32) -> f32 {
     const LABEL: &str = "Microphone muted";
     // Short line — it fits any window the stream runs in, so it takes the display scale as-is.
     let font = &chrome_font(base_font, scale);
@@ -957,7 +963,7 @@ fn draw_mic_muted_badge(canvas: &Canvas, base_font: &Font, width: u32, scale: f3
     let w = text_w + 2.0 * dot_r + dot_gap + 2.0 * pad_x;
     let h = line_h + 2.0 * pad_y;
     let margin = base::OSD_MARGIN * scale;
-    let (x, y) = (width as f32 - w - margin, margin);
+    let (x, y) = (width as f32 - w - margin, margin + top);
     canvas.draw_rrect(
         RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), h / 2.0, h / 2.0),
         &fill(Color4f::new(0.0, 0.0, 0.0, 0.62)),
@@ -976,6 +982,7 @@ fn draw_mic_muted_badge(canvas: &Canvas, base_font: &Font, width: u32, scale: f3
         font,
         &fill(Color4f::new(1.0, 1.0, 1.0, 0.92)),
     );
+    h + 8.0 * scale
 }
 
 /// The access chip (per-client access §7 "say what this session is"): the session's
@@ -992,7 +999,7 @@ fn draw_access_chip(
     base_font: &Font,
     text: &str,
     width: u32,
-    below_badge: bool,
+    top: f32,
     scale: f32,
 ) {
     // Short line (label + countdown) — fits any window the stream runs in.
@@ -1004,9 +1011,7 @@ fn draw_access_chip(
     let w = text_w + 2.0 * pad_x;
     let h = line_h + 2.0 * pad_y;
     let margin = base::OSD_MARGIN * scale;
-    // One row down when the mic badge holds the corner (its height is the same formula,
-    // sans dot — the dot fits inside the shared line height).
-    let y = margin + if below_badge { h + 8.0 * scale } else { 0.0 };
+    let y = margin + top;
     let x = width as f32 - w - margin;
     canvas.draw_rrect(
         RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), h / 2.0, h / 2.0),

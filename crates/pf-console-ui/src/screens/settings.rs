@@ -1349,11 +1349,16 @@ fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
         RowId::InvertScroll => toggle(&mut s.invert_scroll, delta, wrap),
         RowId::Shortcuts => toggle(&mut s.inhibit_shortcuts, delta, wrap),
         RowId::Stats => {
-            let cur = StatsVerbosity::ALL
-                .iter()
-                .position(|v| *v == s.stats_verbosity());
-            step_option(cur, StatsVerbosity::ALL.len(), delta, wrap)
-                .map(|i| s.set_stats_verbosity(StatsVerbosity::ALL[i]))
+            // Only the Compact tier ships: the row steps Off ⇄ Compact (a stored
+            // Normal/Detailed from an older config counts as "on" and steps to Off).
+            let cur = (s.stats_verbosity() != StatsVerbosity::Off) as usize;
+            step_option(Some(cur), 2, delta, wrap).map(|i| {
+                s.set_stats_verbosity(if i == 1 {
+                    StatsVerbosity::Compact
+                } else {
+                    StatsVerbosity::Off
+                })
+            })
         }
         RowId::Palette => {
             let all = &crate::library::PALETTES;
