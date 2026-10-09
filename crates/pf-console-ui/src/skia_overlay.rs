@@ -602,7 +602,9 @@ impl Overlay for SkiaOverlay {
         self.ensure_slot(next, ctx.width, ctx.height)?;
         // The menu face is CJK-capable and cached; build it before the slot/gpu borrows
         // below pin `self` to disjoint fields.
-        if ctx.menu.is_some() {
+        // The stats OSD's labels are Chinese — the monospace face is Latin-only in
+        // practice, so the panel draws in the menu's CJK-capable face.
+        if want.stats.is_some() || ctx.menu.is_some() {
             self.ensure_menu_font();
         }
         let gpu = self.gpu.as_mut().expect("init ran");
@@ -623,7 +625,8 @@ impl Overlay for SkiaOverlay {
         // stacking underneath it.
         let mut right_top = 0.0_f32;
         if let Some(stats) = &want.stats {
-            right_top = draw_osd_panel(canvas, font, stats, ctx.width, scale);
+            let osd_font = self.menu_font.as_ref().unwrap_or(font);
+            right_top = draw_osd_panel(canvas, osd_font, stats, ctx.width, scale);
         }
         // The mic badge and the access chip stack in the same right-hand column under the
         // stats panel (or hold the corner directly when the overlay is Off).
@@ -1127,9 +1130,8 @@ enum MenuChip {
 const CODEC_CHIPS: &[(&str, MenuChip)] = &[
     ("自动", MenuChip::Codec(0)),
     ("H.264", MenuChip::Codec(yunhuan_core::quic::CODEC_H264)),
-    ("HEVC", MenuChip::Codec(yunhuan_core::quic::CODEC_HEVC)),
+    ("H.265", MenuChip::Codec(yunhuan_core::quic::CODEC_HEVC)),
     ("AV1", MenuChip::Codec(yunhuan_core::quic::CODEC_AV1)),
-    ("PyroWave", MenuChip::Codec(yunhuan_core::quic::CODEC_PYROWAVE)),
 ];
 /// The 统计浮层 row: 开 = the compact tier, 关 = Off.
 const STATS_CHIPS: &[(&str, MenuChip)] = &[
@@ -1328,7 +1330,7 @@ fn draw_menu(
         menu.content_top,
         menu.fullscreen,
     );
-    // The panel (five codec chips on its widest row) is the menu's widest element; like
+    // The panel (the codec row is its widest row) is the menu's widest element; like
     // the hint pill, it fits itself to the window rather than letting a narrow one clip
     // its ends. Every metric is linear in the scale, so one `fit_scale` solves it.
     let content_w = geom.panel.as_ref().unwrap_or(&geom.button).width();
