@@ -67,12 +67,9 @@ const AUDIO_CHANNELS: &[(u8, &str)] = &[(2, "立体声"), (6, "5.1 环绕声"), 
 /// can't encode the chosen codec.
 const CODECS: &[(&str, &str)] = &[
     ("auto", "自动"),
-    ("hevc", "HEVC (H.265)"),
+    ("hevc", "H.265"),
     ("h264", "H.264 (AVC)"),
     ("av1", "AV1"),
-    // Preference-only by design: `resolve_codec` never auto-picks PyroWave, and asking for
-    // it on a host or device that can't do it simply falls back down the ladder to HEVC.
-    ("pyrowave", "PyroWave (wired LAN)"),
 ];
 /// Virtual-pad presets: `(stored value, display label)` — the pad the HOST creates. Same set the
 /// GTK client offers; "Automatic" resolves from the physical controller at connect.
@@ -1200,10 +1197,7 @@ pub(crate) fn settings_page(
                         "视频编码器",
                         over.codec,
                         codec_combo,
-                        "此为偏好设置\u{2014}\u{2014}主机无法编码时会自动回退。\
-                         PyroWave 是面向有线链路的低延迟小波编码器：它用\
-                         高码率（数百 Mb/s）换取近乎为零的解码时间，\
-                         因此需要千兆以太网。",
+                        "此为偏好设置\u{2014}\u{2014}主机无法编码时会自动回退。",
                     ),
                     described_overridable(
                         (rev, set_rev),
