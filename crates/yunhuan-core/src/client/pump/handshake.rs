@@ -193,14 +193,23 @@ pub(super) async fn connect_and_handshake(args: &WorkerArgs) -> Result<Handshake
         let probe = std::net::UdpSocket::bind("0.0.0.0:0")?;
         let udp_port = probe.local_addr()?.port();
         drop(probe);
-        io::write_msg(
-            &mut send,
-            &Start {
-                client_udp_port: udp_port,
-            }
-            .encode(),
-        )
-        .await?;
+        // The delivery ask rides `Start`'s extension block — only toward a host that
+        // advertised HOST_CAP2_EXT (any other host reads the frozen six bytes and streams as
+        // it always has; `start_ext` enforces exactly that).
+        let delivery_ask: Vec<u8> = args
+            .delivery_ask
+            .map(|d| d.encode().to_vec())
+            .unwrap_or_default();
+        let start = Start {
+            client_udp_port: udp_port,
+        };
+        let start_ext = crate::quic::start_ext(welcome.host_caps2, &delivery_ask);
+        let start_wire = if start_ext.is_empty() {
+            start.encode()
+        } else {
+            start.encode_ext(&start_ext)?
+        };
+        io::write_msg(&mut send, &start_wire).await?;
 
         // Wall-clock skew handshake on the control stream (before the session's control task takes
         // it): align our clock to the host's so the embedder can express receive/present instants in

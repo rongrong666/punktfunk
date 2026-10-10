@@ -679,6 +679,36 @@ fn edit_editor(
                 });
             })
     };
+    // The delivery profile (paced delivery, v0.43.0): per host, committed on change like
+    // the profile binding — the next session asks the host for it (`Start` tag 5).
+    let delivery_picker = {
+        let stored = KnownHosts::load()
+            .hosts
+            .iter()
+            .find(|h| h.fp_hex == fp)
+            .and_then(|h| h.delivery);
+        let current = match stored {
+            Some(1) => 1,
+            Some(2) => 2,
+            _ => 0,
+        };
+        let fp = fp.to_string();
+        ComboBox::new(vec![
+            "默认（突发）".to_string(),
+            "限流（Capped）".to_string(),
+            "平滑（Smooth）".to_string(),
+        ])
+        .header("发送整形")
+        .selected_index(current)
+        .on_selection_changed(move |i: i32| {
+            let profile = match i {
+                1 => Some(1),
+                2 => Some(2),
+                _ => None,
+            };
+            let _ = KnownHosts::set_delivery(&fp, profile);
+        })
+    };
     let field = |label: &str, value: String, placeholder: &str, draft: HookRef<String>| {
         vstack((
             text_block(label)
@@ -729,6 +759,19 @@ fn edit_editor(
                 text_block(
                     "直接点击此主机时使用的设置。磁贴菜单中的\u{201c}使用配置连接\u{201d}\
                      可临时覆盖一次，不会修改此处的绑定。",
+                )
+                .font_size(12.0)
+                .foreground(ThemeRef::SecondaryText)
+                .wrap()
+                .horizontal_alignment(HorizontalAlignment::Left),
+            ))
+            .spacing(4.0),
+            vstack((
+                delivery_picker,
+                text_block(
+                    "跨运营商/易丢包链路可试\u{201c}平滑\u{201d}：发送按码率整平，\
+                     代价是约三分之一个帧间隔的额外延迟；\u{201c}限流\u{201d}把突发压到网口速率。\
+                     默认不整形，下次连接生效。",
                 )
                 .font_size(12.0)
                 .foreground(ThemeRef::SecondaryText)

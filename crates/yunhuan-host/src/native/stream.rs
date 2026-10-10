@@ -550,13 +550,12 @@ fn paced_submit(
     flags: u32,
     frame_index: u32,
     deadline: std::time::Instant,
-    burst_cap: Option<usize>,
-    pace_rate_bps: u64,
+    pacing: &mut crate::send_pacing::Pacing,
 ) -> Result<PaceStat> {
     let wires = session
         .seal_frame_at(data, pts_ns, flags, frame_index)
         .map_err(|e| anyhow!("seal_frame: {e:?}"))?;
-    pace_sealed(session, wires, deadline, burst_cap, pace_rate_bps)
+    pace_sealed(session, wires, deadline, pacing)
 }
 
 /// The pace-and-send half of [`paced_submit`], for wires that are ALREADY sealed — shared with
@@ -566,18 +565,20 @@ fn pace_sealed(
     session: &mut Session,
     wires: Vec<Vec<u8>>,
     deadline: std::time::Instant,
-    burst_cap: Option<usize>,
-    pace_rate_bps: u64,
+    pacing: &mut crate::send_pacing::Pacing,
 ) -> Result<PaceStat> {
     let mut refs: Vec<&[u8]> = wires.iter().map(|w| w.as_slice()).collect();
     // FEC/recovery test knob (YUNHUAN_VIDEO_DROP) — same knob the GameStream plane honors.
     crate::send_pacing::inject_video_drop(&mut refs);
     let wire_bytes: usize = refs.iter().map(|p| p.len()).sum();
-    let burst_bytes = burst_cap.unwrap_or_else(|| (wire_bytes / 4).max(128 * 1024));
+    // The session's delivery profile sizes the allowance (Burst = the legacy quarter-frame
+    // auto sizing; Smooth = one super-packet) and bounds a paced group's bytes.
+    let burst_bytes = pacing.burst_bytes(wire_bytes);
     let cfg = crate::send_pacing::PaceCfg {
         burst_bytes: Some(burst_bytes),
         chunk: crate::send_pacing::ChunkPolicy::Adaptive { base: 16, max: 64 },
         sleep_floor: std::time::Duration::from_micros(500),
+        group_bytes: pacing.group_bytes(),
     };
     // T1.2 rate cap, resume-safe form (stall program T2): the overflow's wire time at
     // `pace_rate_bps` IS the budget — the deadline no longer under-cuts it, so an oversized
@@ -585,16 +586,18 @@ fn pace_sealed(
     // collapsing into a line-rate blast that overruns the socket buffer and loses the very
     // frame that ends a freeze. See `send_pacing::native_budget` for the full argument.
     let overflow_bytes = wire_bytes.saturating_sub(burst_bytes) as u64;
-    let budget = crate::send_pacing::native_budget(deadline, pace_rate_bps, overflow_bytes);
+    let budget =
+        crate::send_pacing::native_budget(deadline, pacing.pace_rate_bps, overflow_bytes);
     // Time the socket handoff per chunk and fold it into the session's SealPerf split — the
     // sleeps between chunks stay excluded, so sock_ns is pure send_gso/sendmmsg time.
     let mut sock_ns = 0u64;
-    let result = crate::send_pacing::pace_frame(&refs, budget, &cfg, |chunk| {
-        let t0 = std::time::Instant::now();
-        let r = session.send_sealed(chunk).map(|_| ());
-        sock_ns += t0.elapsed().as_nanos() as u64;
-        r
-    });
+    let result =
+        crate::send_pacing::pace_frame(&refs, budget, &cfg, pacing.clock.as_mut(), |chunk| {
+            let t0 = std::time::Instant::now();
+            let r = session.send_sealed(chunk).map(|_| ());
+            sock_ns += t0.elapsed().as_nanos() as u64;
+            r
+        });
     drop(refs); // release the borrow of `wires` so it can return to the seal pool
     session.reclaim_wires(wires);
     session.note_sock_ns(sock_ns);
@@ -693,8 +696,7 @@ fn handle_chunk(
     open: &mut Option<StreamedOpen>,
     c: ChunkMsg,
     slice_wire: bool,
-    burst_cap: Option<usize>,
-    pace_rate_bps: u64,
+    pacing: &mut crate::send_pacing::Pacing,
 ) -> Result<Option<(FrameMsg, PaceStat)>> {
     if c.first {
         if open.take().is_some() {
@@ -741,7 +743,7 @@ fn handle_chunk(
         .seal_streamed_chunk(&mut s.au, &c.data, true)
         .map_err(|e| anyhow!("seal_streamed_chunk: {e:?}"))?;
     if !wires.is_empty() {
-        let stat = pace_sealed(session, wires, c.deadline, burst_cap, pace_rate_bps)?;
+        let stat = pace_sealed(session, wires, c.deadline, pacing)?;
         s.spread_us = s.spread_us.saturating_add(stat.spread_us);
         s.paced |= stat.paced;
     }
@@ -752,7 +754,7 @@ fn handle_chunk(
     let tail = session
         .seal_streamed_finish(s.au)
         .map_err(|e| anyhow!("seal_streamed_finish: {e:?}"))?;
-    let stat = pace_sealed(session, tail, c.deadline, burst_cap, pace_rate_bps)?;
+    let stat = pace_sealed(session, tail, c.deadline, pacing)?;
     Ok(Some((
         FrameMsg {
             data: Vec::new(), // already on the wire — accounting only
@@ -798,6 +800,10 @@ struct SendStats {
     /// moment the first video AU's packets have fully left the socket (finish is once-only, so
     /// the per-frame call is a cheap no-op afterwards).
     bringup: Arc<crate::bringup::Trace>,
+    /// The profile this session streams under (`DeliveryProfile as u8`): what the client's
+    /// `Start` delivery tag asked (or a mid-session `SetDelivery` moved it to), written by the
+    /// control task, read here per AU. `YUNHUAN_DELIVERY` pins over it.
+    delivery: Arc<AtomicU8>,
 }
 
 /// Whether a session on `compositor` (`None` = the synthetic source) with a `per_client_mode`
@@ -888,6 +894,10 @@ fn send_loop(
     // The streamed AU currently open (VIDEO_CAP_STREAMED_AU chunked sends) — `Some` strictly
     // between a `ChunkMsg::first` and its `last`.
     let mut streamed: Option<StreamedOpen> = None;
+    // Paced delivery (v0.43.0): the session's profile state. `YUNHUAN_DELIVERY` pins one for
+    // every session, over whatever the client's `Start` tag asked.
+    let forced = crate::send_pacing::forced_delivery();
+    let mut pacing = crate::send_pacing::Pacing::new(burst_cap);
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -927,6 +937,14 @@ fn send_loop(
                 let pace_rate = (stats.bitrate_kbps.load(Ordering::Relaxed) as f64
                     * 1000.0
                     * pace_factor) as u64;
+                // The delivery profile this AU streams under: the client's ask (control task
+                // writes it), unless YUNHUAN_DELIVERY pins one.
+                let profile = forced.unwrap_or_else(|| {
+                    crate::send_pacing::DeliveryProfile::from_u8(
+                        stats.delivery.load(Ordering::Relaxed),
+                    )
+                });
+                pacing.update(pace_rate, profile);
                 // `Ok(Some(..))` = an AU fully left the socket (a whole frame, or a streamed
                 // AU's last chunk) — run the per-AU accounting; `Ok(None)` = mid-AU chunk.
                 let outcome = match send_msg {
@@ -946,8 +964,7 @@ fn send_loop(
                             },
                         msg.frame_index,
                         msg.deadline,
-                        burst_cap,
-                        pace_rate,
+                        &mut pacing,
                     )
                     .map(|stat| Some((msg, stat))),
                     SendMsg::Chunk(c) => handle_chunk(
@@ -955,8 +972,7 @@ fn send_loop(
                         &mut streamed,
                         c,
                         slice_wire,
-                        burst_cap,
-                        pace_rate,
+                        &mut pacing,
                     ),
                 };
                 match outcome {
@@ -1334,6 +1350,10 @@ pub(super) struct SessionContext {
     /// of what held it there — the score is the missing discriminator between "the detector's
     /// budget is wrong" and "this encoder genuinely can't hold cadence").
     pub(super) cadence_behind_score: Arc<AtomicU32>,
+    /// The delivery profile this session streams under (`DeliveryProfile as u8`): the control
+    /// task writes it from the client's `Start` tag / `SetDelivery`; the send thread reads it
+    /// per AU. `0` (burst) until either says otherwise.
+    pub(super) delivery: Arc<AtomicU8>,
     /// The client asked for "Automatic" (`Hello::bitrate_kbps == 0`), so `bitrate_kbps` came from
     /// the host's codec-aware default. For PyroWave that default is the ~1.6 bpp operating point of
     /// the NEGOTIATED MODE (`resolve_bitrate_kbps_for`) — a mid-stream mode switch re-resolves it
@@ -1613,6 +1633,7 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
         encoder_ceiling_kbps,
         cadence_degraded,
         cadence_behind_score,
+        delivery,
         bitrate_auto,
         bit_depth,
         // The resolved chroma is already captured in `plan` (above); ignore the duplicate here.
@@ -2149,6 +2170,7 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
         client: client_label.clone(),
         bitrate_kbps: live_bitrate.clone(),
         bringup: bringup.clone(),
+        delivery,
     };
     let send_thread = std::thread::Builder::new()
         .name("punktfunk-send".into())

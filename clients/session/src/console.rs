@@ -251,6 +251,8 @@ pub fn run(target: Option<&str>) -> u8 {
                         profile.map(|p| p.name),
                         // In-process launch: no spawner resolved a clipboard decision for us.
                         None,
+                        // …nor a delivery one — the store lookup inside covers it.
+                        None,
                         addr.clone(),
                         port,
                         Some(pin),

@@ -286,6 +286,9 @@ pub(crate) fn start_tile(
         pad_haptics: false,
         pad_speaker: "off".into(),
         clipboard: false,
+        // Preview tiles keep the default burst delivery — the per-host profile is for
+        // real sessions.
+        delivery: None,
         audio: false,
         // No local cursor rendering in a tile — the host composites the pointer.
         cursor_forward: false,

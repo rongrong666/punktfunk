@@ -1120,6 +1120,16 @@
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`Welcome::host_caps2`](crate::quic::Welcome::host_caps2) bit: the host reads a tagged
+// extension block appended to `Start` (see [`Start::encode_ext`](crate::quic::Start::encode_ext))
+// — currently the delivery-profile ask ([`EXT_TAG_DELIVERY`](crate::quic::EXT_TAG_DELIVERY)).
+// A client appends the block ONLY toward a host advertising this bit; a host without it reads
+// `Start`'s six frozen bytes and nothing else, so an unadvertised block would be invisible.
+// (`0x02` is upstream's HOST_CAP2_TOUCH — reserved here so the bit numbers stay parallel.)
+#define HOST_CAP2_EXT 4
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // [`Hello::video_codecs`] bit: the client can decode H.264 / AVC. The GPU-less **software**
 // encode path (openh264) emits H.264, so a client that wants to stream from a software host MUST
 // advertise this.
@@ -1259,6 +1269,17 @@
 // and [`BitrateChanged`] already feed. Deliberately NOT in the 0x30 clock block — it carries a
 // duration precisely so that no clock domain is involved.
 #define PUNKTFUNK_MSG_PIPELINE_GAP 10
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Type byte of [`SetDelivery`]. Matches upstream's numbering (0x0B is its DeliveryReport —
+// the network-check telemetry, not ported).
+#define MSG_SET_DELIVERY 13
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Type byte of [`DeliveryChanged`].
+#define MSG_DELIVERY_CHANGED 14
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
@@ -1726,6 +1747,29 @@
 //
 // `2` rather than `1` because [`AUDIO_CODEC_FLAC_RESERVED`] holds `1` — see there.
 #define PUNKTFUNK_AUDIO_CODEC_PCM 2
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Extension tag `5` on `Start`: `[profile, flags]` — the delivery profile this client
+// asks the host to stream under (`0` burst, `1` capped, `2` smooth) and what it wants
+// besides (the upstream flag bits 0x01 host-facts / 0x02 probe-only belong to the network
+// check, not ported here). A host that reads the tag answers it with
+// [`DeliveryChanged`](super::control::DeliveryChanged), and that answer is the client's
+// licence to send anything else about delivery; a host that skips it answers nothing and
+// streams as it always has. Absent = asks nothing.
+#define EXT_TAG_DELIVERY 5
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Largest extension block on the wire, its `ext_len` header included. The block is read
+// before the peer is trusted, so this bounds what one message makes the other side hold.
+#define EXT_MAX_BYTES 4096
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Most entries in one block. Tags are unique, so this only bounds a flood of zero-length
+// entries inside [`EXT_MAX_BYTES`].
+#define EXT_MAX_ENTRIES 64
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

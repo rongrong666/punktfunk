@@ -452,6 +452,11 @@ pub struct KnownHost {
     /// pulling the wall up no longer re-flows the host's desktop to a stamp-sized mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_mode: Option<(u32, u32, u32)>,
+    /// The delivery profile to ask this host for (`1` capped, `2` smooth — paced delivery,
+    /// v0.43.0). Per host: a cross-ISP Wi-Fi path and a wired desk differ. `None` asks
+    /// nothing and the session streams as before (burst).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<u8>,
 }
 
 /// Serde default for [`KnownHost::clipboard_sync`] — ON. See the field for why this is a
@@ -487,6 +492,7 @@ impl Default for KnownHost {
             id: Some(crate::profiles::new_record_uuid()),
             wg: None,
             last_mode: None,
+            delivery: None,
         }
     }
 }
@@ -611,6 +617,23 @@ impl KnownHosts {
         Self::merge_save(Self::load, f)
     }
 
+    /// Set the delivery profile a host's sessions ask for (`Some(1)` capped / `Some(2)`
+    /// smooth; `None` = back to burst) — the edit sheet's write path, on the merge-on-save
+    /// discipline like every field write here. Unknown values store as `None`.
+    pub fn set_delivery(fp_hex: &str, profile: Option<u8>) -> Result<bool> {
+        Self::update(move |k| {
+            let Some(h) = k.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
+                return false;
+            };
+            let profile = profile.filter(|p| *p <= 2);
+            if h.delivery == profile {
+                return false;
+            }
+            h.delivery = profile;
+            true
+        })
+    }
+
     /// [`update`](Self::update) with the load swapped out: [`learn_from_advert`] probes
     /// through [`read`](Self::read) — `punktfunk discover` calls it, and that verb is
     /// deliberately not an id-minter (see [`read`](Self::read)). Everything else probes
@@ -630,6 +653,14 @@ impl KnownHosts {
 
     pub fn find_by_fp(&self, fp_hex: &str) -> Option<&KnownHost> {
         self.hosts.iter().find(|h| h.fp_hex == fp_hex)
+    }
+
+    /// The delivery ask for a dial pinned to `fp`: the profile stored on that host's record,
+    /// or `None` when there is no record or it asks nothing (paced delivery, v0.43.0).
+    pub fn delivery_ask_for(fp: Option<&[u8; 32]>) -> Option<yunhuan_core::quic::DeliveryAsk> {
+        let fp_hex: String = fp?.iter().map(|b| format!("{b:02x}")).collect();
+        let profile = KnownHosts::load().find_by_fp(&fp_hex)?.delivery?;
+        Some(yunhuan_core::quic::DeliveryAsk { profile, flags: 0 })
     }
 
     /// The record an address-keyed lookup resolves to, by index (so callers that go on to
@@ -716,6 +747,12 @@ impl KnownHosts {
             // `KnownHost::default()` — ON.
             if entry.profile_id.is_some() {
                 h.profile_id = entry.profile_id;
+            }
+            // Same merge rule for the delivery profile: user-set state on this record — a
+            // refresh upsert (which carries `None`) must not clear it, and only an upsert
+            // carrying a value (the edit sheet) moves it.
+            if entry.delivery.is_some() {
+                h.delivery = entry.delivery;
             }
             if !entry.pinned_profiles.is_empty() {
                 h.pinned_profiles = entry.pinned_profiles;
@@ -2498,6 +2535,7 @@ mod tests {
                 id: Some("11111111-2222-4333-8444-555555555555".into()),
                 wg: None,
                 last_mode: None,
+                delivery: Some(2),
             }],
         };
         // What `persist_host` builds: a trust decision, nothing else.
@@ -2521,6 +2559,8 @@ mod tests {
         // back to 47990 and its library would 404 — the exact regression this rule prevents.
         assert_eq!(h.mgmt_port, Some(47991));
         assert!(h.clipboard_sync);
+        // The delivery profile rides the same merge rule: a carrier-less refresh keeps it.
+        assert_eq!(h.delivery, Some(2));
         assert_eq!(h.profile_id.as_deref(), Some("aaaaaaaaaaaa"));
         assert_eq!(h.pinned_profiles, vec!["bbbbbbbbbbbb".to_string()]);
         assert_eq!(
@@ -2537,6 +2577,14 @@ mod tests {
         });
         assert_eq!(k.hosts[0].profile_id.as_deref(), Some("cccccccccccc"));
         assert_eq!(k.hosts[0].pinned_profiles, vec!["dddddddddddd".to_string()]);
+        assert_eq!(k.hosts[0].delivery, Some(2), "still not carrier-less");
+        // …and a carried value moves it (the edit sheet writes through `set_delivery`).
+        k.upsert(KnownHost {
+            fp_hex: fp.into(),
+            delivery: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(k.hosts[0].delivery, Some(1));
     }
 
     /// The mgmt port a host advertises has to OUTLIVE the advert: a store written before the field
@@ -2608,6 +2656,7 @@ mod tests {
                 id: Some("11111111-2222-4333-8444-555555555555".into()),
                 wg: None,
                 last_mode: None,
+                delivery: None,
             }],
         };
         // The re-pair: same box, same address, a certificate the client has never seen.

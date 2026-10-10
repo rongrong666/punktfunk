@@ -115,6 +115,166 @@ pub(crate) fn native_budget(
     }
 }
 
+/// Smallest microburst: one GSO super-packet. [`DeliveryProfile::Smooth`]'s whole allowance.
+pub(crate) const BURST_MIN: usize = 16 * 1024;
+
+/// How one session's packets leave the socket (v0.43.0 paced delivery). A client asks for one
+/// per session (the `Start` delivery tag); [`forced_delivery`] pins one for every session.
+/// Nothing here picks one on its own. Wire values must match upstream's
+/// (`0`/`1`/`2`); a host maps anything else to burst.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum DeliveryProfile {
+    /// The microburst leaves at line rate; only overflow is paced. The historical behavior.
+    #[default]
+    Burst = 0,
+    /// The microburst leaves on a [`GroupClock`] at `max(CAP_FLOOR_BPS, pace rate)`, so a
+    /// host whose port is faster than the client's cannot fill the switch queue between.
+    Capped = 1,
+    /// The allowance is one super-packet ([`BURST_MIN`]); the rest spreads at the pace
+    /// rate. About a third of a frame interval of extra latency, for a receiver that
+    /// loses the head of every line-rate burst.
+    Smooth = 2,
+}
+
+impl DeliveryProfile {
+    /// The floor of `Capped`'s clock: a fifth under 1 GbE.
+    pub(crate) const CAP_FLOOR_BPS: u64 = 800_000_000;
+
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v {
+            1 => DeliveryProfile::Capped,
+            2 => DeliveryProfile::Smooth,
+            _ => DeliveryProfile::Burst,
+        }
+    }
+
+    /// Bytes of one AU that leave unpaced. Burst/Capped keep the legacy auto sizing
+    /// (a quarter of the frame, floored at 128 KiB); Smooth shrinks the allowance to one
+    /// super-packet.
+    pub(crate) fn burst_bytes(self, wire_bytes: usize) -> usize {
+        match self {
+            DeliveryProfile::Smooth => BURST_MIN,
+            _ => (wire_bytes / 4).max(128 * 1024),
+        }
+    }
+
+    /// The rate `Capped` holds the microburst to; `None` for the others.
+    pub(crate) fn cap_bps(self, pace_rate_bps: u64) -> Option<u64> {
+        (self == DeliveryProfile::Capped).then(|| pace_rate_bps.max(Self::CAP_FLOOR_BPS))
+    }
+}
+
+/// `YUNHUAN_DELIVERY=burst|capped|smooth`, read once: pins a profile for every session of
+/// both planes, over whatever a client asks. Unset leaves the choice to the client.
+pub(crate) fn forced_delivery() -> Option<DeliveryProfile> {
+    static FORCED: std::sync::OnceLock<Option<DeliveryProfile>> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| {
+        let s = std::env::var("YUNHUAN_DELIVERY").ok()?;
+        let profile = parse_delivery(&s);
+        match profile {
+            Some(p) => tracing::info!(profile = ?p, "YUNHUAN_DELIVERY pins the delivery profile"),
+            None => tracing::warn!(
+                value = %s,
+                "YUNHUAN_DELIVERY not recognised — burst, capped or smooth"
+            ),
+        }
+        profile
+    })
+}
+
+fn parse_delivery(s: &str) -> Option<DeliveryProfile> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "burst" => Some(DeliveryProfile::Burst),
+        "capped" => Some(DeliveryProfile::Capped),
+        "smooth" => Some(DeliveryProfile::Smooth),
+        _ => None,
+    }
+}
+
+/// Line-rate cap on a microburst: bytes leave on a clock at `rate_bps`, carried across
+/// AUs so back-to-back frames cannot add up to a blast. A clock in the past restarts at
+/// `now`: a late frame is owed no catch-up.
+#[derive(Debug)]
+pub(crate) struct GroupClock {
+    rate_bps: u64,
+    next: Instant,
+}
+
+impl GroupClock {
+    pub(crate) fn new(rate_bps: u64, now: Instant) -> Self {
+        GroupClock {
+            rate_bps: rate_bps.max(1),
+            next: now,
+        }
+    }
+
+    pub(crate) fn set_rate(&mut self, rate_bps: u64) {
+        self.rate_bps = rate_bps.max(1);
+    }
+
+    /// The wait owed before `bytes` may leave; the clock advances by their wire time.
+    /// A sub-floor wait the caller skips stays owed, so the rate holds over a few groups.
+    pub(crate) fn wait(&mut self, bytes: usize, now: Instant) -> Duration {
+        let ahead = self.next.saturating_duration_since(now);
+        let start = if ahead.is_zero() { now } else { self.next };
+        self.next = start
+            + Duration::from_nanos((bytes as u64).saturating_mul(8_000_000_000) / self.rate_bps);
+        ahead
+    }
+}
+
+/// One session's pacing inputs, resolved per AU by its send loop.
+pub(crate) struct Pacing {
+    /// `YUNHUAN_PACE_BURST_KB`: a pinned allowance over the profile's.
+    pub(crate) burst_cap: Option<usize>,
+    pub(crate) pace_rate_bps: u64,
+    pub(crate) profile: DeliveryProfile,
+    /// `Capped`'s clock, carried across AUs; `None` under the other profiles.
+    pub(crate) clock: Option<GroupClock>,
+}
+
+impl Pacing {
+    pub(crate) fn new(burst_cap: Option<usize>) -> Self {
+        Pacing {
+            burst_cap,
+            pace_rate_bps: 0,
+            profile: DeliveryProfile::Burst,
+            clock: None,
+        }
+    }
+
+    /// Per AU: the live rate and the profile. The clock follows the profile and keeps its
+    /// phase across rate changes.
+    pub(crate) fn update(&mut self, pace_rate_bps: u64, profile: DeliveryProfile) {
+        self.pace_rate_bps = pace_rate_bps;
+        self.profile = profile;
+        match profile.cap_bps(pace_rate_bps) {
+            Some(rate) => self
+                .clock
+                .get_or_insert_with(|| GroupClock::new(rate, Instant::now()))
+                .set_rate(rate),
+            None => self.clock = None,
+        }
+    }
+
+    /// Unpaced bytes of an AU of `wire_bytes`.
+    pub(crate) fn burst_bytes(&self, wire_bytes: usize) -> usize {
+        self.burst_cap
+            .unwrap_or_else(|| self.profile.burst_bytes(wire_bytes))
+    }
+
+    /// Bytes per paced group. `Smooth` bounds a group to its allowance, or half a
+    /// millisecond at the rate, so the first paced group cannot re-grow the burst; the
+    /// others keep the caller's packet-count group.
+    pub(crate) fn group_bytes(&self) -> usize {
+        match self.profile {
+            DeliveryProfile::Smooth => BURST_MIN.max((self.pace_rate_bps / 16_000) as usize),
+            _ => usize::MAX,
+        }
+    }
+}
+
 /// Per-plane pacing parameters. See the module doc for the two canonical values.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PaceCfg {
@@ -125,6 +285,10 @@ pub(crate) struct PaceCfg {
     pub(crate) chunk: ChunkPolicy,
     /// Sleeps shorter than this are skipped (scheduler-jitter floor; both planes: 500 µs).
     pub(crate) sleep_floor: Duration,
+    /// Bytes per group, on top of `chunk`'s packet count ([`Pacing::group_bytes`] — Smooth's
+    /// bound, so the first paced group cannot re-grow the burst). `usize::MAX` = packet count
+    /// only, exactly the pre-profile schedule.
+    pub(crate) group_bytes: usize,
 }
 
 /// A frame's send schedule, computed up front as pure data (what the deterministic tests pin):
@@ -199,10 +363,44 @@ pub(crate) fn schedule<T: AsRef<[u8]>>(
 /// immediately, then each paced chunk is sent and slept toward its slice of the budget
 /// (sub-`sleep_floor` waits are skipped). A `send` error aborts the frame and propagates —
 /// the native plane bails the session, GameStream stops the stream.
+/// Packet-index ranges of one group: at most `max_count` packets AND (past the first) at most
+/// `max_bytes`. With `max_bytes == usize::MAX` this is exactly `packets.chunks(max_count)` —
+/// the pre-profile schedule.
+fn group_ranges<T: AsRef<[u8]>>(
+    packets: &[T],
+    max_count: usize,
+    max_bytes: usize,
+) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(packets.len() / max_count.max(1) + 1);
+    let (mut s, mut i) = (0usize, 0usize);
+    while i < packets.len() {
+        if i > s
+            && (i - s >= max_count
+                || (s..i).map(|k| packets[k].as_ref().len()).sum::<usize>()
+                    + packets[i].as_ref().len()
+                    > max_bytes)
+        {
+            out.push((s, i));
+            s = i;
+        }
+        i += 1;
+    }
+    if s < packets.len() {
+        out.push((s, packets.len()));
+    }
+    out
+}
+
+/// Burst, then sleep each overflow chunk toward its slice of the budget
+/// (sub-`sleep_floor` waits skipped). With a `clock` the burst's groups wait on it instead of
+/// leaving at line rate ([`DeliveryProfile::Capped`]); `cfg.group_bytes` bounds a group's
+/// bytes ([`DeliveryProfile::Smooth`]). A `send` error aborts the frame — native bails the
+/// session, GameStream stops the stream.
 pub(crate) fn pace_frame<T: AsRef<[u8]>, E>(
     packets: &[T],
     budget: PaceBudget,
     cfg: &PaceCfg,
+    mut clock: Option<&mut GroupClock>,
     mut send: impl FnMut(&[T]) -> Result<(), E>,
 ) -> Result<PaceStat, E> {
     let start = Instant::now();
@@ -224,8 +422,16 @@ pub(crate) fn pace_frame<T: AsRef<[u8]>, E>(
         PaceBudget::Fixed(d) => d,
     };
     let sched = schedule(packets, cfg, budget_est);
-    for chunk in packets[..sched.burst_len].chunks(sched.chunk) {
-        send(chunk)?;
+    for (s, e) in group_ranges(&packets[..sched.burst_len], sched.chunk, cfg.group_bytes) {
+        let group = &packets[s..e];
+        if let Some(clock) = clock.as_deref_mut() {
+            let bytes: usize = group.iter().map(|p| p.as_ref().len()).sum();
+            let ahead = clock.wait(bytes, Instant::now());
+            if ahead >= cfg.sleep_floor {
+                std::thread::sleep(ahead);
+            }
+        }
+        send(group)?;
     }
     let paced = sched.burst_len < packets.len();
     if paced {
@@ -242,10 +448,14 @@ pub(crate) fn pace_frame<T: AsRef<[u8]>, E>(
                 .min(cap),
             PaceBudget::Fixed(d) => d,
         };
-        for (j, chunk) in packets[sched.burst_len..].chunks(sched.chunk).enumerate() {
-            send(chunk)?;
+        // Byte-bounded grouping (Smooth) re-counts the steps: the sleep schedule divides the
+        // budget across the GROUPS THAT ACTUALLY LEAVE, not the packet-count chunking.
+        let groups = group_ranges(&packets[sched.burst_len..], sched.chunk, cfg.group_bytes);
+        let steps = groups.len().max(1);
+        for (j, (s, e)) in groups.iter().enumerate() {
+            send(&packets[sched.burst_len + s..sched.burst_len + e])?;
             // Sleep toward this chunk's slice of the budget; skip sub-floor waits (jitter).
-            let target = pace_start + budget.mul_f64((j + 1) as f64 / sched.steps as f64);
+            let target = pace_start + budget.mul_f64((j + 1) as f64 / steps as f64);
             if let Some(ahead) = target.checked_duration_since(Instant::now()) {
                 if ahead >= cfg.sleep_floor {
                     std::thread::sleep(ahead);
@@ -315,6 +525,7 @@ mod tests {
             burst_bytes: Some(burst_cap),
             chunk: ChunkPolicy::Fixed(16),
             sleep_floor: Duration::from_micros(500),
+            group_bytes: usize::MAX,
         }
     }
 
@@ -327,6 +538,7 @@ mod tests {
                 max_steps: 12,
             },
             sleep_floor: Duration::from_micros(500),
+            group_bytes: usize::MAX,
         }
     }
 
@@ -416,6 +628,7 @@ mod tests {
             burst_bytes: Some(12_000),
             chunk: ChunkPolicy::Adaptive { base: 16, max: 64 },
             sleep_floor: Duration::from_micros(500),
+            group_bytes: usize::MAX,
         };
         // 210 × 1200 B: packets 0..=9 burst (cum hits 12 000 at #10), 200 overflow.
         let pkts = packets(210, 1200);
@@ -448,6 +661,7 @@ mod tests {
             &pkts,
             PaceBudget::Fixed(Duration::ZERO),
             &native_cfg(10 * 1024),
+            None,
             |chunk| {
                 seen.push(chunk.len());
                 Ok::<(), std::io::Error>(())
@@ -464,6 +678,7 @@ mod tests {
             &pkts,
             PaceBudget::Fixed(Duration::ZERO),
             &native_cfg(128 * 1024),
+            None,
             |chunk| {
                 seen.push(chunk.len());
                 Ok::<(), std::io::Error>(())
@@ -484,7 +699,9 @@ mod tests {
                 burst_bytes: Some(12_000),
                 chunk: ChunkPolicy::Adaptive { base: 16, max: 64 },
                 sleep_floor: Duration::from_micros(500),
+                group_bytes: usize::MAX,
             },
+            None,
             |chunk| {
                 seen.push(chunk.len());
                 Ok::<(), std::io::Error>(())
@@ -501,6 +718,7 @@ mod tests {
             &pkts,
             PaceBudget::Fixed(Duration::ZERO),
             &gs_cfg(),
+            None,
             |chunk| {
                 seen.push(chunk.len());
                 Ok::<(), std::io::Error>(())
@@ -519,6 +737,7 @@ mod tests {
             &pkts,
             PaceBudget::Fixed(Duration::ZERO),
             &gs_cfg(),
+            None,
             |_chunk| {
                 calls += 1;
                 if calls == 2 {
@@ -563,6 +782,7 @@ mod tests {
             burst_bytes: Some(12_000),
             chunk: ChunkPolicy::Adaptive { base: 16, max: 64 },
             sleep_floor: Duration::from_micros(500),
+            group_bytes: usize::MAX,
         };
         // 210 × 1200 B: 10 burst, 200 overflow (the adaptive test's canonical frame).
         let pkts = packets(210, 1200);
@@ -578,6 +798,7 @@ mod tests {
                 cap: Duration::ZERO,
             },
             &cfg,
+            None,
             |chunk| {
                 seen.push(chunk.len());
                 Ok::<(), std::io::Error>(())
@@ -602,6 +823,7 @@ mod tests {
                 cap: Duration::from_micros(2_500),
             },
             &cfg,
+            None,
             |chunk| {
                 seen.push(chunk.len());
                 Ok::<(), std::io::Error>(())
@@ -628,6 +850,7 @@ mod tests {
                 cap: Duration::MAX,
             },
             &cfg,
+            None,
             |chunk| {
                 seen.push(chunk.len());
                 Ok::<(), std::io::Error>(())
@@ -693,5 +916,117 @@ mod tests {
         assert_eq!(percentile(&mut v, 0.5), 50);
         assert_eq!(percentile(&mut v, 0.99), 90);
         assert_eq!(percentile(&mut [], 0.5), 0);
+    }
+
+    /// The wire mapping and the profile's own arithmetic (paced delivery, v0.43.0).
+    #[test]
+    fn delivery_profile_wire_and_sizing() {
+        assert_eq!(DeliveryProfile::from_u8(0), DeliveryProfile::Burst);
+        assert_eq!(DeliveryProfile::from_u8(1), DeliveryProfile::Capped);
+        assert_eq!(DeliveryProfile::from_u8(2), DeliveryProfile::Smooth);
+        // Anything else maps to burst — an unknown future profile must not gate a session.
+        assert_eq!(DeliveryProfile::from_u8(7), DeliveryProfile::Burst);
+
+        // Burst/Capped keep the legacy allowance (quarter frame, floored 128 KiB); Smooth is
+        // one super-packet. The schedule's crossing rule bursts a small frame whole.
+        assert_eq!(DeliveryProfile::Burst.burst_bytes(1024 * 1024), 256 * 1024);
+        assert_eq!(DeliveryProfile::Burst.burst_bytes(100_000), 128 * 1024);
+        assert_eq!(DeliveryProfile::Capped.burst_bytes(1024 * 1024), 256 * 1024);
+        assert_eq!(DeliveryProfile::Smooth.burst_bytes(1024 * 1024), BURST_MIN);
+
+        // Only Capped runs a clock, floored a fifth under 1 GbE.
+        assert_eq!(DeliveryProfile::Burst.cap_bps(90_000_000), None);
+        assert_eq!(DeliveryProfile::Smooth.cap_bps(90_000_000), None);
+        assert_eq!(
+            DeliveryProfile::Capped.cap_bps(90_000_000),
+            Some(DeliveryProfile::CAP_FLOOR_BPS)
+        );
+        assert_eq!(
+            DeliveryProfile::Capped.cap_bps(9_000_000_000),
+            Some(9_000_000_000)
+        );
+    }
+
+    /// The burst clock carries ACROSS AUs: back-to-back frames cannot add up to a blast, and
+    /// a late frame is owed no catch-up (a past clock restarts at `now`).
+    #[test]
+    fn group_clock_carries_the_rate_across_groups() {
+        let t0 = Instant::now();
+        // 1 GB/s = 125 000 000 B/s → 125 ns per byte... use 1 Gbps: 8 ns/byte.
+        let mut c = GroupClock::new(1_000_000_000, t0);
+        // First 1000 bytes leave immediately (clock starts at now) but owe 8 µs.
+        assert_eq!(c.wait(1000, t0), Duration::ZERO);
+        // The next group right behind it owes the first's wire time.
+        let owed = c.wait(1000, t0);
+        assert_eq!(owed, Duration::from_nanos(8000));
+        // ...and a third owes 16 µs from t0 — the rate holds across groups.
+        let owed = c.wait(1000, t0);
+        assert_eq!(owed, Duration::from_nanos(16_000));
+        // After a stall the clock is in the past: no catch-up debt, immediate send.
+        let later = t0 + Duration::from_millis(50);
+        assert_eq!(c.wait(1000, later), Duration::ZERO);
+    }
+
+    /// Capped: the burst's groups wait on the clock instead of leaving at line rate.
+    /// Smooth: the allowance is one super-packet and no paced group outgrows it.
+    #[test]
+    fn profiles_shape_the_burst() {
+        // Capped at 1 Gbps: a 128 KiB burst leaves in ~1 ms of clocked waits, not instantly.
+        let pkts = packets(200, 1200); // 240 000 B
+        let mut pacing = Pacing::new(None);
+        pacing.update(1_000_000_000, DeliveryProfile::Capped);
+        let burst = pacing.burst_bytes(240_000);
+        assert_eq!(burst, 128 * 1024, "Capped keeps the legacy allowance");
+        let mut clock = pacing.clock.take().expect("Capped runs a clock");
+        let cfg = PaceCfg {
+            burst_bytes: Some(burst),
+            chunk: ChunkPolicy::Fixed(16),
+            sleep_floor: Duration::from_micros(500),
+            group_bytes: usize::MAX,
+        };
+        let start = Instant::now();
+        pace_frame(&pkts, PaceBudget::Fixed(Duration::ZERO), &cfg, Some(&mut clock), |c| {
+            Ok::<(), std::io::Error>(())
+        })
+        .unwrap();
+        let elapsed = start.elapsed();
+        // 128 KiB at 1 Gbps ≈ 1.05 ms of clock wait (minus the sub-floor skips).
+        assert!(
+            elapsed >= Duration::from_micros(700),
+            "clocked burst left too fast: {elapsed:?}"
+        );
+
+        // Smooth: 16 KiB allowance, and paced groups bounded to group_bytes.
+        let mut pacing = Pacing::new(None);
+        pacing.update(90_000_000, DeliveryProfile::Smooth);
+        assert_eq!(pacing.burst_bytes(240_000), BURST_MIN);
+        let gb = pacing.group_bytes();
+        assert_eq!(gb, BURST_MIN.max((90_000_000 / 16_000) as usize));
+        assert!(pacing.clock.is_none(), "Smooth runs no clock");
+        let cfg = PaceCfg {
+            burst_bytes: Some(BURST_MIN),
+            chunk: ChunkPolicy::Fixed(64), // packet-count would allow 76 800 B groups…
+            sleep_floor: Duration::ZERO,
+            group_bytes: gb, // …the byte bound cuts them to ≤ 16 384
+        };
+        let mut seen: Vec<usize> = Vec::new();
+        pace_frame(
+            &pkts,
+            PaceBudget::Fixed(Duration::ZERO),
+            &cfg,
+            None,
+            |c: &[Vec<u8>]| {
+                seen.push(c.iter().map(|p| p.len()).sum::<usize>());
+                Ok::<(), std::io::Error>(())
+            },
+        )
+        .unwrap();
+        // Every group — burst and paced alike — respects the byte bound (the first packet of
+        // a group may exceed it alone, not here: 1200 B packets).
+        assert!(
+            seen.iter().all(|&b| b <= gb),
+            "a group outgrew the smooth bound: {seen:?}"
+        );
+        assert!(seen.len() > 200 / 14, "groups were not cut: {seen:?}");
     }
 }

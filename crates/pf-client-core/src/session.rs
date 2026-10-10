@@ -83,6 +83,9 @@ pub struct SessionParams {
     /// Share the clipboard with this host (the per-host `KnownHost::clipboard_sync`). The
     /// bridge additionally needs the host to advertise `HOST_CAP_CLIPBOARD`.
     pub clipboard: bool,
+    /// The delivery profile to ask the host for (`1` capped / `2` smooth), from the host
+    /// record via the resolved spec (paced delivery, v0.43.0). `None`/`0` = burst, as before.
+    pub delivery: Option<u8>,
     /// Decode + play the session's audio plane. `false` for the screen wall — N tiled
     /// sessions would otherwise open N output streams and mix into noise; the wall is
     /// video-only by design.
@@ -908,6 +911,12 @@ fn pump(
         // could not be answered until it returned: the console's takeover sat on "Canceling…"
         // with no session event to clear it.
         Some(stop.clone()),
+        // Paced delivery (v0.43.0): the per-host profile from the resolved spec. `0`/absent
+        // asks nothing (burst, as before); the host maps anything it doesn't know to burst.
+        params
+            .delivery
+            .filter(|p| *p > 0)
+            .map(|profile| yunhuan_core::quic::DeliveryAsk { profile, flags: 0 }),
     ) {
         Ok(c) => Arc::new(c),
         Err(e) => {

@@ -306,6 +306,9 @@ pub(crate) fn spawn_tile(
         pad_haptics: false,
         pad_speaker: "off".into(),
         clipboard: false,
+        // The wall's tiles stream as before (burst): paced delivery is a per-host setting
+        // the wall's ad-hoc targets don't carry.
+        delivery: None,
         audio: false,
         // No local cursor rendering in a wall tile — the host composites the pointer.
         cursor_forward: false,

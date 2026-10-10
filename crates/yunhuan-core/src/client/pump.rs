@@ -80,6 +80,7 @@ pub(super) async fn run_pump(args: WorkerArgs) {
         access_deadline_unix,
         access_tx,
         end_reject_code,
+        delivery,
         ..
     } = args;
     // Copies the pump needs after `negotiated` is handed over to `connect`.
@@ -191,6 +192,7 @@ pub(super) async fn run_pump(args: WorkerArgs) {
             ctrl_recv,
             clock_rtt_ns,
             mode_slot: mode_slot.clone(),
+            delivery,
             probe: probe.clone(),
             bitrate_ack: bitrate_ack.clone(),
             live_bitrate,

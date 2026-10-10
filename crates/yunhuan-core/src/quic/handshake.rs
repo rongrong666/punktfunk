@@ -1045,6 +1045,125 @@ impl Welcome {
     }
 }
 
+/// Extension tag `5` on `Start`: `[profile, flags]` — the delivery profile this client
+/// asks the host to stream under (`0` burst, `1` capped, `2` smooth) and what it wants
+/// besides (the upstream flag bits 0x01 host-facts / 0x02 probe-only belong to the network
+/// check, not ported here). A host that reads the tag answers it with
+/// [`DeliveryChanged`](super::control::DeliveryChanged), and that answer is the client's
+/// licence to send anything else about delivery; a host that skips it answers nothing and
+/// streams as it always has. Absent = asks nothing.
+pub const EXT_TAG_DELIVERY: u16 = 5;
+
+/// What a client asks about delivery on `Start` ([`EXT_TAG_DELIVERY`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeliveryAsk {
+    /// `0` burst, `1` capped, `2` smooth; the host maps anything else to burst.
+    pub profile: u8,
+    pub flags: u8,
+}
+
+impl DeliveryAsk {
+    pub fn encode(&self) -> [u8; 2] {
+        [self.profile, self.flags]
+    }
+
+    /// The ask in a decoded block; `None` when the tag is absent or empty. A one-byte
+    /// value asks for a profile and nothing else.
+    pub fn from_ext(entries: &[(u16, &[u8])]) -> Option<DeliveryAsk> {
+        let (_, v) = entries.iter().find(|(tag, _)| *tag == EXT_TAG_DELIVERY)?;
+        Some(DeliveryAsk {
+            profile: *v.first()?,
+            flags: v.get(1).copied().unwrap_or(0),
+        })
+    }
+}
+
+/// Largest extension block on the wire, its `ext_len` header included. The block is read
+/// before the peer is trusted, so this bounds what one message makes the other side hold.
+pub const EXT_MAX_BYTES: usize = 4096;
+
+/// Most entries in one block. Tags are unique, so this only bounds a flood of zero-length
+/// entries inside [`EXT_MAX_BYTES`].
+pub const EXT_MAX_ENTRIES: usize = 64;
+
+/// Encode `ext_len u16 || (tag u16 || len u16 || value)*`, the block that follows the
+/// frozen positional layout. `Err` on a repeated tag, a value past `u16::MAX`, or a block
+/// past [`EXT_MAX_BYTES`] / [`EXT_MAX_ENTRIES`] — the rules [`decode_ext_block`] enforces,
+/// so a peer never emits what the other side would reject.
+pub fn encode_ext_block(entries: &[(u16, &[u8])]) -> Result<Vec<u8>> {
+    let bad = || PunktfunkError::InvalidArg("bad handshake extension");
+    let dup = || PunktfunkError::InvalidArg("duplicate handshake extension tag");
+    if entries.len() > EXT_MAX_ENTRIES {
+        return Err(bad());
+    }
+    let mut b = vec![0u8, 0u8];
+    for (i, (tag, value)) in entries.iter().enumerate() {
+        if entries[..i].iter().any(|(seen, _)| seen == tag) {
+            return Err(dup());
+        }
+        let len = u16::try_from(value.len()).map_err(|_| bad())?;
+        b.extend_from_slice(&tag.to_le_bytes());
+        b.extend_from_slice(&len.to_le_bytes());
+        b.extend_from_slice(value);
+    }
+    if b.len() > EXT_MAX_BYTES {
+        return Err(bad());
+    }
+    let len = (b.len() - 2) as u16;
+    b[0..2].copy_from_slice(&len.to_le_bytes());
+    Ok(b)
+}
+
+/// Parse a block written by [`encode_ext_block`]. An unknown tag comes back untouched for
+/// the caller to skip, never an error — that is what lets a newer peer talk to an older
+/// one. `Err` on a truncated or oversized block or a repeated tag: the handshake fails
+/// closed rather than act on half of what the peer meant.
+pub fn decode_ext_block(b: &[u8]) -> Result<Vec<(u16, &[u8])>> {
+    let bad = || PunktfunkError::InvalidArg("bad handshake extension");
+    let dup = || PunktfunkError::InvalidArg("duplicate handshake extension tag");
+    let len = b
+        .get(0..2)
+        .map(|s| u16::from_le_bytes(s.try_into().unwrap()) as usize)
+        .ok_or_else(bad)?;
+    if len + 2 > EXT_MAX_BYTES {
+        return Err(bad());
+    }
+    let mut rest = b.get(2..2 + len).ok_or_else(bad)?;
+    let mut out: Vec<(u16, &[u8])> = Vec::new();
+    while !rest.is_empty() {
+        let head = rest.get(0..4).ok_or_else(bad)?;
+        let tag = u16::from_le_bytes([head[0], head[1]]);
+        let value_len = u16::from_le_bytes([head[2], head[3]]) as usize;
+        // Bounds-checked before the split: a length a peer made up must not slice.
+        let value = rest.get(4..4 + value_len).ok_or_else(bad)?;
+        if out.len() == EXT_MAX_ENTRIES {
+            return Err(bad());
+        }
+        if out.iter().any(|&(seen, _)| seen == tag) {
+            return Err(dup());
+        }
+        out.push((tag, value));
+        rest = &rest[4 + value_len..];
+    }
+    Ok(out)
+}
+
+/// The extension entries a client appends to its `Start`: currently just the delivery ask.
+///
+/// Empty toward a host without [`HOST_CAP2_EXT`](super::HOST_CAP2_EXT): that host reads
+/// `Start`'s six frozen bytes and nothing else, so it never learns the ask — today's
+/// behaviour, reached by never being told.
+pub(crate) fn start_ext(host_caps2: u8, delivery: &[u8]) -> Vec<(u16, &[u8])> {
+    if host_caps2 & super::HOST_CAP2_EXT == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<(u16, &[u8])> = Vec::with_capacity(1);
+    if !delivery.is_empty() {
+        out.push((EXT_TAG_DELIVERY, delivery));
+    }
+    out
+}
+
 impl Start {
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::with_capacity(6);
@@ -1060,6 +1179,24 @@ impl Start {
         Ok(Start {
             client_udp_port: u16::from_le_bytes([b[4], b[5]]),
         })
+    }
+
+    /// Start plus a tagged extension block at its fixed 6 bytes. The client sends one only
+    /// after a Welcome carrying [`HOST_CAP2_EXT`](super::HOST_CAP2_EXT); Hello is frozen, so
+    /// this is where a client-side extension rides.
+    pub fn encode_ext(&self, entries: &[(u16, &[u8])]) -> Result<Vec<u8>> {
+        let mut b = self.encode();
+        b.extend_from_slice(&encode_ext_block(entries)?);
+        Ok(b)
+    }
+
+    /// Entries a client appended to this Start; empty when it sent none. Call after
+    /// [`Start::decode`] has accepted the prefix.
+    pub fn decode_ext(b: &[u8]) -> Result<Vec<(u16, &[u8])>> {
+        if b.len() <= 6 {
+            return Ok(Vec::new());
+        }
+        decode_ext_block(&b[6..])
     }
 }
 
@@ -2648,6 +2785,46 @@ mod tests {
         old_named.set_host_name("客厅主机");
         let onenc = old_named.encode();
         assert_eq!(Welcome::decode(&onenc).unwrap().host_caps2, 0);
+    }
+
+    /// The `Start` extension block: round-trip, bounds, and the duplicate-tag refusal — plus
+    /// the gating that keeps a pre-EXT host on exactly the six frozen bytes it knows.
+    #[test]
+    fn start_delivery_ext_round_trips_and_stays_gated() {
+        let start = Start {
+            client_udp_port: 42,
+        };
+        // No ext → the wire is the frozen 6 bytes, and decode_ext reads empty.
+        assert_eq!(start.encode().len(), 6);
+        assert!(Start::decode_ext(&start.encode()).unwrap().is_empty());
+
+        let ask = DeliveryAsk {
+            profile: 2,
+            flags: 0,
+        };
+        let ask_bytes = ask.encode();
+        let entries = start_ext(HOST_CAP2_EXT, &ask_bytes);
+        assert_eq!(entries.len(), 1);
+        let wire = start.encode_ext(&entries).unwrap();
+        assert_eq!(Start::decode(&wire).unwrap(), start, "prefix decodes as before");
+        let got = Start::decode_ext(&wire).unwrap();
+        assert_eq!(DeliveryAsk::from_ext(&got), Some(ask));
+
+        // A host WITHOUT HOST_CAP2_EXT gets no block at all — it reads six bytes and streams
+        // as it always has.
+        assert!(start_ext(0, &ask_bytes).is_empty());
+        assert!(start_ext(HOST_CAP2_REPEAT_MARK, &ask_bytes).is_empty());
+
+        // An empty ask (profile 0 rides as a present tag; absent means "asks nothing").
+        assert!(start_ext(HOST_CAP2_EXT, &[]).is_empty());
+
+        // A repeated tag fails closed.
+        let dup = [EXT_TAG_DELIVERY, EXT_TAG_DELIVERY];
+        let vals: [&[u8]; 2] = [&[1u8], &[2u8]];
+        let bad: Vec<(u16, &[u8])> = dup.iter().copied().zip(vals).collect();
+        assert!(encode_ext_block(&bad).is_err());
+        // A truncated block is an error, never a partial read.
+        assert!(decode_ext_block(&wire[6..wire.len() - 1]).is_err());
     }
 }
 

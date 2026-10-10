@@ -97,6 +97,10 @@ pub struct ConnectPlan {
     /// lives on the record rather than in a profile, and the spawner resolves it once here
     /// instead of the renderer looking it up again.
     pub clipboard: bool,
+    /// The delivery profile to ask this host for (`1` capped / `2` smooth; `None` = burst,
+    /// unchanged) — the host record's per-host paced-delivery setting (v0.43.0), resolved
+    /// here for the same reason as `clipboard`.
+    pub delivery: Option<u8>,
     /// Explicit WG relay loopback pair for this launch: a batch spawner (the screen wall)
     /// allocates one pair per tile up front via [`alloc_relay_pair`], closing the bind-race
     /// between the probe in `free_relay_ports` and each child's own bind. `None` = probe at
@@ -125,6 +129,7 @@ impl ConnectPlan {
             connect_timeout_secs: None,
             tofu: false,
             clipboard: host.clipboard_sync,
+            delivery: host.delivery,
             wg_relay_ports: None,
         }
     }
@@ -212,6 +217,7 @@ impl ConnectPlan {
             connect_timeout_secs: None,
             tofu: false,
             clipboard: host.clipboard_sync,
+            delivery: host.delivery,
             wg_relay_ports: None,
         }
     }
@@ -223,6 +229,7 @@ impl ConnectPlan {
             settings: self.settings.clone(),
             clipboard,
             profile: self.profile.as_ref().map(|p| p.name.clone()),
+            delivery: self.delivery,
         }
     }
 
@@ -593,6 +600,11 @@ pub struct ResolvedSpec {
     /// The profile's name, for the stats overlay. `None` = the global defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The delivery profile this session asks the host for (`1` capped / `2` smooth);
+    /// `None`/absent = burst, exactly the pre-0.43 behavior (paced delivery, v0.43.0 —
+    /// k3 and other spawners read this straight from the spec JSON).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<u8>,
 }
 
 impl ResolvedSpec {
@@ -966,6 +978,7 @@ mod tests {
             connect_timeout_secs: None,
             tofu: false,
             clipboard: false,
+            delivery: None,
             wg_relay_ports: None,
         };
         assert_eq!(
@@ -1022,6 +1035,7 @@ mod tests {
             connect_timeout_secs: None,
             tofu: false,
             clipboard: false,
+            delivery: None,
             wg_relay_ports: Some((9777, 9778)),
         };
         let args = plan.session_args();
@@ -1150,17 +1164,21 @@ mod tests {
             },
             clipboard: true,
             profile: Some("Work".into()),
+            delivery: Some(2),
         };
         let json = serde_json::to_string(&spec).unwrap();
         assert_eq!(serde_json::from_str::<ResolvedSpec>(&json).unwrap(), spec);
+        assert!(json.contains("\"delivery\":2"));
 
         // A spec without a profile is the defaults, and the key is simply absent.
         let plain = ResolvedSpec {
             profile: None,
+            delivery: None,
             ..spec.clone()
         };
         let json = serde_json::to_string(&plain).unwrap();
         assert!(!json.contains("profile"));
+        assert!(!json.contains("delivery"));
         assert_eq!(serde_json::from_str::<ResolvedSpec>(&json).unwrap(), plain);
     }
 

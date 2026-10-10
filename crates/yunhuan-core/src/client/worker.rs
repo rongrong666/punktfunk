@@ -43,6 +43,14 @@ pub(crate) struct WorkerArgs {
     /// dial loop re-dials a silent host within it, so a host still resuming from Wake-on-LAN
     /// is caught the moment its network comes back instead of failing on the first attempt.
     pub(crate) connect_timeout: std::time::Duration,
+    /// The delivery profile this dial asks the host for ([`crate::quic::DeliveryAsk`], from
+    /// the host's stored record); `None` = asks nothing and streams as before. Rides `Start`'s
+    /// extension block only toward a host advertising [`crate::quic::HOST_CAP2_EXT`].
+    pub(crate) delivery_ask: Option<crate::quic::DeliveryAsk>,
+    /// The host's latest delivery answer ([`crate::quic::DeliveryChanged`]); `None` until one
+    /// arrives, which only a host that read the `Start` tag ever sends. Surfaced via
+    /// [`NativeClient::delivery`].
+    pub(crate) delivery: Arc<Mutex<Option<crate::quic::DeliveryChanged>>>,
     pub(crate) frames: Arc<FrameChannel>,
     pub(crate) audio_tx: SyncSender<AudioPacket>,
     pub(crate) rumble_tx: SyncSender<RumbleUpdate>,

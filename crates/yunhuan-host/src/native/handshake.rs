@@ -491,6 +491,9 @@ pub(super) async fn negotiate(
     std::net::UdpSocket,
     bool,
     Start,
+    // The client's delivery-profile ask (`Start` extension tag 5), answered by the control
+    // task once it runs.
+    Option<yunhuan_core::quic::DeliveryAsk>,
     Option<crate::vdisplay::Compositor>,
     // This session's resolved gamescope sub-mode — carried to the data plane as a value rather
     // than published to process env, where a concurrent connect could overwrite it.
@@ -1152,8 +1155,9 @@ pub(super) async fn negotiate(
         host_name_len: 0,
         // This host marks its idle-keepalive re-encodes with USER_FLAG_REPEAT (ABR overhaul
         // RFC §4.1) — the bit is what lets the client's ABR trust an unflagged AU as new
-        // content.
-        host_caps2: yunhuan_core::quic::HOST_CAP2_REPEAT_MARK,
+        // content. HOST_CAP2_EXT: this host reads `Start`'s extension block (the delivery
+        // profile ask rides it).
+        host_caps2: yunhuan_core::quic::HOST_CAP2_REPEAT_MARK | yunhuan_core::quic::HOST_CAP2_EXT,
     };
     // The display name this host presents (`YUNHUAN_HOST_NAME`, else the machine hostname) —
     // the channel a manually-added / WireGuard-only host's name reaches the client's saved-hosts
@@ -1240,8 +1244,16 @@ pub(super) async fn negotiate(
     #[cfg(not(target_os = "windows"))]
     let _ = (quit, stop);
 
+    let start_msg = io::read_msg(recv).await?;
     let start =
-        Start::decode(&io::read_msg(recv).await?).map_err(|e| anyhow!("Start decode: {e:?}"))?;
+        Start::decode(&start_msg).map_err(|e| anyhow!("Start decode: {e:?}"))?;
+    // The block the client appended, decoded once. A bad block fails the handshake
+    // (`decode_ext`'s rule), an unknown tag is skipped, and absence says nothing.
+    let start_ext =
+        Start::decode_ext(&start_msg).map_err(|e| anyhow!("Start extensions: {e:?}"))?;
+    // The delivery profile the client asks this session to stream under (paced delivery,
+    // v0.43.0); answered by the control task once it runs.
+    let delivery_ask = yunhuan_core::quic::DeliveryAsk::from_ext(&start_ext);
     bringup.mark("start");
     // The wire-MTU watch (`wire_mtu::spawn_watch`) is spawned by `serve_session` after the
     // control-task channels exist — it now also DRIVES the mid-session shard renegotiation
@@ -1253,6 +1265,7 @@ pub(super) async fn negotiate(
         data_sock,
         direct,
         start,
+        delivery_ask,
         compositor,
         gamescope_route,
         prep,

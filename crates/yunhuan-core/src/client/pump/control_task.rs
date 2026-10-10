@@ -13,6 +13,9 @@ pub(super) struct ControlTask {
     /// `None` = no connect-time skew handshake (old host) — clock re-sync stays off.
     pub(super) clock_rtt_ns: Option<u64>,
     pub(super) mode_slot: Arc<Mutex<Mode>>,
+    /// The host's delivery answers ([`crate::quic::DeliveryChanged`]) land here;
+    /// [`NativeClient::delivery`](crate::NativeClient::delivery) reads them.
+    pub(super) delivery: Arc<Mutex<Option<crate::quic::DeliveryChanged>>>,
     pub(super) probe: Arc<Mutex<ProbeState>>,
     /// The latest host `BitrateChanged` ack, drained by the pump's ABR on its report tick.
     pub(super) bitrate_ack: Arc<Mutex<Option<u32>>>,
@@ -61,6 +64,7 @@ impl ControlTask {
             mut ctrl_recv,
             clock_rtt_ns,
             mode_slot,
+            delivery,
             probe,
             bitrate_ack,
             live_bitrate,
@@ -200,6 +204,15 @@ impl ControlTask {
                             live_bitrate.store(ack.bitrate_kbps, Ordering::Relaxed);
                         }
                         *bitrate_ack.lock().unwrap() = Some(ack.bitrate_kbps);
+                    } else if let Ok(chg) = crate::quic::DeliveryChanged::decode(&msg) {
+                        // The host read our `Start` delivery tag (or a mid-session
+                        // `SetDelivery`): this is the profile the session now streams under.
+                        tracing::info!(
+                            profile = chg.profile,
+                            forced = chg.forced,
+                            "host set the delivery profile"
+                        );
+                        *delivery.lock().unwrap() = Some(chg);
                     } else if let Ok(gap) = crate::quic::PipelineGap::decode(&msg) {
                         // The host rebuilt its capture ring + encoder in place and nothing flowed
                         // while it did. Park it for the pump, which discards the report window in

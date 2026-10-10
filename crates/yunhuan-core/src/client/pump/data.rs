@@ -894,6 +894,7 @@ mod tests {
                     height: 1080,
                     refresh_hz: 60,
                 })),
+                delivery: Arc::new(Mutex::new(None)),
                 probe: Arc::new(Mutex::new(ProbeState::default())),
                 bitrate_ack: Arc::new(Mutex::new(None)),
                 live_bitrate: Arc::new(AtomicU32::new(0)),

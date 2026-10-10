@@ -1416,7 +1416,18 @@ async fn serve_session(
         });
     }
 
-    let (hello, welcome, udp_port, data_sock, direct, start, compositor, gamescope_route, prep) =
+    let (
+        hello,
+        welcome,
+        udp_port,
+        data_sock,
+        direct,
+        start,
+        delivery_ask,
+        compositor,
+        gamescope_route,
+        prep,
+    ) =
         tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
             handshake::negotiate(
@@ -1510,6 +1521,10 @@ async fn serve_session(
     // evidence (a refusal without the score left a 23-minute floor-pinned field session with no
     // trace of why).
     let cadence_behind_score = Arc::new(AtomicU32::new(0));
+    // Paced delivery (v0.43.0): the profile this session streams under, `DeliveryProfile as
+    // u8`. Seeded `0` (burst); the control task stores the resolution of the client's `Start`
+    // delivery tag (and every mid-session `SetDelivery`), the send thread reads it per AU.
+    let delivery = Arc::new(AtomicU8::new(0));
     let (probe_tx, probe_rx) = std::sync::mpsc::channel::<ProbeRequest>();
     let (probe_result_tx, probe_result_rx) = tokio::sync::mpsc::unbounded_channel::<ProbeResult>();
     // Mode-switch outcome, data plane → control task (same pattern as `probe_result_tx`): the accept
@@ -1660,6 +1675,8 @@ async fn serve_session(
         clip,
         session_grants.clone(),
         access_rx,
+        delivery.clone(),
+        delivery_ask,
     ));
     // The access lifecycle task (WP3): owns the session's expiry deadline and folds every watch
     // edit into the live mask. Only sessions with a fingerprint have a record to watch; dropping
@@ -2233,6 +2250,7 @@ async fn serve_session(
                         encoder_ceiling_kbps,
                         cadence_degraded,
                         cadence_behind_score,
+                        delivery: delivery.clone(),
                         bitrate_auto,
                         bit_depth,
                         chroma,

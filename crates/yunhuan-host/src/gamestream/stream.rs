@@ -1077,6 +1077,9 @@ fn spawn_sender(
                     max_steps: 12,
                 },
                 sleep_floor: Duration::from_micros(500),
+                // The GameStream plane predates the delivery profiles; Moonlight clients
+                // have no ask. (The profile plumbing is the native plane's.)
+                group_bytes: usize::MAX,
             };
             let mut sent: u64 = 0;
             let mut dropped: u64 = 0;
@@ -1090,6 +1093,7 @@ fn spawn_sender(
                     &batch,
                     crate::send_pacing::PaceBudget::Fixed(budget),
                     &cfg,
+                    None, // no GroupClock — Capped is a native-plane profile
                     |chunk| {
                         sendmmsg_all(&sock, chunk)?;
                         sent += chunk.len() as u64;

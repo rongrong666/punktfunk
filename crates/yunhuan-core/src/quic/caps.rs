@@ -222,6 +222,14 @@ pub const HOST_CAP_AUDIO_HIRES: u8 = 0x80;
 /// legacy window arithmetic.
 pub const HOST_CAP2_REPEAT_MARK: u8 = 0x01;
 
+/// [`Welcome::host_caps2`](crate::quic::Welcome::host_caps2) bit: the host reads a tagged
+/// extension block appended to `Start` (see [`Start::encode_ext`](crate::quic::Start::encode_ext))
+/// — currently the delivery-profile ask ([`EXT_TAG_DELIVERY`](crate::quic::EXT_TAG_DELIVERY)).
+/// A client appends the block ONLY toward a host advertising this bit; a host without it reads
+/// `Start`'s six frozen bytes and nothing else, so an unadvertised block would be invisible.
+/// (`0x02` is upstream's HOST_CAP2_TOUCH — reserved here so the bit numbers stay parallel.)
+pub const HOST_CAP2_EXT: u8 = 0x04;
+
 /// [`Hello::video_codecs`] bit: the client can decode H.264 / AVC. The GPU-less **software**
 /// encode path (openh264) emits H.264, so a client that wants to stream from a software host MUST
 /// advertise this.

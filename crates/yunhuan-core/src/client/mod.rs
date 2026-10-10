@@ -306,6 +306,9 @@ pub struct NativeClient {
     /// The host's management-API port ([`crate::quic::Welcome::mgmt_port`]), or `0` when the host
     /// did not advertise one — see [`NativeClient::mgmt_port`].
     pub mgmt_port: u16,
+    /// The host's latest delivery answer ([`crate::quic::DeliveryChanged`]) — see
+    /// [`NativeClient::delivery`].
+    delivery: Arc<Mutex<Option<crate::quic::DeliveryChanged>>>,
     /// The host's advertised display name ([`crate::quic::Welcome::host_name`]), fixed-size;
     /// `host_name_len == 0` = none — see [`NativeClient::host_name`].
     pub host_name: [u8; 64],
@@ -769,6 +772,7 @@ impl NativeClient {
             identity,
             timeout,
             None,
+            None,
         )
     }
 
@@ -839,6 +843,11 @@ impl NativeClient {
         // the client's own `shutdown`, which the pump uses to mean "this connection died" and
         // whose end reason a caller-set flag would race. `None` = a connect nobody can cancel.
         cancel: Option<Arc<AtomicBool>>,
+        // The delivery profile this dial asks the host to stream under (from the host's
+        // stored record; `0` burst / `1` capped / `2` smooth). Rides the `Start` extension
+        // block toward a host advertising [`crate::quic::HOST_CAP2_EXT`]; `None` asks nothing
+        // and the session streams as it always has.
+        delivery: Option<crate::quic::DeliveryAsk>,
     ) -> Result<NativeClient> {
         let frame_chan = Arc::new(FrameChannel::new());
         let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel::<AudioPacket>(AUDIO_QUEUE);
@@ -867,6 +876,11 @@ impl NativeClient {
         let (access_tx, access_rx) =
             std::sync::mpsc::sync_channel::<crate::quic::AccessUpdate>(ACCESS_QUEUE);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Negotiated>>();
+        // The host's delivery answer slot ([`crate::quic::DeliveryChanged`]): the control task
+        // fills it, [`NativeClient::delivery`] reads it.
+        let delivery_slot: Arc<Mutex<Option<crate::quic::DeliveryChanged>>> =
+            Arc::new(Mutex::new(None));
+        let delivery_slot_w = delivery_slot.clone();
         let shutdown = Arc::new(AtomicBool::new(false));
         let end_reason = Arc::new(AtomicU8::new(PunktfunkEndReason::None as u8));
         let quit = Arc::new(AtomicBool::new(false));
@@ -957,6 +971,8 @@ impl NativeClient {
                     pin,
                     identity,
                     connect_timeout: timeout,
+                    delivery_ask: delivery,
+                    delivery: delivery_slot_w,
                     frames: frame_chan_w,
                     audio_tx,
                     rumble_tx,
@@ -1054,6 +1070,7 @@ impl NativeClient {
             pen_seq: AtomicU16::new(0),
             host_caps: negotiated.host_caps,
             host_caps2: negotiated.host_caps2,
+            delivery: delivery_slot,
             mgmt_port: negotiated.mgmt_port,
             host_name: negotiated.host_name,
             host_name_len: negotiated.host_name_len,
@@ -1752,6 +1769,14 @@ impl NativeClient {
     /// without [`crate::packet::USER_FLAG_REPEAT`] is genuinely new content.
     pub fn host_caps2(&self) -> u8 {
         self.host_caps2
+    }
+
+    /// The delivery profile this session actually streams under — the host's latest
+    /// [`crate::quic::DeliveryChanged`]. `None` until one arrives, which only a host that
+    /// answered the `Start` delivery tag ([`crate::quic::EXT_TAG_DELIVERY`]) ever sends —
+    /// its arrival is also the licence to send a mid-session [`crate::quic::SetDelivery`].
+    pub fn delivery(&self) -> Option<crate::quic::DeliveryChanged> {
+        *self.delivery.lock().unwrap()
     }
 
     /// The host's management-API port, from this session's [`crate::quic::Welcome`] — where its

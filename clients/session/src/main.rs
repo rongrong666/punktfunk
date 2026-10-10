@@ -291,6 +291,9 @@ mod session_main {
         settings: &trust::Settings,
         profile: Option<String>,
         clipboard_override: Option<bool>,
+        // Paced delivery (v0.43.0): the resolved spec carries the host's profile; `None` =
+        // resolve from the store below (the compat path), exactly like `clipboard_override`.
+        delivery_override: Option<u8>,
         addr: String,
         port: u16,
         pin: Option<[u8; 32]>,
@@ -308,13 +311,21 @@ mod session_main {
         // mode the spawner already resolved it; otherwise this looks it up itself, which is
         // the last store read the compat path still owes. `addr` is moved into the struct
         // below, so read it first.
+        // The record this address RESOLVES to, not "any record mentioning it": a retired
+        // duplicate must never be the one that hands a host the clipboard (or the delivery
+        // ask). Computed once — both fallbacks read it.
+        let lookup_addr = lookup.unwrap_or_else(|| (addr.clone(), port));
         let clipboard = clipboard_override.unwrap_or_else(|| {
-            // The record this address RESOLVES to, not "any record mentioning it": a retired
-            // duplicate must never be the one that hands a host the clipboard.
-            let (laddr, lport) = lookup.unwrap_or_else(|| (addr.clone(), port));
             trust::KnownHosts::load()
-                .find_by_addr(&laddr, lport)
+                .find_by_addr(&lookup_addr.0, lookup_addr.1)
                 .is_some_and(|h| h.clipboard_sync)
+        });
+        // The delivery profile: same rule, same lookup — `None`/unknown means burst.
+        let delivery = delivery_override.unwrap_or_else(|| {
+            trust::KnownHosts::load()
+                .find_by_addr(&lookup_addr.0, lookup_addr.1)
+                .and_then(|h| h.delivery)
+                .unwrap_or(0)
         });
         // Re-apply the shell-persisted forwarded-controller pin (stable `vid:pid:name`
         // key) to OUR gamepad service — the shells' in-process services can't reach this
@@ -471,6 +482,7 @@ mod session_main {
             pad_haptics: settings.pad_haptics,
             pad_speaker: settings.pad_speaker.clone(),
             clipboard,
+            delivery: Some(delivery).filter(|d| *d > 0),
             // Plain sessions play their audio plane; only the screen wall (its own
             // module, its own params) turns it off.
             audio: true,
@@ -1147,11 +1159,11 @@ mod session_main {
         // `--connect`, an old Decky script) the session resolves for itself through the SAME
         // helper, so the two modes cannot drift.
         let spec = arg_value("--resolved-spec").map(std::path::PathBuf::from);
-        let (settings, profile_name, clipboard_override) = match &spec {
+        let (settings, profile_name, clipboard_override, delivery_override) = match &spec {
             Some(path) => match pf_client_core::orchestrate::ResolvedSpec::read(path) {
                 Ok(s) => {
                     tracing::info!(path = %path.display(), "running from a resolved spec");
-                    (s.settings, s.profile, Some(s.clipboard))
+                    (s.settings, s.profile, Some(s.clipboard), s.delivery)
                 }
                 Err(e) => {
                     json_line("error", &format!("resolved spec: {e}"), None);
@@ -1161,7 +1173,7 @@ mod session_main {
             None => {
                 let (settings, profile) =
                     trust::effective_settings(&addr, port, profile_arg().as_deref());
-                (settings, profile.map(|p| p.name), None)
+                (settings, profile.map(|p| p.name), None, None)
             }
         };
         if let Some(name) = &profile_name {
@@ -1301,6 +1313,7 @@ mod session_main {
                     &settings,
                     profile_name,
                     clipboard_override,
+                    delivery_override,
                     dial_addr,
                     dial_port,
                     pin,

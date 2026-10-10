@@ -270,6 +270,11 @@ pub const MSG_SHARD_PAYLOAD_ACK: u8 = 0x09;
 /// and [`BitrateChanged`] already feed. Deliberately NOT in the 0x30 clock block — it carries a
 /// duration precisely so that no clock domain is involved.
 pub const MSG_PIPELINE_GAP: u8 = 0x0A;
+/// Type byte of [`SetDelivery`]. Matches upstream's numbering (0x0B is its DeliveryReport —
+/// the network-check telemetry, not ported).
+pub const MSG_SET_DELIVERY: u8 = 0x0D;
+/// Type byte of [`DeliveryChanged`].
+pub const MSG_DELIVERY_CHANGED: u8 = 0x0E;
 /// Type byte of [`ProbeRequest`].
 pub const MSG_PROBE_REQUEST: u8 = 0x20;
 /// Type byte of [`ProbeResult`].
@@ -492,6 +497,65 @@ impl PipelineGap {
         }
         Ok(PipelineGap {
             gap_ms: u32::from_le_bytes(b[5..9].try_into().unwrap()),
+        })
+    }
+}
+
+/// `client → host` mid-session: stream under this delivery profile (`0` burst, `1` capped,
+/// `2` smooth) from the next frame. Answered by [`DeliveryChanged`]. Sent only after the
+/// host answered the `Start` tag ([`EXT_TAG_DELIVERY`](super::EXT_TAG_DELIVERY)): an older
+/// host logs every type it does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetDelivery {
+    pub profile: u8,
+}
+
+/// `host → client`: the profile this session now streams under — once after a `Start` that
+/// carried the tag, and after every [`SetDelivery`]. `forced` = the host pins one for every
+/// session (`YUNHUAN_DELIVERY`) and the ask changed nothing. Its arrival is what tells the
+/// client the host reads delivery messages at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeliveryChanged {
+    pub profile: u8,
+    pub forced: bool,
+}
+
+impl SetDelivery {
+    pub fn encode(&self) -> Vec<u8> {
+        // magic[0..4] type[4] profile[5]
+        let mut b = Vec::with_capacity(6);
+        b.extend_from_slice(CTL_MAGIC);
+        b.push(MSG_SET_DELIVERY);
+        b.push(self.profile);
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Result<SetDelivery> {
+        if b.len() != 6 || &b[0..4] != CTL_MAGIC || b[4] != MSG_SET_DELIVERY {
+            return Err(PunktfunkError::InvalidArg("bad SetDelivery"));
+        }
+        Ok(SetDelivery { profile: b[5] })
+    }
+}
+
+impl DeliveryChanged {
+    pub fn encode(&self) -> Vec<u8> {
+        // magic[0..4] type[4] profile[5] forced[6]
+        let mut b = Vec::with_capacity(7);
+        b.extend_from_slice(CTL_MAGIC);
+        b.push(MSG_DELIVERY_CHANGED);
+        b.push(self.profile);
+        b.push(self.forced as u8);
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Result<DeliveryChanged> {
+        if b.len() != 7 || &b[0..4] != CTL_MAGIC || b[4] != MSG_DELIVERY_CHANGED {
+            return Err(PunktfunkError::InvalidArg("bad DeliveryChanged"));
+        }
+        Ok(DeliveryChanged {
+            profile: b[5],
+            forced: b[6] != 0,
         })
     }
 }
@@ -1700,5 +1764,30 @@ mod tests {
         assert!(CursorRenderMode::decode(&bytes).is_err());
         assert!(AccessUpdate::decode(&[bytes.as_slice(), &[0]].concat()).is_err());
         assert!(AccessUpdate::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    /// The delivery pair: exact-length, like every type here.
+    #[test]
+    fn delivery_messages_keep_their_wire_bytes() {
+        let set = SetDelivery { profile: 2 }.encode();
+        assert_eq!(set.len(), 6);
+        assert_eq!(set[4], MSG_SET_DELIVERY);
+        assert_eq!(SetDelivery::decode(&set).unwrap().profile, 2);
+        assert!(SetDelivery::decode(&set[..5]).is_err());
+
+        let changed = DeliveryChanged {
+            profile: 1,
+            forced: true,
+        }
+        .encode();
+        assert_eq!(changed.len(), 7);
+        assert_eq!(changed[4], MSG_DELIVERY_CHANGED);
+        let back = DeliveryChanged::decode(&changed).unwrap();
+        assert_eq!(back.profile, 1);
+        assert!(back.forced);
+        // The two types never cross-decode, and a tail byte is rejected.
+        assert!(SetDelivery::decode(&changed).is_err());
+        assert!(DeliveryChanged::decode(&set).is_err());
+        assert!(DeliveryChanged::decode(&[changed.as_slice(), &[0]].concat()).is_err());
     }
 }

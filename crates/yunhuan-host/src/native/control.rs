@@ -9,6 +9,27 @@ use super::*;
 use pf_clipboard::ClipCoordCmd;
 use yunhuan_core::quic::{ClipControl, ClipOffer, ClipState};
 
+/// The profile this session streams under from the next frame: the client's ask, unless
+/// `YUNHUAN_DELIVERY` pins one for every session. Stored for the send loop and answered.
+fn apply_delivery(
+    delivery: &std::sync::atomic::AtomicU8,
+    asked: u8,
+) -> yunhuan_core::quic::DeliveryChanged {
+    let forced = crate::send_pacing::forced_delivery();
+    let profile = forced.unwrap_or_else(|| crate::send_pacing::DeliveryProfile::from_u8(asked));
+    delivery.store(profile as u8, Ordering::Relaxed);
+    tracing::info!(
+        asked,
+        profile = ?profile,
+        forced = forced.is_some(),
+        "delivery profile set"
+    );
+    yunhuan_core::quic::DeliveryChanged {
+        profile: profile as u8,
+        forced: forced.is_some(),
+    }
+}
+
 /// Run the control task for one live session. Owns the control streams (`serve_session` hands them
 /// off after negotiation) plus every channel end that bridges to the data-plane thread, and the
 /// [`pf_clipboard::ClipCoord`] handle bridging to the clipboard coordinator. Returns when the
@@ -64,6 +85,10 @@ pub(super) async fn run(
     // `AccessUpdate`s from the session's deadline/watch task (expiry warnings + mid-session
     // grant edits) — this task is the control stream's sole writer, so they cross here.
     mut access_rx: tokio::sync::mpsc::UnboundedReceiver<yunhuan_core::quic::AccessUpdate>,
+    // Paced delivery (v0.43.0): the profile slot the send thread reads per AU, and the
+    // client's `Start`-tag ask to answer once this task runs (`None` = asked nothing).
+    delivery: Arc<AtomicU8>,
+    delivery_ask: Option<yunhuan_core::quic::DeliveryAsk>,
 ) {
     let pf_clipboard::ClipCoord {
         available: clip_available,
@@ -98,6 +123,15 @@ pub(super) async fn run(
     // result / reconfigure / clip offer, so the read future is dropped routinely. `io::read_msg`
     // would lose the partial frame and misalign the stream for the rest of the session.
     let mut ctrl_reader = io::MsgReader::new(ctrl_recv);
+    // Answer the `Start` delivery tag: what this session streams under from the first frame.
+    // The answer is also how the client learns this host reads delivery messages at all (an
+    // older host answers nothing, and the client never sends a `SetDelivery`).
+    if let Some(ask) = delivery_ask {
+        let ack = apply_delivery(&delivery, ask.profile);
+        if io::write_msg(&mut ctrl_send, &ack.encode()).await.is_err() {
+            return;
+        }
+    }
     loop {
         tokio::select! {
             msg = ctrl_reader.read_msg() => {
@@ -187,6 +221,14 @@ pub(super) async fn run(
                                 "adaptive FEC adjusted"
                             );
                         }
+                    }
+                } else if let Ok(req) = yunhuan_core::quic::SetDelivery::decode(&msg) {
+                    // Mid-session delivery-profile move (paced delivery): the client sends
+                    // this only after the `Start` tag was answered, so a decode hit here is
+                    // always a real ask.
+                    let ack = apply_delivery(&delivery, req.profile);
+                    if io::write_msg(&mut ctrl_send, &ack.encode()).await.is_err() {
+                        break;
                     }
                 } else if let Ok(req) = SetBitrate::decode(&msg) {
                     // Mid-stream bitrate renegotiation (adaptive bitrate): clamp exactly like

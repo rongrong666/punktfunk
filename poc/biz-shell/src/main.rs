@@ -184,6 +184,9 @@ fn connect(host: &BizHost, bin: &std::path::Path, fullscreen: bool, timeout: Opt
         // 与推荐默认一致：共享剪贴板两端默认开（主机端未设 YUNHUAN_CLIPBOARD 时为文本级）。
         clipboard: true,
         profile: None,
+        // 发送整形（paced delivery，v0.43.0）：出厂默认不整形（burst，行为与之前一致）；
+        // 跨运营商/突发丢包链路可按主机写 Some(1)=Capped 或 Some(2)=Smooth。
+        delivery: None,
     };
     let spec_path = match spec.write_temp() {
         Ok(p) => p,

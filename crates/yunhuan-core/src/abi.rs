@@ -2735,6 +2735,9 @@ unsafe fn connect_ex_impl(
             // nothing to poll a flag from. An `ex` variant can take one when an ABI embedder
             // grows a cancelable connect screen.
             None,
+            // No delivery-profile ask in the C ABI either: ABI clients stream as before
+            // (burst) until an `ex` variant carries one.
+            None,
         ) {
             Ok(c) => {
                 if !observed_sha256_out.is_null() {
