@@ -3680,7 +3680,7 @@ fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>) -> St
     if p.e2e_p50_ms > 0.0 {
         lines.push(format!("延迟 {:.1} ms", p.e2e_p50_ms));
     }
-    lines.push(format!("码率 {:.0} Mb/s", s.mbps));
+    lines.push(format!("码率 {:.0} Mbps", s.mbps));
     if s.lost > 0 {
         lines.push(format!("丢包 {}", s.lost));
     }
@@ -4376,7 +4376,7 @@ mod tests {
         let (s, p) = sample();
         assert_eq!(
             compact_osd_text(&s, &p, None),
-            "帧率 120\n延迟 6.4 ms\n码率 24 Mb/s\n丢包 3"
+            "帧率 120\n延迟 6.4 ms\n码率 24 Mbps\n丢包 3"
         );
         let no_window = PresentedWindow {
             e2e_p50_ms: 0.0,
@@ -4384,7 +4384,7 @@ mod tests {
         };
         assert_eq!(
             compact_osd_text(&s, &no_window, Some("游戏")),
-            "帧率 120\n码率 24 Mb/s\n丢包 3\n方案 游戏"
+            "帧率 120\n码率 24 Mbps\n丢包 3\n方案 游戏"
         );
     }
 
