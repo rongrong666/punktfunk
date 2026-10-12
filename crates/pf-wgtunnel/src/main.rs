@@ -13,14 +13,23 @@
 //!       Client relay: exposes loopback endpoints for the punktfunk client.
 //!       The target ports are the host-side service ports written into the
 //!       tunnel packets; they default to the listen ports.
+//!
+//!   pf-wgtunnel relay --map PORT=HOST:PORT [--map PORT=HOST:PORT ...]
+//!                     (or one mapping as --listen 0.0.0.0:PORT --to HOST:PORT)
+//!       Dumb WG UDP relay on a well-routed box: forwards client↔host traffic
+//!       without holding any keys. See `relay.rs` for the abuse guard.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+#[cfg(feature = "tunnel")]
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(feature = "tunnel")]
 use pf_wgtunnel::{client, keys, server};
+use pf_wgtunnel::relay;
 
+#[cfg(feature = "tunnel")]
 fn usage() -> ! {
     eprintln!(
         "pf-wgtunnel — one public UDP port for punktfunk, via WireGuard\n\
@@ -33,7 +42,11 @@ fn usage() -> ! {
          \x20                     proving knowledge of the host public key)\n\
          \x20 pf-wgtunnel client --key FILE --server-pub B64 --server HOST:PORT\n\
          \x20                    [--listen-quic 127.0.0.1:9777] [--listen-data 127.0.0.1:9778]\n\
-         \x20                    [--quic-target-port N] [--data-target-port N]"
+         \x20                    [--quic-target-port N] [--data-target-port N]\n\
+         \x20 pf-wgtunnel relay --map PORT=HOST:PORT [--map PORT=HOST:PORT ...]\n\
+         \x20                    (or one mapping as --listen 0.0.0.0:PORT --to HOST:PORT)\n\
+         \x20                    Dumb WG UDP relay: a flow opens ONLY on a well-formed\n\
+         \x20                    WG handshake initiation (148 B, type 1); idle 300 s = gone."
     );
     std::process::exit(2)
 }
@@ -47,6 +60,16 @@ impl Args {
         self.0.remove(pos)
     }
 
+    /// Every occurrence of a repeatable flag, in order (the relay's `--map`).
+    fn take_all(&mut self, name: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Some(v) = self.take(name) {
+            out.push(v);
+        }
+        out
+    }
+
+    #[cfg(feature = "tunnel")]
     fn take_addr(&mut self, name: &str, default: &str) -> Result<SocketAddr, String> {
         self.take(name)
             .unwrap_or_else(|| default.to_string())
@@ -71,6 +94,7 @@ fn run() -> Result<(), String> {
     let cmd = argv.pop_front().unwrap_or_default();
     let mut args = Args(argv);
     match cmd.as_str() {
+        #[cfg(feature = "tunnel")]
         "genkey" => {
             let out = args.take("--out").map(PathBuf::from);
             args.finish()?;
@@ -95,6 +119,7 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
+        #[cfg(feature = "tunnel")]
         "server" => {
             let key = PathBuf::from(args.need("--key")?);
             let peers = args.take("--peers").map(PathBuf::from);
@@ -122,6 +147,7 @@ fn run() -> Result<(), String> {
             })
             .map_err(|e| format!("server: {e}"))
         }
+        #[cfg(feature = "tunnel")]
         "client" => {
             let key = PathBuf::from(args.need("--key")?);
             let server_pub = args.need("--server-pub")?;
@@ -159,7 +185,50 @@ fn run() -> Result<(), String> {
             })
             .map_err(|e| format!("client: {e}"))
         }
+        "relay" => {
+            // Multi-mapping: every `--map LISTEN_PORT=HOST:PORT` is one entry;
+            // the single-mapping form `--listen A --to B` is one too.
+            let mut mappings = Vec::new();
+            for m in args.take_all("--map") {
+                let (port, target) = m
+                    .split_once('=')
+                    .ok_or_else(|| format!("--map: expected PORT=HOST:PORT, got {m}"))?;
+                let listen_port: u16 = port
+                    .trim()
+                    .parse()
+                    .map_err(|e| format!("--map: invalid port {port}: {e}"))?;
+                let upstream: SocketAddr = target
+                    .trim()
+                    .parse()
+                    .map_err(|e| format!("--map: invalid target {target}: {e}"))?;
+                mappings.push(relay::RelayMapping {
+                    listen: SocketAddr::from(([0, 0, 0, 0], listen_port)),
+                    upstream,
+                });
+            }
+            if let Some(listen) = args.take("--listen") {
+                let listen: SocketAddr = listen
+                    .parse()
+                    .map_err(|e| format!("--listen: invalid address: {e}"))?;
+                let upstream: SocketAddr = args
+                    .need("--to")?
+                    .parse()
+                    .map_err(|e| format!("--to: invalid address: {e}"))?;
+                mappings.push(relay::RelayMapping { listen, upstream });
+            }
+            args.finish()?;
+            if mappings.is_empty() {
+                return Err("relay: give --map PORT=HOST:PORT (repeatable) or --listen A --to B".into());
+            }
+            relay::run(mappings).map_err(|e| format!("relay: {e}"))
+        }
+        #[cfg(feature = "tunnel")]
         _ => usage(),
+        #[cfg(not(feature = "tunnel"))]
+        _ => {
+            eprintln!("pf-wgtunnel: this build is relay-only (no `tunnel` feature);                        the genkey/server/client verbs need a full build");
+            std::process::exit(2)
+        }
     }
 }
 

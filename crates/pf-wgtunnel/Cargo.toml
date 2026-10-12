@@ -4,11 +4,19 @@ version = "0.31.0"
 edition = "2021"
 description = "Userspace WireGuard tunnel shell for punktfunk/1 — one public UDP port carries WG, the inner QUIC control plane and video data plane ride inside it."
 
+[features]
+# The WG tunnel itself (server/client/genkey) needs boringtun, which needs a C
+# toolchain for ring's asm. The `relay` subcommand is pure Rust + socket2, so a
+# relay-only build (`--no-default-features`) cross-compiles to Linux/musl with
+# nothing but rustc + rust-lld — the VPS story.
+default = ["tunnel"]
+tunnel = ["dep:boringtun"]
+
 [dependencies]
 # 0.4 (not 0.5/0.6): 0.5+ pins curve25519-dalek 4.0.0-rc.3 via x25519-dalek
 # 2.0.0-rc.3, which cargo cannot resolve next to yunhuan-core's spake2 →
 # curve25519-dalek ^4. 0.4 uses x25519-dalek 1.x / curve25519-dalek 3.x.
-boringtun = "0.4"
+boringtun = { version = "0.4", optional = true }
 base64 = "0.22"
 socket2 = { version = "0.6", features = ["all"] }
 

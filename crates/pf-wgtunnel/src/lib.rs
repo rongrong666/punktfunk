@@ -17,13 +17,19 @@
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 
+#[cfg(feature = "tunnel")]
 use boringtun::noise::{Tunn, TunnResult};
 
+#[cfg(feature = "tunnel")]
 pub mod client;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "tunnel"))]
 pub(crate) mod dpapi;
+#[cfg(feature = "tunnel")]
 pub mod ippkt;
+#[cfg(feature = "tunnel")]
 pub mod keys;
+pub mod relay;
+#[cfg(feature = "tunnel")]
 pub mod server;
 
 /// Maximum datagram we ever move in either direction.
@@ -47,6 +53,7 @@ pub(crate) fn udp_bind(addr: SocketAddr) -> io::Result<UdpSocket> {
 
 /// Encapsulate one inner packet and write every resulting WireGuard datagram
 /// through `send`. Also drains anything boringtun queued behind the packet.
+#[cfg(feature = "tunnel")]
 pub(crate) fn encapsulate_and_send(
     tunn: &Tunn,
     inner: &[u8],
