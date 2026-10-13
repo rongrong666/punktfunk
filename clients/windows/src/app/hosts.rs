@@ -47,6 +47,34 @@ const BATCH_PASTE: &str = "粘贴 (Ctrl+V)";
 const TILE_MIN_WIDTH: f64 = 320.0;
 const TILE_GAP: f64 = 12.0;
 
+/// The index of the record a per-host action (edit / forget / pin / delivery) targets,
+/// located by the tile's stable key ([`super::wall::host_key`]: the record's `id`, else
+/// `addr:port` for a record that predates ids) — NEVER by `fp_hex`. WireGuard clone images
+/// share one certificate fingerprint, and hosts added but never connected all carry an EMPTY
+/// one, so an fp match landed the edit on whichever twin came first in the file (the field
+/// report: "配置和机器不配对" — editing host A's address moved host B's).
+fn position_by_key(hosts: &[KnownHost], key: &str) -> Option<usize> {
+    hosts
+        .iter()
+        .position(|h| h.id.as_deref() == Some(key))
+        // The key captured at menu-click time for a record that had no id yet IS its
+        // addr:port (`wall::host_key`'s fallback) — the open-time snapshot — so that form
+        // still resolves here even if the record's addr is what the sheet is editing.
+        .or_else(|| hosts.iter().position(|h| super::wall::host_key(h) == key))
+}
+
+fn find_host_by_key<'a>(hosts: &'a [KnownHost], key: &str) -> Option<&'a KnownHost> {
+    position_by_key(hosts, key).map(|i| &hosts[i])
+}
+
+fn find_host_by_key_mut<'a>(
+    hosts: &'a mut [KnownHost],
+    key: &str,
+) -> Option<&'a mut KnownHost> {
+    let i = position_by_key(hosts, key)?;
+    hosts.get_mut(i)
+}
+
 
 /// Props for the hosts page: the services plus the changing status data that must
 /// drive its re-render (compared by value, so a new probe sweep or error refreshes the page).
@@ -57,8 +85,9 @@ const TILE_GAP: f64 = 12.0;
 /// flush — a *sync* child `SetState` from that handler marks state dirty but never pumps the
 /// reconciler, so nothing re-renders. Root `AsyncSetState` re-renders the whole tree; because
 /// these values are props, the changed value propagates back into this page (a child's own async
-/// state would be memoised away when its props are unchanged). `(fp_hex, _)` in each identifies
-/// the target saved host; `rename`'s second field is the in-progress draft name.
+/// state would be memoised away when its props are unchanged). The first field of each is the
+/// target record's stable key (`wall::host_key`: its `id`, else `addr:port`) — NOT `fp_hex`,
+/// which is not unique (see `position_by_key`); `rename`'s second field is the initial name.
 #[derive(Clone)]
 pub(crate) struct HostsProps {
     pub(crate) svc: Svc,
@@ -71,7 +100,8 @@ pub(crate) struct HostsProps {
     pub(crate) show_add: bool,
     /// The modal's entrance-tween progress (0 → 1, root-driven): opacity + slide-up offset.
     pub(crate) add_anim: f64,
-    /// The hovered tile's stable id (saved: fp_hex, discovered: `addr:port`) — root state because
+    /// The hovered tile's stable key (`wall::host_key`: the record's `id`, else `addr:port`;
+    /// discovered rows use `addr:port`) — root state because
     /// the pointer enter/exit handlers bypass the reconciler flush, like the flyout clicks above.
     pub(crate) hover: Option<String>,
     /// Bumped when a menu action changes what the page should SHOW without changing any
@@ -578,7 +608,7 @@ fn status_row_with(
 /// through a re-render.
 #[allow(clippy::too_many_arguments)]
 fn edit_editor(
-    fp: &str,
+    key: &str,
     initial_name: &str,
     name_draft: HookRef<String>,
     addr_draft: HookRef<String>,
@@ -588,7 +618,7 @@ fn edit_editor(
     set_edit: AsyncSetState<Option<(String, String)>>,
 ) -> Element {
     let commit = {
-        let (fp, se) = (fp.to_string(), set_edit.clone());
+        let (key, se) = (key.to_string(), set_edit.clone());
         let (name_draft, addr_draft, port_draft, mac_draft, clip_draft) = (
             name_draft.clone(),
             addr_draft.clone(),
@@ -602,7 +632,7 @@ fn edit_editor(
             // its own process; saving the snapshot loaded at click time would silently
             // revert those — the race that used to undo this very sheet's clipboard toggle.
             let _ = KnownHosts::update(|known| {
-                let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) else {
+                let Some(h) = find_host_by_key_mut(&mut known.hosts, &key) else {
                     return false;
                 };
                 // Each field falls back to what was stored: a cleared box means "leave it",
@@ -640,10 +670,7 @@ fn edit_editor(
     // fields are text boxes that genuinely need one.
     let profile_picker = {
         let catalog = pf_client_core::profiles::ProfilesFile::load();
-        let stored = KnownHosts::load()
-            .hosts
-            .iter()
-            .find(|h| h.fp_hex == fp)
+        let stored = find_host_by_key(&KnownHosts::load().hosts, key)
             .and_then(|h| h.profile_id.clone());
         let mut names = vec!["默认设置".to_string()];
         let mut ids: Vec<String> = vec![String::new()];
@@ -657,7 +684,7 @@ fn edit_editor(
             .as_ref()
             .and_then(|id| ids.iter().position(|i| i == id))
             .unwrap_or(0);
-        let fp = fp.to_string();
+        let key = key.to_string();
         ComboBox::new(names)
             .header("配置方案")
             .selected_index(current as i32)
@@ -667,7 +694,7 @@ fn edit_editor(
                 };
                 // Merge-on-save, same reason as Save above.
                 let _ = KnownHosts::update(|known| {
-                    let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp) else {
+                    let Some(h) = find_host_by_key_mut(&mut known.hosts, &key) else {
                         return false;
                     };
                     let binding = (!id.is_empty()).then(|| id.clone());
@@ -682,17 +709,14 @@ fn edit_editor(
     // The delivery profile (paced delivery, v0.43.0): per host, committed on change like
     // the profile binding — the next session asks the host for it (`Start` tag 5).
     let delivery_picker = {
-        let stored = KnownHosts::load()
-            .hosts
-            .iter()
-            .find(|h| h.fp_hex == fp)
-            .and_then(|h| h.delivery);
+        let stored =
+            find_host_by_key(&KnownHosts::load().hosts, key).and_then(|h| h.delivery);
         let current = match stored {
             Some(1) => 1,
             Some(2) => 2,
             _ => 0,
         };
-        let fp = fp.to_string();
+        let key = key.to_string();
         ComboBox::new(vec![
             "默认（突发）".to_string(),
             "限流（Capped）".to_string(),
@@ -706,7 +730,19 @@ fn edit_editor(
                 2 => Some(2),
                 _ => None,
             };
-            let _ = KnownHosts::set_delivery(&fp, profile);
+            // Same keying and merge-on-save discipline as Save above (unknown values
+            // store as `None`, same as the old fp-keyed `set_delivery`).
+            let _ = KnownHosts::update(|known| {
+                let Some(h) = find_host_by_key_mut(&mut known.hosts, &key) else {
+                    return false;
+                };
+                let profile = profile.filter(|p| *p <= 2);
+                if h.delivery == profile {
+                    return false;
+                }
+                h.delivery = profile;
+                true
+            });
         })
     };
     let field = |label: &str, value: String, placeholder: &str, draft: HookRef<String>| {
@@ -863,13 +899,14 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     let show_add = props.show_add;
     let set_show_add = &props.set_show_add;
     // Forget confirmation and in-progress rename live in ROOT state (see `HostsProps`) — the
-    // overflow menu's flyout clicks can't re-render off a sync setter. Both are `(fp_hex, _)`.
+    // overflow menu's flyout clicks can't re-render off a sync setter. Both are
+    // `(stable key, _)` — the record's `id`, not its fp (see `position_by_key`).
     let forget = props.forget.clone();
     let rename = props.rename.clone();
     let set_forget = &props.set_forget;
     let set_rename = &props.set_rename;
     // The live edit drafts, read at Save time (see `edit_editor`). Root `rename` carries only
-    // the target's fingerprint + initial name, so typing never round-trips through a
+    // the target's stable key + initial name, so typing never round-trips through a
     // re-render. Every draft is re-seeded from the STORED host whenever the edit target
     // changes (open, cancel, or switching to another host).
     let name_draft = cx.use_ref(String::new());
@@ -879,13 +916,11 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     let clip_draft = cx.use_ref(false);
     let edit_seed = cx.use_ref(Option::<String>::None);
     {
-        let active = rename.as_ref().map(|(fp, _)| fp.clone());
+        let active = rename.as_ref().map(|(key, _)| key.clone());
         if *edit_seed.borrow() != active {
-            let stored = active.as_ref().and_then(|fp| {
-                KnownHosts::load()
-                    .hosts
-                    .into_iter()
-                    .find(|h| &h.fp_hex == fp)
+            let stored = active.as_ref().and_then(|key| {
+                let known = KnownHosts::load();
+                find_host_by_key(&known.hosts, key).cloned()
             });
             name_draft.set(stored.as_ref().map(|h| h.name.clone()).unwrap_or_default());
             addr_draft.set(stored.as_ref().map(|h| h.addr.clone()).unwrap_or_default());
@@ -913,8 +948,9 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     };
     let mut known = KnownHosts::load();
     // Stores written before pending-fp ids existed hold several WG hosts with an EMPTY
-    // fingerprint — and every host row is keyed by fp, so they were one and the same row
-    // (the edit sheet showed the first one's values for all of them). Repair in place, and
+    // fingerprint — and the session's `learn_fp_by_addr` resolves by address, so they were
+    // indistinguishable there (and older builds keyed every host row by fp, collapsing them
+    // into one row; rows are keyed by the stable record id now). Repair in place, and
     // persist through merge-on-save so a concurrent session learn-write isn't reverted.
     if crate::trust::repair_pending_fps(&mut known) {
         let _ = KnownHosts::update(|k| crate::trust::repair_pending_fps(k));
@@ -1213,6 +1249,11 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 .map(|p| (p.id, p.name, p.accent))
                 .collect();
         for k in &known.hosts {
+            // The record's stable key (id, else addr:port — see `wall::host_key`): every
+            // per-host action below — menu, hover, group chip, wall tile — addresses the
+            // record by this, NEVER by `fp_hex` (not unique: WG clones share one, and
+            // never-connected hosts all carry an empty one).
+            let host_key = super::wall::host_key(k);
             let target = Target {
                 name: k.name.clone(),
                 addr: k.addr.clone(),
@@ -1231,7 +1272,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             let menu = {
                 let (svc, target) = (props.svc.clone(), target.clone());
                 let (sf, sr) = (set_forget.clone(), set_rename.clone());
-                let (fp, name) = (k.fp_hex.clone(), k.name.clone());
+                let (key, name) = (host_key.clone(), k.name.clone());
                 let menu_profiles = profiles.clone();
                 let (hosts_rev, set_hosts_rev) = (props.hosts_rev, props.set_hosts_rev.clone());
                 let (link_host, link_profile) = (k.clone(), None::<String>);
@@ -1286,9 +1327,9 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             else {
                                 return;
                             };
-                            tracing::info!(pin = %id, host = %fp, on, "pin toggle");
+                            tracing::info!(pin = %id, host = %key, on, "pin toggle");
                             let r = KnownHosts::update(|known| {
-                                let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp)
+                                let Some(h) = find_host_by_key_mut(&mut known.hosts, &key)
                                 else {
                                     return false;
                                 };
@@ -1340,8 +1381,8 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                             svc.set_speed.call(SpeedState::Running);
                             svc.set_screen.call(Screen::SpeedTest);
                         }
-                        MENU_EDIT => sr.call(Some((fp.clone(), name.clone()))),
-                        MENU_FORGET => sf.call(Some((fp.clone(), name.clone()))),
+                        MENU_EDIT => sr.call(Some((key.clone(), name.clone()))),
+                        MENU_FORGET => sf.call(Some((key.clone(), name.clone()))),
                         // "Connect with"'s submenu leaves: a bare profile name, or
                         // SUB_WITH_DEFAULT. `Some("")` — not `None` — so Default settings
                         // really does override a bound host for this one connect.
@@ -1366,8 +1407,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             let pinned_base = target.clone();
             // This host's live preview tile, when the wall owns one — the card's face becomes
             // its picture, and the tile's status rides under the name while it says something.
-            // Keyed by the record's stable id (see the wall_tiles map's note).
-            let host_key = super::wall::host_key(k);
+            // Keyed by the record's stable key (see the wall_tiles map's note).
             let live_tile = wall_tiles.get(&host_key).cloned();
             let live_status = live_tile
                 .as_ref()
@@ -1436,7 +1476,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 None
             };
             tiles.push(host_tile(
-                &k.fp_hex,
+                &host_key,
                 &hover,
                 &k.name,
                 face_status,
@@ -1466,7 +1506,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 let mut pinned_target = pinned_base.clone();
                 pinned_target.profile = Some(id.clone());
                 let pinned_menu = {
-                    let (fp, pin_id) = (k.fp_hex.clone(), id.clone());
+                    let (key, pin_id) = (host_key.clone(), id.clone());
                     let (hosts_rev, set_hosts_rev) = (props.hosts_rev, props.set_hosts_rev.clone());
                     let link_host = k.clone();
                     let link_profile = id.clone();
@@ -1502,10 +1542,10 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                                 pf_client_core::clipboard::set_text(&url);
                             }
                             other if other == unpin_item => {
-                                tracing::info!(pin = %pin_id, host = %fp, on = false, "pin toggle");
+                                tracing::info!(pin = %pin_id, host = %key, on = false, "pin toggle");
                                 let r = KnownHosts::update(|known| {
                                     let Some(h) =
-                                        known.hosts.iter_mut().find(|h| h.fp_hex == fp)
+                                        find_host_by_key_mut(&mut known.hosts, &key)
                                     else {
                                         return false;
                                     };
@@ -1524,7 +1564,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 };
                 tiles.push(host_tile(
                     // Its own hover key: two tiles for one host must not light up together.
-                    &format!("{}#{id}", k.fp_hex),
+                    &format!("{}#{id}", host_key),
                     &hover,
                     // A pinned tile is a host+profile shortcut: the name says both. No live
                     // face — a preview tile belongs to the host's primary card.
@@ -1574,11 +1614,18 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             .is_open(pending.is_some())
             .on_closed(move |r: ContentDialogResult| {
                 if r == ContentDialogResult::Primary
-                    && let Some((fp, _)) = &pending
+                    && let Some((key, _)) = &pending
                 {
                     // Merge-on-save: a session learn-write that landed since this dialog
-                    // opened survives the removal.
-                    let _ = KnownHosts::update(|known| known.remove_by_fp(fp));
+                    // opened survives the removal. Keyed by the record's stable id, never
+                    // fp (`remove_by_fp` would delete every WG clone twin at once).
+                    let _ = KnownHosts::update(|known| {
+                        let Some(i) = position_by_key(&known.hosts, key) else {
+                            return false;
+                        };
+                        known.hosts.remove(i);
+                        true
+                    });
                 }
                 sf.call(None); // re-renders the page; the row is gone on the next load
             })
@@ -1652,9 +1699,10 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 {
                     h.wg = Some(peer.clone());
                 } else {
-                    // A saved-before-connect host still needs a unique row key: mint a
-                    // pending fp (learn_fp_by_addr swaps in the real one on first connect).
-                    // The mint is deterministic, so this closure's two runs agree.
+                    // A saved-before-connect host gets its row identity from
+                    // `..Default::default()`'s minted `id`; the deterministic pending fp
+                    // (same value in this closure's two runs) is for the trust path —
+                    // `learn_fp_by_addr` swaps in the real fingerprint on first connect.
                     let pending =
                         mint_pending_fp(&format!("{addr}:{port}:{}", peer.client_priv));
                     known.hosts.push(KnownHost {
@@ -1833,9 +1881,9 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
         border(vstack(Vec::<Element>::new())).into()
     };
     // The host editor sheet, in its own stable slot (see the add modal's note).
-    let edit_slot: Element = if let Some((fp, initial)) = &rename {
+    let edit_slot: Element = if let Some((key, initial)) = &rename {
         edit_editor(
-            fp,
+            key,
             initial,
             name_draft.clone(),
             addr_draft.clone(),
@@ -1848,4 +1896,70 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
         border(vstack(Vec::<Element>::new())).into()
     };
     grid(vec![page, add_slot, edit_slot, forget_confirm]).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record with the given id / addr / fp — everything else default. `fp` defaults to
+    /// shared/empty deliberately in the tests below: the whole point is that fp is not a key.
+    fn host(id: Option<&str>, addr: &str, port: u16, fp_hex: &str) -> KnownHost {
+        KnownHost {
+            name: addr.to_string(),
+            addr: addr.to_string(),
+            port,
+            fp_hex: fp_hex.to_string(),
+            id: id.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    /// The bug this page's keying fixed: two WireGuard clone-image hosts share ONE
+    /// certificate fingerprint. An fp-keyed edit landed on whichever twin came first in the
+    /// file; keying by the stable record id must address exactly the intended one.
+    #[test]
+    fn position_by_key_tells_clone_twins_apart_where_fp_could_not() {
+        let shared_fp = "a".repeat(64);
+        let hosts = vec![
+            host(Some("id-a"), "10.0.0.1", 9777, &shared_fp),
+            host(Some("id-b"), "10.0.0.2", 9777, &shared_fp),
+        ];
+        assert_eq!(position_by_key(&hosts, "id-a"), Some(0));
+        assert_eq!(position_by_key(&hosts, "id-b"), Some(1));
+        // …and an fp "key" is simply not a key: it is never consulted.
+        assert_eq!(position_by_key(&hosts, &shared_fp), None);
+        let mut hosts = hosts;
+        find_host_by_key_mut(&mut hosts, "id-b").unwrap().addr = "10.0.0.22".into();
+        assert_eq!(hosts[0].addr, "10.0.0.1", "the other twin is untouched");
+        assert_eq!(hosts[1].addr, "10.0.0.22");
+    }
+
+    /// Never-connected hosts all carry an EMPTY fingerprint — same collision, same fix.
+    #[test]
+    fn position_by_key_tells_never_connected_hosts_apart() {
+        let hosts = vec![
+            host(Some("id-x"), "10.0.0.1", 9777, ""),
+            host(Some("id-y"), "10.0.0.2", 9777, ""),
+        ];
+        assert_eq!(position_by_key(&hosts, "id-y"), Some(1));
+        assert_eq!(position_by_key(&hosts, ""), None);
+    }
+
+    /// A record that predates ids has its `addr:port` as its key (`wall::host_key`'s
+    /// fallback), captured when the menu opened — the open-time snapshot, so it still
+    /// resolves the record the sheet was opened FOR. (`load()` mints ids for such records,
+    /// so this path is belt-and-braces for a record written before ids existed.)
+    #[test]
+    fn position_by_key_falls_back_to_addr_port_for_records_without_id() {
+        let hosts = vec![
+            host(Some("id-a"), "10.0.0.1", 9777, &"a".repeat(64)),
+            host(None, "192.168.1.50", 9777, &"b".repeat(64)),
+        ];
+        assert_eq!(position_by_key(&hosts, "192.168.1.50:9777"), Some(1));
+        // An id-keyed record is found by id even when its addr:port string is someone
+        // else's key.
+        assert_eq!(find_host_by_key(&hosts, "id-a").unwrap().addr, "10.0.0.1");
+        assert_eq!(position_by_key(&hosts, "no-such-key"), None);
+    }
 }

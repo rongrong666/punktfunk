@@ -439,8 +439,11 @@ pub struct KnownHost {
     pub pinned_profiles: Vec<String>,
     /// Stable record identity (design §4.5): minted lazily for records that predate it, never
     /// changed afterwards, so a deep link or a future cross-reference has something to point
-    /// at that survives a rename or a new DHCP lease. **No lookup in this crate is keyed by
-    /// it** — `fp_hex`/`addr:port` stay the lookup keys; this is groundwork.
+    /// at that survives a rename or a new DHCP lease. No lookup in THIS crate is keyed by
+    /// it — `fp_hex`/`addr:port` stay the lookup keys here — but the WinUI hosts page keys
+    /// its rows and every per-host action (edit/forget/pin) by it, because `fp_hex` is not
+    /// unique (WireGuard clone images share one certificate; never-connected hosts share an
+    /// empty fp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// WireGuard tunnel config — see [`WgPeer`]. `None` = plain direct connect (unchanged).
@@ -615,23 +618,6 @@ impl KnownHosts {
     /// change is moot and what is on disk is left alone).
     pub fn update(f: impl Fn(&mut KnownHosts) -> bool) -> Result<bool> {
         Self::merge_save(Self::load, f)
-    }
-
-    /// Set the delivery profile a host's sessions ask for (`Some(1)` capped / `Some(2)`
-    /// smooth; `None` = back to burst) — the edit sheet's write path, on the merge-on-save
-    /// discipline like every field write here. Unknown values store as `None`.
-    pub fn set_delivery(fp_hex: &str, profile: Option<u8>) -> Result<bool> {
-        Self::update(move |k| {
-            let Some(h) = k.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) else {
-                return false;
-            };
-            let profile = profile.filter(|p| *p <= 2);
-            if h.delivery == profile {
-                return false;
-            }
-            h.delivery = profile;
-            true
-        })
     }
 
     /// [`update`](Self::update) with the load swapped out: [`learn_from_advert`] probes
@@ -1015,12 +1001,13 @@ pub fn learn_mgmt_port_by_fp(fp_hex: &str, mgmt_port: u16) {
 
 /// Placeholder fingerprint prefix for a host saved BEFORE any connect — the WG-mode
 /// "add host" flow writes the record (with its tunnel keys) before the TLS fingerprint
-/// can be learned, and the shell keys every host row by `fp_hex`. An EMPTY fp for more
-/// than one such host collapses them into one row (edit/forget/menus all hit the first
-/// match), so each gets a unique `pending-…` id instead. A pending fp behaves like an
-/// empty one everywhere trust is concerned (it never parses as hex32 and is never sent
-/// as `--fp`); [`learn_fp_by_addr`] overwrites it with the real fingerprint on the first
-/// successful connect.
+/// can be learned. An EMPTY fp for more than one such host makes them indistinguishable
+/// to the address/fp-keyed learn paths (and older shells keyed every host row by `fp_hex`,
+/// collapsing them into one row — rows are keyed by the stable record `id` now), so each
+/// gets a unique `pending-…` id instead. A pending fp behaves like an empty one everywhere
+/// trust is concerned (it never parses as hex32 and is never sent as `--fp`);
+/// [`learn_fp_by_addr`] overwrites it with the real fingerprint on the first successful
+/// connect.
 pub const PENDING_FP_PREFIX: &str = "pending-";
 
 /// True for a placeholder minted at add time — see [`PENDING_FP_PREFIX`].
@@ -2442,8 +2429,8 @@ mod tests {
         )
         .unwrap();
 
-        /// What a concurrent process's write looks like from inside this one: a straight
-        /// read-modify-write of the file, applied to whichever field the scenario needs.
+        // What a concurrent process's write looks like from inside this one: a straight
+        // read-modify-write of the file, applied to whichever field the scenario needs.
         let inject = |path: &std::path::Path, f: &dyn Fn(&mut KnownHosts)| {
             let mut disk: KnownHosts =
                 serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -2578,7 +2565,8 @@ mod tests {
         assert_eq!(k.hosts[0].profile_id.as_deref(), Some("cccccccccccc"));
         assert_eq!(k.hosts[0].pinned_profiles, vec!["dddddddddddd".to_string()]);
         assert_eq!(k.hosts[0].delivery, Some(2), "still not carrier-less");
-        // …and a carried value moves it (the edit sheet writes through `set_delivery`).
+        // …and a carried value moves it (the edit sheet's delivery pick is a carried value
+        // when it round-trips through a refresh upsert).
         k.upsert(KnownHost {
             fp_hex: fp.into(),
             delivery: Some(1),
