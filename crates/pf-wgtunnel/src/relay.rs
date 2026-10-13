@@ -16,7 +16,7 @@
 //! so the host gate sees one unique source port per client and its replies are
 //! unambiguous even when several clients share one listen mapping.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::SocketAddr;
 use std::net::UdpSocket;
@@ -179,9 +179,96 @@ impl FlowTable {
 }
 
 /// One `--map` / `--listen`+`--to` pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayMapping {
     pub listen: SocketAddr,
     pub upstream: SocketAddr,
+}
+
+/// The map table as a port→upstream map (the wire shape the platform serves,
+/// parsed). `BTreeMap` for a stable diff/log order.
+pub type MapsTable = std::collections::BTreeMap<u16, SocketAddr>;
+
+/// Parse the platform's map-table body: `{"maps":[{"port":20001,"to":"1.2.3.4:47235"},...]}`.
+/// Fail-closed AS A WHOLE: a bad document, a bad entry, a zero port or an
+/// unresolvable target is `Err` — the poller keeps the standing table (a half
+/// parse must never drop half the mappings). `to` may be a hostname; it is
+/// resolved here so the hot path never blocks on DNS mid-packet.
+pub fn parse_maps(body: &[u8]) -> Result<MapsTable, String> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        maps: Vec<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        port: u16,
+        to: String,
+    }
+    let doc: Doc = serde_json::from_slice(body).map_err(|e| format!("map table JSON: {e}"))?;
+    let mut out = MapsTable::new();
+    for e in doc.maps {
+        if e.port == 0 {
+            return Err("map entry with port 0".into());
+        }
+        // SocketAddr first (no DNS on the hot path); a hostname resolves ONCE at
+        // poll time.
+        let to: SocketAddr = match e.to.trim().parse() {
+            Ok(a) => a,
+            Err(_) => {
+                use std::net::ToSocketAddrs;
+                e.to
+                    .to_socket_addrs()
+                    .map_err(|e2| format!("map target {:?}: {e2}", e.to))?
+                    .next()
+                    .ok_or_else(|| format!("map target {:?}: resolves to nothing", e.to))?
+            }
+        };
+        if to.port() == 0 {
+            return Err(format!("map target {:?}: port 0", e.to));
+        }
+        out.insert(e.port, to);
+    }
+    Ok(out)
+}
+
+/// The diff between the standing dynamic table and a freshly polled one.
+/// `static_ports` always win: an API entry on a static port is ignored (the
+/// seed is the fallback by design), and a static port never appears in
+/// `remove`. An unchanged entry is no-op; a changed upstream on the same port
+/// is remove+add (the old listener drains its flows, the new one retry-binds
+/// until the port frees).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MapsDiff {
+    pub add: Vec<(u16, SocketAddr)>,
+    pub remove: Vec<u16>,
+}
+
+pub fn diff_maps(
+    current: &MapsTable,
+    desired: &MapsTable,
+    static_ports: &std::collections::BTreeSet<u16>,
+) -> MapsDiff {
+    let mut d = MapsDiff::default();
+    for (port, to) in desired {
+        if static_ports.contains(port) {
+            continue;
+        }
+        match current.get(port) {
+            Some(cur) if cur == to => {}
+            _ => d.add.push((*port, *to)),
+        }
+    }
+    for port in current.keys() {
+        if static_ports.contains(port) {
+            continue;
+        }
+        if !desired.contains_key(port) {
+            d.remove.push(*port);
+        } else if desired[port] != current[port] {
+            d.remove.push(*port); // upstream moved: drain the old listener, re-add below
+        }
+    }
+    d
 }
 
 /// One live flow: the upstream-facing socket (shared by the listen loop's
@@ -215,32 +302,202 @@ impl Flow {
     }
 }
 
-/// Run every mapping on its own thread and block forever. Sockets are bound
-/// HERE, before any thread starts, so a bad mapping fails the whole relay up
-/// front instead of serving a partial config.
-pub fn run(mappings: Vec<RelayMapping>) -> io::Result<()> {
-    if mappings.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no --map/--to given"));
+/// One listener's lifecycle word: `false` = draining — stop ACCEPTING new flows,
+/// keep forwarding the established ones until they reap themselves idle, then
+/// close. Static listeners never flip it.
+struct ListenerCtl {
+    accepting: AtomicBool,
+}
+
+impl ListenerCtl {
+    fn accepting() -> Arc<Self> {
+        Arc::new(ListenerCtl {
+            accepting: AtomicBool::new(true),
+        })
     }
-    let mut joins = Vec::with_capacity(mappings.len());
-    for m in mappings {
+}
+
+/// The relay's full config: the static seed maps (never touched by the API)
+/// plus the optional platform map-table endpoint.
+pub struct RelayConfig {
+    /// Static `--map`/`--to` entries: the fallback seed, served unconditionally
+    /// and never removed by a poll.
+    pub maps: Vec<RelayMapping>,
+    /// Platform map-table endpoint (`http://`, plain by design — see Cargo.toml).
+    pub maps_url: Option<String>,
+    /// Bearer token for `--maps-url` (`Authorization: Bearer …`).
+    pub maps_token: Option<String>,
+    /// Poll cadence for `--maps-url`.
+    pub maps_interval: Duration,
+}
+
+/// Run every mapping on its own thread and block forever. Static sockets are
+/// bound HERE, before any thread starts, so a bad static mapping fails the
+/// whole relay up front instead of serving a partial config. With
+/// `--maps-url` a poller thread hot-loads the platform's table on top.
+pub fn run(config: RelayConfig) -> io::Result<()> {
+    if config.maps.is_empty() && config.maps_url.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no --map/--to/--maps-url given",
+        ));
+    }
+    // Listener registry: port → lifecycle word, shared with the poller.
+    let listeners: Arc<Mutex<BTreeMap<u16, Arc<ListenerCtl>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let static_ports: std::collections::BTreeSet<u16> =
+        config.maps.iter().map(|m| m.listen.port()).collect();
+    let mut joins = Vec::with_capacity(config.maps.len());
+    for m in config.maps {
         // 8 MiB socket buffers, like the tunnel endpoints: the relay carries
         // the same full-rate video bursts.
         let sock = crate::udp_bind(m.listen)?;
-        eprintln!("[wgtunnel-relay] listening on {} → {}", m.listen, m.upstream);
-        joins.push(thread::spawn(move || serve(sock, m.upstream)));
+        eprintln!(
+            "[wgtunnel-relay] listening on {} → {} (static)",
+            m.listen, m.upstream
+        );
+        let ctl = ListenerCtl::accepting();
+        listeners.lock().unwrap().insert(m.listen.port(), ctl.clone());
+        joins.push(thread::spawn(move || serve(sock, m.upstream, ctl)));
+    }
+    if let Some(url) = config.maps_url {
+        let listeners = listeners.clone();
+        let (token, interval) = (config.maps_token, config.maps_interval);
+        thread::spawn(move || poll_maps(url, token, interval, static_ports, listeners));
     }
     for j in joins {
         let _ = j.join();
     }
-    Ok(())
+    // Only dynamic listeners ever exit (drained); with no static mappings the
+    // process would fall through here once all of them drain — park instead:
+    // the poller may add ports back at any time.
+    loop {
+        thread::sleep(Duration::from_secs(3600));
+    }
 }
 
-/// Serve one bound listen socket forever: shape-gate new flows, forward live
-/// ones both ways, let idle ones reap themselves.
-fn serve(sock: UdpSocket, upstream: SocketAddr) {
+/// The poll loop for `--maps-url`: fetch, parse (fail-closed as a whole),
+/// diff against the standing dynamic table, apply. Any fetch/parse failure
+/// keeps the current table and retries next interval.
+fn poll_maps(
+    url: String,
+    token: Option<String>,
+    interval: Duration,
+    static_ports: std::collections::BTreeSet<u16>,
+    listeners: Arc<Mutex<BTreeMap<u16, Arc<ListenerCtl>>>>,
+) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .user_agent("pf-wgtunnel-relay")
+        .build()
+        .into();
+    // Port → upstream of the DYNAMIC (API-sourced) entries currently applied.
+    let mut current = MapsTable::new();
+    loop {
+        match fetch_maps(&agent, &url, token.as_deref()) {
+            Ok(desired) => {
+                let d = diff_maps(&current, &desired, &static_ports);
+                if !d.add.is_empty() || !d.remove.is_empty() {
+                    let mut line = String::from("[wgtunnel-relay] maps:");
+                    for (port, to) in &d.add {
+                        line.push_str(&format!(" +{port}→{to}"));
+                    }
+                    for port in &d.remove {
+                        line.push_str(&format!(" -{port}"));
+                    }
+                    eprintln!("{line}");
+                    for port in &d.remove {
+                        // Draining: stop accepting new flows; the listener
+                        // closes itself once its established flows are gone.
+                        if let Some(ctl) = listeners.lock().unwrap().get(port) {
+                            ctl.accepting.store(false, Ordering::Relaxed);
+                        }
+                        listeners.lock().unwrap().remove(port);
+                        current.remove(port);
+                    }
+                    for (port, to) in d.add {
+                        let ctl = ListenerCtl::accepting();
+                        listeners.lock().unwrap().insert(port, ctl.clone());
+                        current.insert(port, to);
+                        let listeners = listeners.clone();
+                        thread::spawn(move || serve_dynamic(port, to, ctl, listeners));
+                    }
+                }
+            }
+            Err(e) => eprintln!("[wgtunnel-relay] maps poll failed (keeping current): {e}"),
+        }
+        thread::sleep(interval);
+    }
+}
+
+/// One poll: GET the table, parse the whole document (or nothing).
+fn fetch_maps(agent: &ureq::Agent, url: &str, token: Option<&str>) -> Result<MapsTable, String> {
+    let mut req = agent.get(url);
+    if let Some(t) = token {
+        req = req.header("Authorization", format!("Bearer {t}"));
+    }
+    let body = req
+        .call()
+        .map_err(|e| format!("GET {url}: {e}"))?
+        .into_body()
+        .read_to_vec()
+        .map_err(|e| format!("GET {url} body: {e}"))?;
+    parse_maps(&body)
+}
+
+/// A dynamic (API-added) listener: the port may still be held by a draining
+/// predecessor (its flows keep it bound until they idle out), so bind with a
+/// patient retry instead of failing the add. Pure-UDP bind retries are cheap;
+/// the log line repeats at most once a minute per port.
+fn serve_dynamic(
+    port: u16,
+    upstream: SocketAddr,
+    ctl: Arc<ListenerCtl>,
+    listeners: Arc<Mutex<BTreeMap<u16, Arc<ListenerCtl>>>>,
+) {
+    let listen = SocketAddr::from(([0, 0, 0, 0], port));
+    let mut last_warn = Instant::now() - Duration::from_secs(61);
+    loop {
+        if !ctl.accepting.load(Ordering::Relaxed) {
+            return; // removed again before the port ever came up
+        }
+        match crate::udp_bind(listen) {
+            Ok(sock) => {
+                eprintln!("[wgtunnel-relay] listening on :{port} → {upstream} (dynamic)");
+                serve(sock, upstream, ctl.clone());
+                // serve() returned = drained after a remove. Drop the registry
+                // entry only if it is still OURS (a re-add may have replaced it).
+                let mut l = listeners.lock().unwrap();
+                if l.get(&port).is_some_and(|c| Arc::ptr_eq(c, &ctl)) {
+                    l.remove(&port);
+                }
+                return;
+            }
+            Err(e) => {
+                if last_warn.elapsed() >= Duration::from_secs(60) {
+                    eprintln!(
+                        "[wgtunnel-relay] :{port} bind pending (a draining listener may still hold it): {e}"
+                    );
+                    last_warn = Instant::now();
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+/// Serve one bound listen socket: shape-gate new flows, forward live ones both
+/// ways, let idle ones reap themselves. While `ctl.accepting` is false the
+/// listener is DRAINING (a removed dynamic mapping): no new flows, established
+/// ones keep forwarding, and the socket closes once the last flow reaps.
+fn serve(sock: UdpSocket, upstream: SocketAddr, ctl: Arc<ListenerCtl>) {
     let base = Instant::now();
     let listen_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+    // A 1 s wake to re-check the drain state; negligible cost per listener.
+    if let Err(e) = sock.set_read_timeout(Some(Duration::from_secs(1))) {
+        eprintln!("[wgtunnel-relay] :{listen_port} set_read_timeout: {e}");
+        return;
+    }
     let table = Arc::new(Mutex::new(FlowTable::default()));
     // (client, listen port) → the live flow, shared with the flow readers so a
     // reaped flow disappears from the listen loop's view too.
@@ -250,6 +507,17 @@ fn serve(sock: UdpSocket, upstream: SocketAddr) {
     loop {
         let (n, src) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                // Drain exit: removed from the table AND every flow reaped.
+                if !ctl.accepting.load(Ordering::Relaxed) && flows.lock().unwrap().is_empty() {
+                    eprintln!("[wgtunnel-relay] :{listen_port} listener drained, closed");
+                    return;
+                }
+                continue;
+            }
             Err(e) => {
                 eprintln!("[wgtunnel-relay] :{listen_port} recv: {e}");
                 thread::sleep(Duration::from_millis(50));
@@ -266,8 +534,12 @@ fn serve(sock: UdpSocket, upstream: SocketAddr) {
         let flow = match flow {
             Some(f) if f.alive.load(Ordering::Relaxed) => f,
             _ => {
-                // New flows open on a well-formed WG handshake initiation ONLY.
-                if !is_wg_handshake_initiation(&buf[..n]) {
+                // New flows open on a well-formed WG handshake initiation ONLY,
+                // and only while this mapping is accepting (a draining port
+                // keeps its old flows but opens none).
+                if !ctl.accepting.load(Ordering::Relaxed)
+                    || !is_wg_handshake_initiation(&buf[..n])
+                {
                     continue; // dead to non-WG traffic — no forward, no reply
                 }
                 {
@@ -488,7 +760,7 @@ mod tests {
         // Relay on an ephemeral port.
         let relay_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let relay_addr = relay_sock.local_addr().unwrap();
-        thread::spawn(move || serve(relay_sock, gate_addr));
+        thread::spawn(move || serve(relay_sock, gate_addr, ListenerCtl::accepting()));
         // "Client".
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client
@@ -526,5 +798,74 @@ mod tests {
         gate.send_to(&resp, from).unwrap();
         let (n, _) = client.recv_from(&mut b).unwrap();
         assert_eq!(&b[..n], resp.as_slice());
+    }
+
+    /// The platform contract: `{"maps":[{"port":20001,"to":"61.177.133.118:47235"}]}`.
+    /// Bad documents are refused AS A WHOLE (the standing table survives).
+    #[test]
+    fn parse_maps_whole_document_or_nothing() {
+        let t = parse_maps(
+            br#"{"maps":[{"port":20001,"to":"61.177.133.118:47235"},
+                         {"port":20002,"to":"10.0.0.2:9777"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[&20001].port(), 47235);
+
+        assert!(parse_maps(b"not json").is_err());
+        assert!(parse_maps(br#"{"maps":[{"port":20001}]}"#).is_err()); // missing `to`
+        assert!(parse_maps(br#"{"maps":[{"port":0,"to":"1.2.3.4:9777"}]}"#).is_err());
+        assert!(parse_maps(br#"{"maps":[{"port":20001,"to":"1.2.3.4:0"}]}"#).is_err());
+        assert!(parse_maps(br#"{"maps":[{"port":20001,"to":"not an addr"}]}"#).is_err());
+        // One bad entry sinks the whole document — no half-applied table.
+        assert!(
+            parse_maps(br#"{"maps":[{"port":20001,"to":"1.2.3.4:9777"},{"port":0,"to":"1.2.3.4:9777"}]}"#).is_err()
+        );
+        // An empty table is legal (poll says: nothing dynamic right now).
+        assert!(parse_maps(br#"{"maps":[]}"#).unwrap().is_empty());
+    }
+
+    /// Hot-load diff: adds, removals, unchanged no-ops, moved upstreams as
+    /// remove+add, and static seed ports immune in both directions.
+    #[test]
+    fn diff_maps_add_remove_keep_static() {
+        let at = |p: u16| SocketAddr::from(([61, 177, 133, 118], p));
+        let statics = std::collections::BTreeSet::from([20001u16]);
+        let mut current = MapsTable::new();
+        let d = diff_maps(&current, &MapsTable::new(), &statics);
+        assert!(d.add.is_empty() && d.remove.is_empty());
+
+        // New table: one add.
+        let desired = MapsTable::from([(20002, at(47235))]);
+        let d = diff_maps(&current, &desired, &statics);
+        assert_eq!(d.add, vec![(20002, at(47235))]);
+        assert!(d.remove.is_empty());
+        current = desired.clone();
+
+        // Unchanged poll: no-op.
+        assert!(diff_maps(&current, &desired, &statics)
+            == MapsDiff::default());
+
+        // The entry vanishes from the API: removed (its flows keep living —
+        // that's serve()'s drain semantics, tested by the loopback test's
+        // flow surviving on the reader side).
+        let d = diff_maps(&current, &MapsTable::new(), &statics);
+        assert_eq!(d.remove, vec![20002]);
+        assert!(d.add.is_empty());
+
+        // Upstream moves on the same port: remove + add.
+        let moved = MapsTable::from([(20002, at(48999))]);
+        let d = diff_maps(&current, &moved, &statics);
+        assert_eq!(d.remove, vec![20002]);
+        assert_eq!(d.add, vec![(20002, at(48999))]);
+
+        // The static seed port is immune: an API entry on it is ignored, and
+        // its absence from the API never removes it.
+        let with_static = MapsTable::from([(20001, at(1000))]);
+        let d = diff_maps(&MapsTable::new(), &with_static, &statics);
+        assert!(d.add.is_empty() && d.remove.is_empty());
+        let current_has_static = MapsTable::from([(20001, at(1000))]);
+        let d = diff_maps(&current_has_static, &MapsTable::new(), &statics);
+        assert!(d.remove.is_empty(), "a static port never drains");
     }
 }

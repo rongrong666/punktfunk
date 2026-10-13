@@ -3384,7 +3384,10 @@ version = "0.31.0"
 dependencies = [
  "base64 0.22.1",
  "boringtun",
+ "serde",
+ "serde_json",
  "socket2",
+ "ureq",
  "windows 0.62.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "winresource",
 ]

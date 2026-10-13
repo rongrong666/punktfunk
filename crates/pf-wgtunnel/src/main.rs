@@ -21,6 +21,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::time::Duration;
 #[cfg(feature = "tunnel")]
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -45,8 +46,11 @@ fn usage() -> ! {
          \x20                    [--quic-target-port N] [--data-target-port N]\n\
          \x20 pf-wgtunnel relay --map PORT=HOST:PORT [--map PORT=HOST:PORT ...]\n\
          \x20                    (or one mapping as --listen 0.0.0.0:PORT --to HOST:PORT)\n\
+         \x20                    [--maps-url URL] [--maps-token T] [--maps-interval N=30]\n\
          \x20                    Dumb WG UDP relay: a flow opens ONLY on a well-formed\n\
-         \x20                    WG handshake initiation (148 B, type 1); idle 300 s = gone."
+         \x20                    WG handshake initiation (148 B, type 1); idle 300 s = gone.\n\
+         \x20                    --maps-url hot-loads the platform's map table:\n\
+         \x20                    GET URL → JSON maps list (see dist 中继部署说明.md)"
     );
     std::process::exit(2)
 }
@@ -187,7 +191,17 @@ fn run() -> Result<(), String> {
         }
         "relay" => {
             // Multi-mapping: every `--map LISTEN_PORT=HOST:PORT` is one entry;
-            // the single-mapping form `--listen A --to B` is one too.
+            // the single-mapping form `--listen A --to B` is one too. Both are
+            // the static seed; `--maps-url` hot-loads the platform's table.
+            let maps_url = args.take("--maps-url");
+            let maps_token = args.take("--maps-token");
+            let maps_interval: u64 = args
+                .take("--maps-interval")
+                .map(|s| s.parse())
+                .transpose()
+                .map_err(|e| format!("--maps-interval: {e}"))?
+                .filter(|s| *s > 0)
+                .unwrap_or(30);
             let mut mappings = Vec::new();
             for m in args.take_all("--map") {
                 let (port, target) = m
@@ -217,10 +231,16 @@ fn run() -> Result<(), String> {
                 mappings.push(relay::RelayMapping { listen, upstream });
             }
             args.finish()?;
-            if mappings.is_empty() {
-                return Err("relay: give --map PORT=HOST:PORT (repeatable) or --listen A --to B".into());
+            if mappings.is_empty() && maps_url.is_none() {
+                return Err("relay: give --map PORT=HOST:PORT (repeatable), --listen A --to B, or --maps-url URL".into());
             }
-            relay::run(mappings).map_err(|e| format!("relay: {e}"))
+            relay::run(relay::RelayConfig {
+                maps: mappings,
+                maps_url,
+                maps_token,
+                maps_interval: Duration::from_secs(maps_interval),
+            })
+            .map_err(|e| format!("relay: {e}"))
         }
         #[cfg(feature = "tunnel")]
         _ => usage(),
