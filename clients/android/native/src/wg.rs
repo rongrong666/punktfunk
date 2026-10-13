@@ -85,6 +85,7 @@ fn start_tunnel(files_dir: &str, server: &str, server_pub: &str) -> String {
     stop_tunnel();
     let cfg = pf_wgtunnel::client::ClientConfig {
         server: server_addr,
+            retarget: None,
         private_key,
         server_public,
         listen_quic: ([127, 0, 0, 1], WG_LOCAL_QUIC_PORT).into(),

@@ -244,6 +244,9 @@ struct StreamState {
     /// (skip capture/attach on a late `Connected`) and route its end back silently.
     canceled: bool,
     ready_announced: bool,
+    /// Loss probe → relay fallback accumulation (`None` once decided). See
+    /// [`RelayProbeState`].
+    relay_probe: Option<RelayProbeState>,
     mode_line: String,
     /// Window title base (host label) — starts as `opts.window_title`, replaced live when the
     /// host's advertised name arrives via `title_slot`.
@@ -402,6 +405,55 @@ struct StreamState {
     params: SessionParams,
 }
 
+/// Loss probe → relay fallback: stats-window accumulation while the probe is
+/// live. Armed at connect when the session carries a relay endpoint AND a WG
+/// retarget handle; decided once (switch or stay), never re-armed — and a
+/// session that already switched never probes again (the shared
+/// `relay.active` in params survives the re-dial).
+struct RelayProbeState {
+    /// Counted (non-probe-pause) stats windows, ≈ seconds of video.
+    coverage: Duration,
+    frames: u64,
+    lost: u64,
+}
+
+/// The probe coverage before a verdict (~2.5 s of real video).
+const RELAY_PROBE_COVERAGE: Duration = Duration::from_millis(2500);
+/// Fewest counted frames before a verdict may trip — a sparse sample says
+/// nothing (a menu idling at 3 fps is not a lossy link).
+const RELAY_PROBE_MIN_FRAMES: u64 = 120;
+
+/// `YUNHUAN_RELAY_LOSS_PPM`: the windowed unrecoverable-frame share that
+/// switches the session to the relay. Default 3 % (30 000 ppm).
+fn relay_loss_threshold_ppm() -> u32 {
+    std::env::var("YUNHUAN_RELAY_LOSS_PPM")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(30_000)
+}
+
+/// The probe verdict: enough counted frames, and the loss share at/over the
+/// threshold. `lost`/`frames` are AU counts over the probe coverage.
+fn relay_probe_verdict(lost: u64, frames: u64, threshold_ppm: u32) -> bool {
+    frames >= RELAY_PROBE_MIN_FRAMES
+        && lost.saturating_mul(1_000_000)
+            >= (frames + lost).saturating_mul(u64::from(threshold_ppm))
+}
+
+impl RelayProbeState {
+    fn arm(params: &SessionParams) -> Option<RelayProbeState> {
+        let armed = params.relay.via.is_some()
+            && params.relay.retarget.is_some()
+            && !params.relay.active.load(Ordering::Relaxed);
+        armed.then(|| RelayProbeState {
+            coverage: Duration::ZERO,
+            frames: 0,
+            lost: 0,
+        })
+    }
+}
+
 impl StreamState {
     /// `wake`: pushes a [`FrameWake`] SDL event as each decoded frame lands, via a tiny
     /// forwarder thread that owns the pump's frame channel. This is what lets the run
@@ -428,6 +480,7 @@ impl StreamState {
         let latch_grid = params.phase_lock.then(|| params.latch_grid.clone());
         // Kept for a codec-fallback re-dial (`SessionEvent::CodecFallback`).
         let retry_params = params.clone();
+        let relay_probe = RelayProbeState::arm(&params);
         let handle = session::start(params);
         let (wake_tx, wake_rx) = async_channel::bounded(2);
         let pump_rx = handle.frames.clone();
@@ -453,6 +506,7 @@ impl StreamState {
             force_software,
             canceled: false,
             ready_announced: false,
+            relay_probe,
             mode_line: String::new(),
             title_base,
             title_slot,
@@ -1968,7 +2022,12 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         // Only the Compact tier ships: a stored Normal/Detailed from an older
                         // config renders compact too (the OSD is one style, top-right,
                         // Chinese labels).
-                        _ => compact_osd_text(&s, &st.presented, st.profile.as_deref()),
+                        _ => compact_osd_text(
+                            &s,
+                            &st.presented,
+                            st.profile.as_deref(),
+                            st.params.relay.active.load(Ordering::Relaxed),
+                        ),
                     };
                     if stats_verbosity != StatsVerbosity::Off {
                         // The stdout line is the machine interface (shell status card,
@@ -1985,7 +2044,69 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         );
                         println!("stats: {}", full.replace('\n', " | "));
                     }
+                    // Loss probe → relay fallback: accumulate real-video windows (a
+                    // near-empty window — the startup capacity probe pauses video — says
+                    // nothing and is skipped), then decide ONCE. The switch re-dials
+                    // through the same loopback relay retargeted at the relay host: the
+                    // user is already playing, so accept the ~1 s black frame a re-dial
+                    // costs; one-way for the session (anti-flap). Runs before `s` moves
+                    // into `last_stats`.
+                    let mut switch_to_relay: Option<u32> = None;
+                    if let Some(probe) = &mut st.relay_probe {
+                        if s.fps >= 1.0 {
+                            probe.coverage += Duration::from_secs(1);
+                            probe.frames += s.fps.round() as u64;
+                            probe.lost += u64::from(s.lost);
+                        }
+                        if probe.coverage >= RELAY_PROBE_COVERAGE {
+                            let (lost, frames) = (probe.lost, probe.frames);
+                            let threshold = relay_loss_threshold_ppm();
+                            if relay_probe_verdict(lost, frames, threshold) {
+                                switch_to_relay =
+                                    Some((lost.saturating_mul(1_000_000) / (frames + lost).max(1))
+                                        as u32);
+                            } else {
+                                tracing::info!(
+                                    lost,
+                                    frames,
+                                    threshold_ppm = threshold,
+                                    "relay probe: link is clean — staying direct"
+                                );
+                            }
+                            st.relay_probe = None; // decided either way
+                        }
+                    }
                     st.last_stats = Some(s);
+                    if let Some(ppm) = switch_to_relay {
+                        let via = st.params.relay.via.expect("armed probe has a via");
+                        let retarget = st.params.relay.retarget.clone().expect("armed probe has one");
+                        tracing::info!(
+                            relay = %via,
+                            loss_ppm = ppm,
+                            "loss probe tripped — switching transport to the relay"
+                        );
+                        // Machine interface for the platform (k3): one line, only
+                        // on an actual switch.
+                        println!("{{\"relay\":true,\"loss_ppm\":{ppm}}}");
+                        retarget(via);
+                        st.params.relay.active.store(true, Ordering::Relaxed);
+                        let params = st.params.clone();
+                        redial(
+                            &mut stream,
+                            params,
+                            "丢包过高，切换中继线路",
+                            &gamepad,
+                            &mut window,
+                            &mouse,
+                            inhibit_shortcuts,
+                            &opts,
+                            &mut overlay,
+                            &events,
+                            present_priority,
+                            native.refresh_hz,
+                        );
+                        break;
+                    }
                 }
                 // The session's access — the Welcome's advert first, then every
                 // mid-session AccessUpdate (design §7). Re-gate the live capture to the
@@ -3341,7 +3462,12 @@ fn set_stats_tier(
         st.osd_text = match &st.last_stats {
             Some(s) => match *verbosity {
                 StatsVerbosity::Off => String::new(),
-                _ => compact_osd_text(s, &st.presented, st.profile.as_deref()),
+                _ => compact_osd_text(
+                    s,
+                    &st.presented,
+                    st.profile.as_deref(),
+                    st.params.relay.active.load(Ordering::Relaxed),
+                ),
             },
             None => String::new(),
         };
@@ -3673,7 +3799,7 @@ const ACCESS_NOTICE_S: u64 = 6;
 /// stack in the window's top-right corner ([`draw_osd_panel`]'s right-hand column). Kept
 /// separate from [`stats_text`] — that one is the stdout `stats:` machine interface, whose
 /// format parsers depend on.
-fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>) -> String {
+fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>, via_relay: bool) -> String {
     let mut lines = vec![format!("帧率 {:.0}", s.fps)];
     // The latency line waits for the first presenter window (0 = no capture→displayed
     // samples yet), same rule as the legacy compact tier.
@@ -3681,8 +3807,11 @@ fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>) -> St
         lines.push(format!("延迟 {:.1} ms", p.e2e_p50_ms));
     }
     lines.push(format!("码率 {:.0} Mbps", s.mbps));
+    // The transport route (relay fallback): 直连 normally, 中继 after the loss
+    // probe switched the session's transport.
+    lines.push(format!("线路 {}", if via_relay { "中继" } else { "直连" }));
     if s.lost > 0 {
-        lines.push(format!("丢包 {}", s.lost));
+        lines.push(format!("丢包 {:.1}%", s.lost_pct));
     }
     if let Some(name) = profile {
         lines.push(format!("方案 {name}"));
@@ -4370,22 +4499,40 @@ mod tests {
     }
 
     /// The Compact OSD: a vertical stack of Chinese-labelled lines for the top-right
-    /// column; the latency line gates on the first presented window.
+    /// column; the latency line gates on the first presented window. The 线路 line is
+    /// 直连 by default and 中继 after the loss probe switched the transport; the loss
+    /// line renders the window's share as a percentage.
     #[test]
     fn compact_osd_is_vertical_chinese() {
         let (s, p) = sample();
         assert_eq!(
-            compact_osd_text(&s, &p, None),
-            "帧率 120\n延迟 6.4 ms\n码率 24 Mbps\n丢包 3"
+            compact_osd_text(&s, &p, None, false),
+            "帧率 120\n延迟 6.4 ms\n码率 24 Mbps\n线路 直连\n丢包 0.4%"
         );
         let no_window = PresentedWindow {
             e2e_p50_ms: 0.0,
             ..Default::default()
         };
         assert_eq!(
-            compact_osd_text(&s, &no_window, Some("游戏")),
-            "帧率 120\n码率 24 Mbps\n丢包 3\n方案 游戏"
+            compact_osd_text(&s, &no_window, Some("游戏"), true),
+            "帧率 120\n码率 24 Mbps\n线路 中继\n丢包 0.4%\n方案 游戏"
         );
+    }
+
+    /// The relay probe verdict: the minimum-sample gate, the threshold edge, and the
+    /// share math (lost is counted in the denominator, as the OSD's lost_pct does).
+    #[test]
+    fn relay_probe_verdict_math() {
+        // Too few frames: any loss rate stays a non-verdict.
+        assert!(!relay_probe_verdict(50, 10, 30_000));
+        // Clean link.
+        assert!(!relay_probe_verdict(0, 1_000, 30_000));
+        // 3 % exactly trips (at/over); just under does not.
+        assert!(relay_probe_verdict(30, 970, 30_000));
+        assert!(!relay_probe_verdict(29, 971, 30_000));
+        // A tunable threshold moves the edge.
+        assert!(relay_probe_verdict(30, 970, 30_000));
+        assert!(!relay_probe_verdict(30, 970, 31_000));
     }
 
     /// The tier ladder: Off is empty, Compact is one line, Normal adds the mode + e2e

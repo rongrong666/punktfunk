@@ -294,6 +294,11 @@ mod session_main {
         // Paced delivery (v0.43.0): the resolved spec carries the host's profile; `None` =
         // resolve from the store below (the compat path), exactly like `clipboard_override`.
         delivery_override: Option<u8>,
+        // Relay fallback: the relay endpoint from argv/spec (already parsed), and the WG
+        // client relay's retarget handle (`None` on a direct — non-WG — session: the relay
+        // carries WG only, so the probe then never arms).
+        relay_via: Option<std::net::SocketAddr>,
+        wg_retarget: Option<pf_wgtunnel::client::RetargetHandle>,
         addr: String,
         port: u16,
         pin: Option<[u8; 32]>,
@@ -326,6 +331,20 @@ mod session_main {
                 .find_by_addr(&lookup_addr.0, lookup_addr.1)
                 .and_then(|h| h.delivery)
                 .unwrap_or(0)
+        });
+        // The relay endpoint: argv/spec wins; else the host record's stored one (parsed —
+        // a bad stored string warns and reads as off, never breaks the connect).
+        let relay_via = relay_via.or_else(|| {
+            trust::KnownHosts::load()
+                .find_by_addr(&lookup_addr.0, lookup_addr.1)
+                .and_then(|h| h.relay_via.as_deref().map(str::trim).map(str::to_string))
+                .and_then(|s| match s.parse() {
+                    Ok(a) => Some(a),
+                    Err(e) => {
+                        tracing::warn!(value = %s, "stored relay_via does not parse ({e}) — off");
+                        None
+                    }
+                })
         });
         // Re-apply the shell-persisted forwarded-controller pin (stable `vid:pid:name`
         // key) to OUR gamepad service — the shells' in-process services can't reach this
@@ -483,6 +502,14 @@ mod session_main {
             pad_speaker: settings.pad_speaker.clone(),
             clipboard,
             delivery: Some(delivery).filter(|d| *d > 0),
+            relay: pf_client_core::session::RelayFallback {
+                via: relay_via,
+                retarget: wg_retarget.map(|h| {
+                    std::sync::Arc::new(move |addr: std::net::SocketAddr| h.set(addr))
+                        as std::sync::Arc<dyn Fn(std::net::SocketAddr) + Send + Sync>
+                }),
+                active: Default::default(),
+            },
             // Plain sessions play their audio plane; only the screen wall (its own
             // module, its own params) turns it off.
             audio: true,
@@ -1090,8 +1117,15 @@ mod session_main {
                         }
                     },
                 };
+                // The retarget handle is per-WG-session, seeded with the direct host
+                // address the config opens with; the loss probe moves it to the relay.
+                let relay_retarget = pf_wgtunnel::client::RetargetHandle::new(server_addr);
                 let cfg = pf_wgtunnel::client::ClientConfig {
                     server: server_addr,
+                    // The relay-fallback handle: the presenter's loss probe can move this
+                    // tunnel's upstream to the relay host mid-process. Seeded with the
+                    // direct address the config opens with.
+                    retarget: Some(relay_retarget.clone()),
                     private_key: match pf_wgtunnel::keys::parse_private_key(&client_key) {
                         Ok(k) => k,
                         Err(e) => {
@@ -1129,7 +1163,7 @@ mod session_main {
                         }
                     })
                     .ok();
-                Some((lq, ld))
+                Some((lq, ld, relay_retarget))
             }
             _ => {
                 json_line(
@@ -1140,10 +1174,29 @@ mod session_main {
                 return EXIT_CONNECT_FAILED;
             }
         };
-        let (dial_addr, dial_port) = if let Some((lq, _)) = wg {
-            ("127.0.0.1".to_string(), lq)
+        // `--relay-via 中继IP:映射端口` (relay fallback): the loss probe retargets the WG
+        // tunnel to this endpoint when the direct path measurably loses frames. Needs the
+        // WG overlay (the relay carries WG only); without it the flag is inert with a warn.
+        let relay_via: Option<std::net::SocketAddr> = match arg_value("--relay-via") {
+            Some(v) => match v.trim().parse() {
+                Ok(a) => Some(a),
+                Err(_) => match std::net::ToSocketAddrs::to_socket_addrs(&v.trim()) {
+                    Ok(mut it) => it.next(),
+                    Err(e) => {
+                        json_line("error", &format!("--relay-via: resolve {v}: {e}"), None);
+                        return EXIT_CONNECT_FAILED;
+                    }
+                },
+            },
+            None => None,
+        };
+        let (dial_addr, dial_port, wg_retarget) = if let Some((lq, _, rt)) = &wg {
+            ("127.0.0.1".to_string(), *lq, Some(rt.clone()))
         } else {
-            (addr.clone(), port)
+            if relay_via.is_some() {
+                tracing::warn!("--relay-via without --wg-server: the probe is off (the relay carries WG only)");
+            }
+            (addr.clone(), port, None)
         };
 
         let identity = match trust::load_or_create_identity() {
@@ -1159,11 +1212,12 @@ mod session_main {
         // `--connect`, an old Decky script) the session resolves for itself through the SAME
         // helper, so the two modes cannot drift.
         let spec = arg_value("--resolved-spec").map(std::path::PathBuf::from);
-        let (settings, profile_name, clipboard_override, delivery_override) = match &spec {
+        let (settings, profile_name, clipboard_override, delivery_override, relay_via_spec) =
+            match &spec {
             Some(path) => match pf_client_core::orchestrate::ResolvedSpec::read(path) {
                 Ok(s) => {
                     tracing::info!(path = %path.display(), "running from a resolved spec");
-                    (s.settings, s.profile, Some(s.clipboard), s.delivery)
+                    (s.settings, s.profile, Some(s.clipboard), s.delivery, s.relay_via)
                 }
                 Err(e) => {
                     json_line("error", &format!("resolved spec: {e}"), None);
@@ -1173,7 +1227,7 @@ mod session_main {
             None => {
                 let (settings, profile) =
                     trust::effective_settings(&addr, port, profile_arg().as_deref());
-                (settings, profile.map(|p| p.name), None, None)
+                (settings, profile.map(|p| p.name), None, None, None)
             }
         };
         if let Some(name) = &profile_name {
@@ -1307,6 +1361,19 @@ mod session_main {
             render_scale_max_dim: yunhuan_core::render_scale::max_dimension(&settings.codec),
         };
 
+        // --relay-via (argv) wins over the spec's relay_via (the platform's assignment);
+        // a stored record fallback happens inside session_params.
+        let relay_via_spec_parsed = relay_via_spec.as_deref().and_then(|s| {
+            match s.trim().parse::<std::net::SocketAddr>() {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    tracing::warn!(value = %s, "spec relay_via does not parse ({e}) — off");
+                    None
+                }
+            }
+        });
+        let relay_via = relay_via.or(relay_via_spec_parsed);
+
         let outcome =
             pf_presenter::run_session(opts, move |gamepad, native, force_software, vulkan| {
                 session_params(
@@ -1314,6 +1381,8 @@ mod session_main {
                     profile_name,
                     clipboard_override,
                     delivery_override,
+                    relay_via,
+                    wg_retarget.clone(),
                     dial_addr,
                     dial_port,
                     pin,

@@ -187,6 +187,9 @@ fn connect(host: &BizHost, bin: &std::path::Path, fullscreen: bool, timeout: Opt
         // 发送整形（paced delivery，v0.43.0）：出厂默认不整形（burst，行为与之前一致）；
         // 跨运营商/突发丢包链路可按主机写 Some(1)=Capped 或 Some(2)=Smooth。
         delivery: None,
+        // 中继兜底（丢包探测自动切换）：中台按订单下发，例如
+        // Some("101.132.74.90:47235")；None = 直连探测都不跑。
+        relay_via: None,
     };
     let spec_path = match spec.write_temp() {
         Ok(p) => p,

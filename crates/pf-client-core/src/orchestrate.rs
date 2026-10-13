@@ -101,6 +101,10 @@ pub struct ConnectPlan {
     /// unchanged) — the host record's per-host paced-delivery setting (v0.43.0), resolved
     /// here for the same reason as `clipboard`.
     pub delivery: Option<u8>,
+    /// This host's relay-fallback endpoint as written on its record
+    /// (`中继IP:映射端口`; `None` = off) — the session parses it. Resolved here for the
+    /// same reason as `clipboard`/`delivery`.
+    pub relay_via: Option<String>,
     /// Explicit WG relay loopback pair for this launch: a batch spawner (the screen wall)
     /// allocates one pair per tile up front via [`alloc_relay_pair`], closing the bind-race
     /// between the probe in `free_relay_ports` and each child's own bind. `None` = probe at
@@ -130,6 +134,7 @@ impl ConnectPlan {
             tofu: false,
             clipboard: host.clipboard_sync,
             delivery: host.delivery,
+            relay_via: host.relay_via.clone(),
             wg_relay_ports: None,
         }
     }
@@ -218,6 +223,7 @@ impl ConnectPlan {
             tofu: false,
             clipboard: host.clipboard_sync,
             delivery: host.delivery,
+            relay_via: host.relay_via.clone(),
             wg_relay_ports: None,
         }
     }
@@ -230,6 +236,7 @@ impl ConnectPlan {
             clipboard,
             profile: self.profile.as_ref().map(|p| p.name.clone()),
             delivery: self.delivery,
+            relay_via: self.relay_via.clone(),
         }
     }
 
@@ -605,6 +612,12 @@ pub struct ResolvedSpec {
     /// k3 and other spawners read this straight from the spec JSON).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<u8>,
+    /// The relay-fallback endpoint the platform assigns for this order
+    /// (`"中继IP:映射端口"`, e.g. `"101.132.74.90:47235"`): the session probes the direct
+    /// WG path's loss right after connect and re-dials through the relay when it trips.
+    /// `None`/absent = the probe never runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_via: Option<String>,
 }
 
 impl ResolvedSpec {
@@ -979,6 +992,7 @@ mod tests {
             tofu: false,
             clipboard: false,
             delivery: None,
+            relay_via: None,
             wg_relay_ports: None,
         };
         assert_eq!(
@@ -1036,6 +1050,7 @@ mod tests {
             tofu: false,
             clipboard: false,
             delivery: None,
+            relay_via: None,
             wg_relay_ports: Some((9777, 9778)),
         };
         let args = plan.session_args();
@@ -1165,6 +1180,7 @@ mod tests {
             clipboard: true,
             profile: Some("Work".into()),
             delivery: Some(2),
+            relay_via: Some("101.132.74.90:47235".into()),
         };
         let json = serde_json::to_string(&spec).unwrap();
         assert_eq!(serde_json::from_str::<ResolvedSpec>(&json).unwrap(), spec);
@@ -1174,11 +1190,13 @@ mod tests {
         let plain = ResolvedSpec {
             profile: None,
             delivery: None,
+            relay_via: None,
             ..spec.clone()
         };
         let json = serde_json::to_string(&plain).unwrap();
         assert!(!json.contains("profile"));
         assert!(!json.contains("delivery"));
+        assert!(!json.contains("relay_via"));
         assert_eq!(serde_json::from_str::<ResolvedSpec>(&json).unwrap(), plain);
     }
 

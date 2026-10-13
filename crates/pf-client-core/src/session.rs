@@ -21,6 +21,23 @@ use std::time::{Duration, Instant};
 /// needs and the only reason the derive exists. Every field is either plain data or an
 /// `Arc` the retry deliberately SHARES: the same `force_software` flag and the same
 /// presenter-written `latch_grid`, because they belong to the presenter, not the session.
+/// The loss-probe → relay fallback bundle (client-side only, no protocol change):
+/// a WG session that measurably loses frames right after connect switches its
+/// transport to the relay endpoint and re-dials. See pf-presenter's probe loop.
+#[derive(Clone, Default)]
+pub struct RelayFallback {
+    /// The relay endpoint (`中继IP:该主机的映射端口`). `None` = the feature is off.
+    pub via: Option<std::net::SocketAddr>,
+    /// Retargets the running in-process WG client relay's upstream (the closure the
+    /// shell built over `pf_wgtunnel::client::RetargetHandle`). `None` = no WG overlay
+    /// (or a relay that cannot retarget) — the probe never arms then: relaying a direct
+    /// (non-WG) session is meaningless, the relay only carries WG.
+    pub retarget: Option<std::sync::Arc<dyn Fn(std::net::SocketAddr) + Send + Sync>>,
+    /// Set once the switch happened. Shared across the re-dial (`redial` clones params):
+    /// the fresh session reads it for the OSD route line and to never probe twice.
+    pub active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 #[derive(Clone)]
 pub struct SessionParams {
     pub host: String,
@@ -86,6 +103,8 @@ pub struct SessionParams {
     /// The delivery profile to ask the host for (`1` capped / `2` smooth), from the host
     /// record via the resolved spec (paced delivery, v0.43.0). `None`/`0` = burst, as before.
     pub delivery: Option<u8>,
+    /// The relay-fallback bundle (loss probe → relay switch): off by default.
+    pub relay: RelayFallback,
     /// Decode + play the session's audio plane. `false` for the screen wall — N tiled
     /// sessions would otherwise open N output streams and mix into noise; the wall is
     /// video-only by design.

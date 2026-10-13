@@ -460,6 +460,12 @@ pub struct KnownHost {
     /// nothing and the session streams as before (burst).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<u8>,
+    /// Relay fallback endpoint for this host (`中继IP:映射端口`, e.g.
+    /// `"101.132.74.90:47235"`): a WG session that measurably loses frames right after
+    /// connect retargets its tunnel through this relay and re-dials. `None` = off.
+    /// Stored as the written string (parsed at connect) so a hostname form survives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_via: Option<String>,
 }
 
 /// Serde default for [`KnownHost::clipboard_sync`] — ON. See the field for why this is a
@@ -496,6 +502,7 @@ impl Default for KnownHost {
             wg: None,
             last_mode: None,
             delivery: None,
+            relay_via: None,
         }
     }
 }
@@ -739,6 +746,10 @@ impl KnownHosts {
             // carrying a value (the edit sheet) moves it.
             if entry.delivery.is_some() {
                 h.delivery = entry.delivery;
+            }
+            // And the relay-fallback endpoint rides the identical rule.
+            if entry.relay_via.is_some() {
+                h.relay_via = entry.relay_via;
             }
             if !entry.pinned_profiles.is_empty() {
                 h.pinned_profiles = entry.pinned_profiles;
@@ -2523,6 +2534,7 @@ mod tests {
                 wg: None,
                 last_mode: None,
                 delivery: Some(2),
+                relay_via: None,
             }],
         };
         // What `persist_host` builds: a trust decision, nothing else.
@@ -2645,6 +2657,7 @@ mod tests {
                 wg: None,
                 last_mode: None,
                 delivery: None,
+                relay_via: None,
             }],
         };
         // The re-pair: same box, same address, a certificate the client has never seen.

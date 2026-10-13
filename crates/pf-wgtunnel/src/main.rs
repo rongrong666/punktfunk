@@ -180,6 +180,7 @@ fn run() -> Result<(), String> {
                 keys::parse_public_key(&server_pub).map_err(|e| format!("--server-pub: {e}"))?;
             client::run_client(client::ClientConfig {
                 server: server_addr,
+            retarget: None,
                 private_key,
                 server_public,
                 listen_quic,

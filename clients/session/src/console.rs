@@ -253,6 +253,10 @@ pub fn run(target: Option<&str>) -> u8 {
                         None,
                         // …nor a delivery one — the store lookup inside covers it.
                         None,
+                        // …nor a relay one — same fallback; the console's WG relay does not
+                        // retarget (no handle this side).
+                        None,
+                        None,
                         addr.clone(),
                         port,
                         Some(pin),

@@ -207,6 +207,7 @@ pub(crate) fn start_tile(
                 .map_err(|e: std::io::Error| format!("解析 {} 失败：{e}", host.addr))?;
             let cfg = pf_wgtunnel::client::ClientConfig {
                 server: server_addr,
+            retarget: None,
                 private_key: pf_wgtunnel::keys::parse_private_key(&w.client_priv)
                     .map_err(|e| format!("wg 客户端密钥：{e}"))?,
                 server_public: pf_wgtunnel::keys::parse_public_key(&w.server_pub)
@@ -289,6 +290,7 @@ pub(crate) fn start_tile(
         // Preview tiles keep the default burst delivery — the per-host profile is for
         // real sessions.
         delivery: None,
+        relay: Default::default(),
         audio: false,
         // No local cursor rendering in a tile — the host composites the pointer.
         cursor_forward: false,

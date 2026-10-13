@@ -28,9 +28,42 @@ pub const CLIENT_IP: Ipv4Addr = Ipv4Addr::new(10, 8, 0, 2);
 const KIND_QUIC: u8 = 0;
 const KIND_DATA: u8 = 1;
 
+/// A live handle that moves a running client relay's upstream. Read by the
+/// relay's 250 ms timer tick; a change re-`connect`s the WG socket (UDP connect
+/// swaps the default peer — in-flight packets of that instant may land on
+/// either side, both being the same WG host end, once directly and once via the
+/// relay, so the race is benign).
+#[derive(Clone)]
+pub struct RetargetHandle {
+    inner: Arc<Mutex<SocketAddr>>,
+}
+
+impl RetargetHandle {
+    pub fn new(initial: SocketAddr) -> RetargetHandle {
+        RetargetHandle {
+            inner: Arc::new(Mutex::new(initial)),
+        }
+    }
+
+    /// Point the tunnel at `addr` from the relay's next timer tick.
+    pub fn set(&self, addr: SocketAddr) {
+        *self.inner.lock().unwrap() = addr;
+    }
+
+    pub fn get(&self) -> SocketAddr {
+        *self.inner.lock().unwrap()
+    }
+}
+
 pub struct ClientConfig {
     /// Public server address (host gate).
     pub server: SocketAddr,
+    /// Live upstream-retarget handle (the relay-fallback switch): the timer
+    /// thread applies a changed value with a plain re-`connect` of the WG
+    /// socket — WG roams by key, not by address, so the established tunnel
+    /// survives the move (the same host gate answers through the relay).
+    /// `None` = fixed upstream.
+    pub retarget: Option<RetargetHandle>,
     /// This client's static private key.
     pub private_key: X25519SecretKey,
     /// Server's static public key.
@@ -50,6 +83,7 @@ pub struct ClientConfig {
 struct Shared {
     tunn: Tunn,
     wg: UdpSocket,
+    retarget: Option<RetargetHandle>,
     /// (kind, local client source port) -> local client address.
     flows: Mutex<HashMap<(u8, u16), SocketAddr>>,
     quic_sock: UdpSocket,
@@ -233,6 +267,7 @@ fn run_client_impl(cfg: ClientConfig, stop: Option<Arc<AtomicBool>>) -> io::Resu
     let shared = Arc::new(Shared {
         tunn: *tunn,
         wg,
+        retarget: cfg.retarget,
         flows: Mutex::new(HashMap::new()),
         quic_svc: cfg.quic_target_port,
         data_svc: cfg.data_target_port,
@@ -264,15 +299,50 @@ fn run_client_impl(cfg: ClientConfig, stop: Option<Arc<AtomicBool>>) -> io::Resu
 
     // Timer thread: handshake retransmits, keepalives, session rotation — and, when
     // stoppable, the loop whose exit drops the last Shared and unwinds the relay.
+    let mut applied_server = cfg.server;
     loop {
         thread::sleep(Duration::from_millis(250));
         if shared.stopped() {
             return Ok(());
+        }
+        // Relay-fallback switch: the owner pointed the tunnel elsewhere (a
+        // relay host). Re-connect the WG socket; the tunnel's keys carry the
+        // session across, so no re-handshake is owed.
+        if let Some(h) = &shared.retarget {
+            let want = h.get();
+            if want != applied_server {
+                match shared.wg.connect(want) {
+                    Ok(()) => {
+                        eprintln!(
+                            "[wgtunnel-client] upstream {applied_server} → {want} (retargeted)"
+                        );
+                        applied_server = want;
+                    }
+                    Err(e) => eprintln!("[wgtunnel-client] retarget to {want}: {e}"),
+                }
+            }
         }
         let mut dst = [0u8; 2048];
         if let TunnResult::WriteToNetwork(pkt) = shared.tunn.update_timers(&mut dst) {
             let v = pkt.to_vec();
             let _ = send_wg(&shared, &v);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retarget_handle_round_trips() {
+        let a: SocketAddr = "61.177.133.118:47235".parse().unwrap();
+        let b: SocketAddr = "101.132.74.90:20001".parse().unwrap();
+        let h = RetargetHandle::new(a);
+        assert_eq!(h.get(), a);
+        h.set(b);
+        assert_eq!(h.get(), b);
+        // A clone sees the same value (the relay and the session hold copies).
+        assert_eq!(h.clone().get(), b);
     }
 }

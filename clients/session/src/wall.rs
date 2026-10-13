@@ -154,6 +154,7 @@ fn spawn_relay(host: &WallHost, wg: &WallWg) -> Result<(Arc<AtomicBool>, std::th
         .map_err(|e: std::io::Error| format!("resolve {}: {e}", host.addr))?;
     let cfg = pf_wgtunnel::client::ClientConfig {
         server: server_addr,
+            retarget: None,
         private_key: pf_wgtunnel::keys::parse_private_key(&wg.client_key)
             .map_err(|e| format!("wg client key: {e}"))?,
         server_public: pf_wgtunnel::keys::parse_public_key(&wg.server_pub)
@@ -309,6 +310,7 @@ pub(crate) fn spawn_tile(
         // The wall's tiles stream as before (burst): paced delivery is a per-host setting
         // the wall's ad-hoc targets don't carry.
         delivery: None,
+        relay: Default::default(),
         audio: false,
         // No local cursor rendering in a wall tile — the host composites the pointer.
         cursor_forward: false,
