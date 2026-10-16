@@ -1798,6 +1798,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     // further down uses.
                     action @ (OverlayAction::SetStatsOverlay(_)
                     | OverlayAction::SetCodec(_)
+                    | OverlayAction::SetTransport { .. }
                     | OverlayAction::ToggleFullscreen) => {
                         menu_action(
                             action,
@@ -2048,7 +2049,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                             &s,
                             &st.presented,
                             st.profile.as_deref(),
-                            st.params.relay.active.load(Ordering::Relaxed),
+                            st.params.relay.on_relay.load(Ordering::Relaxed),
                         ),
                     };
                     if stats_verbosity != StatsVerbosity::Off {
@@ -2112,6 +2113,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         println!("{{\"relay\":true,\"loss_ppm\":{ppm}}}");
                         retarget(via);
                         st.params.relay.active.store(true, Ordering::Relaxed);
+                        st.params.relay.on_relay.store(true, Ordering::Relaxed);
                         let params = st.params.clone();
                         redial(
                             &mut stream,
@@ -2366,6 +2368,11 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     stats_on: stats_verbosity != StatsVerbosity::Off,
                     fullscreen,
                     content_top,
+                    via_relay: st.params.relay.on_relay.load(Ordering::Relaxed),
+                    // Enabled with a known relay endpoint — or while already ON it
+                    // (switching back to direct needs no endpoint).
+                    relay_available: st.params.relay.via.is_some()
+                        || st.params.relay.on_relay.load(Ordering::Relaxed),
                 })
             });
             // The software-cursor position the overlay draws while the menu panel is open
@@ -3488,7 +3495,7 @@ fn set_stats_tier(
                     s,
                     &st.presented,
                     st.profile.as_deref(),
-                    st.params.relay.active.load(Ordering::Relaxed),
+                    st.params.relay.on_relay.load(Ordering::Relaxed),
                 ),
             },
             None => String::new(),
@@ -3646,6 +3653,56 @@ fn menu_action(
             if let Err(e) = window.set_fullscreen(*fullscreen) {
                 tracing::warn!(error = %e, fullscreen = *fullscreen, "menu: failed to toggle fullscreen");
             }
+        }
+        OverlayAction::SetTransport { relay: want_relay } => {
+            let Some(st) = stream.as_ref() else { return true };
+            // Already on the asked-for route — the panel just closes, no re-dial.
+            if st.params.relay.on_relay.load(Ordering::Relaxed) == want_relay {
+                return true;
+            }
+            // The switch target: relay = the known endpoint; direct = the session's
+            // ORIGINAL host address (`record_addr` — the --wg-server value, never the
+            // loopback dial).
+            let target: Option<std::net::SocketAddr> = if want_relay {
+                st.params.relay.via
+            } else {
+                st.params
+                    .record_addr
+                    .as_ref()
+                    .and_then(|(a, p)| format!("{a}:{p}").parse().ok())
+            };
+            let Some(target) = target else {
+                tracing::warn!(relay = want_relay, "menu: transport switch has no target — ignored");
+                return true;
+            };
+            let Some(retarget) = st.params.relay.retarget.clone() else {
+                tracing::warn!("menu: transport switch without a WG relay — ignored");
+                return true;
+            };
+            // A manual switch LATCHES the probe off for the session: the user owns the
+            // route now (anti-flap); `active` stays set even on the way back to direct.
+            st.params.relay.active.store(true, Ordering::Relaxed);
+            st.params.relay.on_relay.store(want_relay, Ordering::Relaxed);
+            retarget(target);
+            let params = st.params.clone();
+            let msg = if want_relay { "手动切换中继线路" } else { "手动切换直连线路" };
+            tracing::info!(relay = want_relay, target = %target, "menu: {msg}");
+            // Machine interface (k3): the manual switch, like the probe's line.
+            println!("{{\"transport\":{}}}", if want_relay { "\"relay\"" } else { "\"direct\"" });
+            redial(
+                stream,
+                params,
+                msg,
+                gamepad,
+                window,
+                mouse,
+                inhibit_shortcuts,
+                opts,
+                overlay,
+                events,
+                present_priority,
+                native_refresh_hz,
+            );
         }
         OverlayAction::SetCodec(bit) => {
             let Some(st) = stream.as_ref() else { return true };

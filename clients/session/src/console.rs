@@ -300,6 +300,7 @@ pub fn run(target: Option<&str>) -> u8 {
                 // callback). Listed for the same fail-loudly reason as CopyText above.
                 OverlayAction::SetStatsOverlay(_)
                 | OverlayAction::SetCodec(_)
+                | OverlayAction::SetTransport { .. }
                 | OverlayAction::ToggleFullscreen => ActionOutcome::Handled,
                 OverlayAction::Quit => ActionOutcome::Quit,
             }

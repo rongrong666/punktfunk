@@ -50,6 +50,13 @@ pub enum OverlayAction {
     /// Stream control menu: switch codec — a `quic::CODEC_*` bit (0 = auto). Codec is fixed at
     /// the Welcome, so the run loop answers this with a full re-dial.
     SetCodec(u8),
+    /// Stream control menu: switch transport — `true` = via the relay (retarget the WG
+    /// tunnel's upstream to the session's known relay endpoint), `false` = back to the
+    /// direct host address. Both answer with a full re-dial, like the codec switch. A
+    /// manual switch latches the loss probe off for the session (anti-flap).
+    SetTransport {
+        relay: bool,
+    },
     /// Stream control menu: toggle the session window's fullscreen state — the F11 /
     /// Alt+Enter chord's panel equivalent.
     ToggleFullscreen,

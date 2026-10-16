@@ -112,6 +112,12 @@ pub struct MenuModel {
     /// host-reported cursor can never enter, so a button there is unclickable (field
     /// report). 0 on a non-letterboxed window — the old look, unchanged.
     pub content_top: f32,
+    /// The session is streaming VIA the relay right now (the 线路 row's highlighted chip).
+    pub via_relay: bool,
+    /// The 中继 chip is enabled: a relay endpoint is known (params/spec/record/Welcome), or
+    /// the session is on it already. Without one the chip is draw-only — there is nothing
+    /// to switch TO.
+    pub relay_available: bool,
 }
 
 /// One overlay image ready to composite: RGBA, PREMULTIPLIED alpha, already in

@@ -36,6 +36,12 @@ pub struct RelayFallback {
     /// Set once the switch happened. Shared across the re-dial (`redial` clones params):
     /// the fresh session reads it for the OSD route line and to never probe twice.
     pub active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The CURRENT transport: `true` = streaming via the relay. `active` latches "the
+    /// probe/manual switch happened, never probe again"; this one moves with every switch
+    /// — the probe sets both, a manual relay switch sets both, a manual direct switch
+    /// clears only this one (the user owns the route then). The OSD's 线路 line and the
+    /// menu's chip highlight read it.
+    pub on_relay: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -990,6 +996,10 @@ fn pump(
                     params
                         .relay
                         .active
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    params
+                        .relay
+                        .on_relay
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     match dial() {
                         Ok(c) => Arc::new(c),

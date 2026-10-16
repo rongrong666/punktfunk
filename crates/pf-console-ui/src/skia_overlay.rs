@@ -435,6 +435,11 @@ impl Overlay for SkiaOverlay {
                                     self.menu_open = false;
                                     OverlayAction::SetCodec(bit)
                                 }
+                                MenuChip::Transport(relay) => {
+                                    // A transport switch re-dials too.
+                                    self.menu_open = false;
+                                    OverlayAction::SetTransport { relay }
+                                }
                                 MenuChip::StatsOn(on) => OverlayAction::SetStatsOverlay(on),
                                 // Fullscreen toggles in place — the panel stays open.
                                 MenuChip::Fullscreen => OverlayAction::ToggleFullscreen,
@@ -689,7 +694,7 @@ impl Overlay for SkiaOverlay {
                 let g = self.menu_geom.as_ref().expect("just drawn");
                 tracing::debug!(
                     panel = ?g.panel,
-                    chips = ?g.chips.iter().map(|(l, _, r)| (*l, *r)).collect::<Vec<_>>(),
+                    chips = ?g.chips.iter().map(|(l, _, r, _)| (*l, *r)).collect::<Vec<_>>(),
                     "menu: panel geometry"
                 );
             }
@@ -1118,6 +1123,9 @@ const MENU_FAMILIES: &[&str] = &[
 enum MenuChip {
     /// 编码 row: prefer this codec on the re-dial (a `quic::CODEC_*` bit, `0` = 自动).
     Codec(u8),
+    /// 线路 row: false = 直连, true = 中继 (retarget the WG tunnel's upstream and
+    /// re-dial — the loss probe's switch, on demand).
+    Transport(bool),
     /// 统计浮层 row: true = 开 (the Compact tier), false = 关 (Off).
     StatsOn(bool),
     /// 全屏 row: toggle the session window's fullscreen state — the F11 / Alt+Enter
@@ -1127,16 +1135,16 @@ enum MenuChip {
 
 /// The 编码 row's chips: label + the codec bit a click prefers (`0` = 自动 — the re-dial
 /// then carries no preference). Mirrors `trust::Settings::preferred_codec`'s mapping.
-const CODEC_CHIPS: &[(&str, MenuChip)] = &[
-    ("自动", MenuChip::Codec(0)),
-    ("H.264", MenuChip::Codec(yunhuan_core::quic::CODEC_H264)),
-    ("H.265", MenuChip::Codec(yunhuan_core::quic::CODEC_HEVC)),
-    ("AV1", MenuChip::Codec(yunhuan_core::quic::CODEC_AV1)),
+const CODEC_CHIPS_ENABLED: &[(&str, MenuChip, bool)] = &[
+    ("自动", MenuChip::Codec(0), true),
+    ("H.264", MenuChip::Codec(yunhuan_core::quic::CODEC_H264), true),
+    ("H.265", MenuChip::Codec(yunhuan_core::quic::CODEC_HEVC), true),
+    ("AV1", MenuChip::Codec(yunhuan_core::quic::CODEC_AV1), true),
 ];
 /// The 统计浮层 row: 开 = the compact tier, 关 = Off.
-const STATS_CHIPS: &[(&str, MenuChip)] = &[
-    ("开", MenuChip::StatsOn(true)),
-    ("关", MenuChip::StatsOn(false)),
+const STATS_CHIPS_ENABLED: &[(&str, MenuChip, bool)] = &[
+    ("开", MenuChip::StatsOn(true), true),
+    ("关", MenuChip::StatsOn(false), true),
 ];
 
 /// The menu's drawn geometry for one frame — the button pill always, plus (while open)
@@ -1158,8 +1166,9 @@ struct MenuGeom {
     panel: Option<Rect>,
     /// Row label rects (编码 / 统计浮层 / 全屏) — draw-only, hit tests never need them.
     labels: Vec<(&'static str, Rect)>,
-    /// (label, identity, rect) per chip, row by row.
-    chips: Vec<(&'static str, MenuChip, Rect)>,
+    /// (label, identity, rect, enabled) per chip, row by row. A disabled chip (中继
+    /// without a known relay) draws dimmed and never hit-tests.
+    chips: Vec<(&'static str, MenuChip, Rect, bool)>,
 }
 
 /// The menu's whole layout for one frame: the top-center button, and — while `open` —
@@ -1182,6 +1191,7 @@ fn menu_layout(
     captured_relative: bool,
     content_top: f32,
     fullscreen: bool,
+    relay_available: bool,
 ) -> MenuGeom {
     let s = scale;
     // The button is a tab FLUSH to the content's top edge holding a chevron
@@ -1212,14 +1222,22 @@ fn menu_layout(
     let (_, metrics) = font.metrics();
     let line_h = metrics.descent - metrics.ascent + metrics.leading;
 
+    // The 线路 row: 中继 is enabled only with a known relay endpoint (or while already
+    // on it) — otherwise the session has nothing to switch TO (a dimmed chip says so).
+    let tp_chips = [
+        ("直连", MenuChip::Transport(false), true),
+        ("中继", MenuChip::Transport(true), relay_available),
+    ];
     // The 全屏 row is a single toggle chip; its label reads as the action it performs.
     let fs_chips = [(
         if fullscreen { "退出全屏" } else { "进入全屏" },
         MenuChip::Fullscreen,
+        true,
     )];
-    let rows: &[(&'static str, &[(&'static str, MenuChip)])] = &[
-        ("编码", CODEC_CHIPS),
-        ("统计浮层", STATS_CHIPS),
+    let rows: &[(&'static str, &[(&'static str, MenuChip, bool)])] = &[
+        ("编码", CODEC_CHIPS_ENABLED),
+        ("线路", &tp_chips),
+        ("统计浮层", STATS_CHIPS_ENABLED),
         ("全屏", &fs_chips),
     ];
     let chip_h = line_h + 2.0 * base::MENU_CHIP_PAD_Y * s;
@@ -1231,10 +1249,10 @@ fn menu_layout(
         .iter()
         .map(|(label, _)| font.measure_str(label, None).0)
         .fold(0.0f32, f32::max);
-    let chips_w = |chips: &[(&str, MenuChip)]| {
+    let chips_w = |chips: &[(&str, MenuChip, bool)]| {
         chips
             .iter()
-            .map(|(label, _)| font.measure_str(label, None).0 + 2.0 * chip_pad_x)
+            .map(|(label, _, _)| font.measure_str(label, None).0 + 2.0 * chip_pad_x)
             .sum::<f32>()
             + chip_gap * chips.len().saturating_sub(1) as f32
     };
@@ -1262,9 +1280,9 @@ fn menu_layout(
             Rect::from_xywh(panel.left() + base::MENU_PANEL_PAD * s, row_y, label_w, chip_h),
         ));
         let mut x = panel.left() + base::MENU_PANEL_PAD * s + label_w + base::MENU_LABEL_GAP * s;
-        for (chip_label, chip) in *chips {
+        for (chip_label, chip, enabled) in *chips {
             let w = font.measure_str(chip_label, None).0 + 2.0 * chip_pad_x;
-            chips_out.push((*chip_label, *chip, Rect::from_xywh(x, row_y, w, chip_h)));
+            chips_out.push((*chip_label, *chip, Rect::from_xywh(x, row_y, w, chip_h), *enabled));
             x += w + chip_gap;
         }
     }
@@ -1298,12 +1316,13 @@ fn draw_menu_chevron(canvas: &Canvas, button: Rect, open: bool, scale: f32) {
     canvas.draw_path(&path.detach(), &paint);
 }
 
-/// The chip under `(x, y)` in a drawn menu geometry, if any.
+/// The chip under `(x, y)` in a drawn menu geometry, if any. A disabled chip never
+/// hit-tests (中继 without a known relay is draw-only).
 fn menu_chip_at(geom: &MenuGeom, x: f32, y: f32) -> Option<MenuChip> {
     geom.chips
         .iter()
-        .find(|(_, _, rect)| rect.contains(Point::new(x, y)))
-        .map(|(_, chip, _)| *chip)
+        .find(|(_, _, rect, enabled)| *enabled && rect.contains(Point::new(x, y)))
+        .map(|(_, chip, _, _)| *chip)
 }
 
 /// The stream control menu: the top-center drop-down button (always, while the run loop
@@ -1329,6 +1348,7 @@ fn draw_menu(
         captured_relative,
         menu.content_top,
         menu.fullscreen,
+        menu.relay_available,
     );
     // The panel (the codec row is its widest row) is the menu's widest element; like
     // the hint pill, it fits itself to the window rather than letting a narrow one clip
@@ -1344,6 +1364,7 @@ fn draw_menu(
         captured_relative,
         menu.content_top,
         menu.fullscreen,
+        menu.relay_available,
     );
 
     // The button — a tab pinned FLUSH to the video content's top edge (the window's top
@@ -1382,17 +1403,25 @@ fn draw_menu(
             &fill(Color4f::new(1.0, 1.0, 1.0, 0.60)),
         );
     }
-    for (label, chip, rect) in &geom.chips {
+    for (label, chip, rect, enabled) in &geom.chips {
         let selected = match chip {
             // The negotiated codec is never 0, so 自动 only ever highlights cosmetically
             // never — a session always settles on a real codec at the Welcome.
             MenuChip::Codec(bit) => menu.codec == *bit,
+            MenuChip::Transport(relay) => menu.via_relay == *relay,
             MenuChip::StatsOn(on) => menu.stats_on == *on,
             // Highlighted while fullscreen IS on — the chip's label already reads as
             // the action ("退出全屏"), the highlight carries the state.
             MenuChip::Fullscreen => menu.fullscreen,
         };
-        let (bg, fg) = if selected {
+        let (bg, fg) = if !enabled {
+            // Disabled (中继 without a known relay): drawn dim, never selected, and the
+            // hit test already ignores it.
+            (
+                Color4f::new(1.0, 1.0, 1.0, 0.04),
+                Color4f::new(1.0, 1.0, 1.0, 0.30),
+            )
+        } else if selected {
             (
                 Color4f::new(1.0, 1.0, 1.0, 0.26),
                 Color4f::new(1.0, 1.0, 1.0, 0.98),
@@ -1442,7 +1471,7 @@ mod tests {
         for scale in [1.0, 2.0] {
             for content_top in [0.0, 60.0] {
                 let font = chrome_font(&test_font(), scale);
-                let geom = menu_layout(&font, 1280, scale, true, false, content_top, false);
+                let geom = menu_layout(&font, 1280, scale, true, false, content_top, false, true);
                 let (w, h) = (1280.0, 800.0);
                 assert!(geom.button.left >= 0.0 && geom.button.right <= w);
                 // Flush to the CONTENT's top edge — attached to it, not near it, and
@@ -1464,10 +1493,11 @@ mod tests {
                 assert!(panel.top >= geom.button.bottom());
                 assert!(panel.left >= 0.0 && panel.right <= w);
                 assert!(panel.bottom <= h);
-                // 编码 / 统计浮层 / 全屏 rows; 5 codec + 2 stats + 1 fullscreen chips.
-                assert_eq!(geom.labels.len(), 3);
-                assert_eq!(geom.chips.len(), 8);
-                for (i, (label, _, rect)) in geom.chips.iter().enumerate() {
+                // 编码 / 线路 / 统计浮层 / 全屏 rows; 4 codec + 2 transport + 2 stats +
+                // 1 fullscreen chips.
+                assert_eq!(geom.labels.len(), 4);
+                assert_eq!(geom.chips.len(), 9);
+                for (i, (label, _, rect, _)) in geom.chips.iter().enumerate() {
                     assert!(rect.width() > 0.0 && rect.height() > 0.0, "{label} has area");
                     assert!(
                         rect.left >= panel.left
@@ -1476,7 +1506,7 @@ mod tests {
                             && rect.bottom <= panel.bottom,
                         "{label} inside the panel"
                     );
-                    for (_, _, other) in geom.chips.iter().skip(i + 1) {
+                    for (_, _, other, _) in geom.chips.iter().skip(i + 1) {
                         let overlaps = rect.left < other.right
                             && other.left < rect.right
                             && rect.top < other.bottom
@@ -1494,8 +1524,8 @@ mod tests {
     fn menu_layout_hit_mapping() {
         for scale in [1.0, 2.0] {
             let font = chrome_font(&test_font(), scale);
-            let geom = menu_layout(&font, 1920, scale, true, false, 0.0, false);
-            for (label, chip, rect) in &geom.chips {
+            let geom = menu_layout(&font, 1920, scale, true, false, 0.0, false, true);
+            for (label, chip, rect, _) in &geom.chips {
                 assert_eq!(
                     menu_chip_at(&geom, rect.center_x(), rect.center_y()),
                     Some(*chip),
@@ -1520,7 +1550,7 @@ mod tests {
     fn menu_layout_button_hit_zone() {
         let font = test_font();
         // content_top = 0 (no letterbox): the strip IS the window's top strip.
-        let geom = menu_layout(&font, 1280, 1.0, false, true, 0.0, false);
+        let geom = menu_layout(&font, 1280, 1.0, false, true, 0.0, false, true);
         assert_eq!(
             geom.button_hit,
             Rect::from_xywh(0.0, 0.0, 1280.0, geom.button.height()),
@@ -1528,15 +1558,15 @@ mod tests {
         );
         // Letterboxed: the strip drops onto the content's top edge with the button —
         // the black-bar band above is dead space the host cursor can never enter.
-        let geom = menu_layout(&font, 1280, 1.0, false, true, 60.0, false);
+        let geom = menu_layout(&font, 1280, 1.0, false, true, 60.0, false, true);
         assert_eq!(
             geom.button_hit,
             Rect::from_xywh(0.0, 60.0, 1280.0, geom.button.height()),
             "the strip rides the content edge on a letterboxed window"
         );
-        let geom = menu_layout(&font, 1280, 1.0, false, false, 0.0, false);
+        let geom = menu_layout(&font, 1280, 1.0, false, false, 0.0, false, true);
         assert_eq!(geom.button_hit, geom.button, "real pointer = just the button");
-        let geom = menu_layout(&font, 1280, 1.0, true, true, 0.0, false);
+        let geom = menu_layout(&font, 1280, 1.0, true, true, 0.0, false, true);
         assert_eq!(geom.button_hit, geom.button, "open panel = just the button");
     }
 
@@ -1544,26 +1574,60 @@ mod tests {
     #[test]
     fn menu_layout_closed_and_codec_bits() {
         let font = test_font();
-        let geom = menu_layout(&font, 1280, 1.0, false, false, 0.0, false);
+        let geom = menu_layout(&font, 1280, 1.0, false, false, 0.0, false, true);
         assert!(geom.panel.is_none());
         assert!(geom.chips.is_empty());
 
-        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0, false);
-        use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
-        let codecs: Vec<u8> = geom.chips[..5]
+        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0, false, true);
+        use yunhuan_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        let codecs: Vec<u8> = geom.chips[..4]
             .iter()
-            .map(|(_, chip, _)| match chip {
+            .map(|(_, chip, _, _)| match chip {
                 MenuChip::Codec(bit) => *bit,
-                other => panic!("the first five chips are the codec row, got {other:?}"),
+                other => panic!("the first four chips are the codec row, got {other:?}"),
             })
             .collect();
-        assert_eq!(codecs, vec![0, CODEC_H264, CODEC_HEVC, CODEC_AV1, CODEC_PYROWAVE]);
+        // PyroWave is no longer a chip (the menu dropped it); HEVC shows as H.265.
+        assert_eq!(codecs, vec![0, CODEC_H264, CODEC_HEVC, CODEC_AV1]);
         // The last chip is the fullscreen toggle; its label reads as the action it
         // performs, flipping with the window's state.
-        assert_eq!(geom.chips[7].0, "进入全屏");
-        assert_eq!(geom.chips[7].1, MenuChip::Fullscreen);
-        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0, true);
-        assert_eq!(geom.chips[7].0, "退出全屏");
-        assert_eq!(geom.chips[7].1, MenuChip::Fullscreen);
+        assert_eq!(geom.chips[8].0, "进入全屏");
+        assert_eq!(geom.chips[8].1, MenuChip::Fullscreen);
+        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0, true, true);
+        assert_eq!(geom.chips[8].0, "退出全屏");
+        assert_eq!(geom.chips[8].1, MenuChip::Fullscreen);
+    }
+
+    /// The 线路 row: 直连 always hits; 中继 only with a known relay — without one it is
+    /// draw-only (disabled, and `menu_chip_at` sees through it).
+    #[test]
+    fn transport_chip_disabled_without_a_relay() {
+        let font = chrome_font(&test_font(), 1.0);
+        let find = |geom: &MenuGeom, want: MenuChip| -> (MenuChip, skia_safe::Rect, bool) {
+            let (_, chip, rect, enabled) = geom
+                .chips
+                .iter()
+                .find(|(_, chip, _, _)| *chip == want)
+                .expect("the chip exists");
+            (*chip, *rect, *enabled)
+        };
+        // Relay known: both chips hit.
+        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0, false, true);
+        for want in [MenuChip::Transport(false), MenuChip::Transport(true)] {
+            let (_, rect, enabled) = find(&geom, want);
+            assert!(enabled);
+            assert_eq!(menu_chip_at(&geom, rect.center_x(), rect.center_y()), Some(want));
+        }
+        // No relay: 中继 is disabled (drawn, never hit); 直连 keeps working.
+        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0, false, false);
+        let (_, rect, enabled) = find(&geom, MenuChip::Transport(true));
+        assert!(!enabled);
+        assert_eq!(menu_chip_at(&geom, rect.center_x(), rect.center_y()), None);
+        let (_, rect, enabled) = find(&geom, MenuChip::Transport(false));
+        assert!(enabled);
+        assert_eq!(
+            menu_chip_at(&geom, rect.center_x(), rect.center_y()),
+            Some(MenuChip::Transport(false))
+        );
     }
 }

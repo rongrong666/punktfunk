@@ -509,6 +509,7 @@ mod session_main {
                         as std::sync::Arc<dyn Fn(std::net::SocketAddr) + Send + Sync>
                 }),
                 active: Default::default(),
+                on_relay: Default::default(),
             },
             // The record's own key (the REAL endpoint — WG dials loopback): the hub
             // learn-write lands here.
