@@ -26,8 +26,13 @@ use std::time::{Duration, Instant};
 /// transport to the relay endpoint and re-dials. See pf-presenter's probe loop.
 #[derive(Clone, Default)]
 pub struct RelayFallback {
-    /// The relay endpoint (`中继IP:该主机的映射端口`). `None` = the feature is off.
-    pub via: Option<std::net::SocketAddr>,
+    /// The relay endpoints, in preference order (`中继IP:映射端口` entries). Empty = the
+    /// feature is off. On a switch or a direct-dial failure they are tried IN ORDER.
+    pub via: Vec<std::net::SocketAddr>,
+    /// Which entry of `via` the tunnel is aimed at right now (the last relay that
+    /// worked). Shared across re-dials; the manual 中继 chip and the failure retry both
+    /// resume from it.
+    pub idx: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Retargets the running in-process WG client relay's upstream (the closure the
     /// shell built over `pf_wgtunnel::client::RetargetHandle`). `None` = no WG overlay
     /// (or a relay that cannot retarget) — the probe never arms then: relaying a direct
@@ -42,6 +47,28 @@ pub struct RelayFallback {
     /// clears only this one (the user owns the route then). The OSD's 线路 line and the
     /// menu's chip highlight read it.
     pub on_relay: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RelayFallback {
+    /// The relay entry the tunnel is aimed at (`via[idx]`), or the first when the index
+    /// outlived a shorter list. `None` = no relay configured.
+    pub fn current(&self) -> Option<std::net::SocketAddr> {
+        let i = self.idx.load(std::sync::atomic::Ordering::Relaxed);
+        self.via
+            .get(i)
+            .or_else(|| self.via.first())
+            .copied()
+    }
+
+    /// The entry after `from` in the list, advancing the shared index when one exists.
+    /// The direct-failure retry walks the list through this.
+    pub fn advance(&self, from: usize) -> Option<(usize, std::net::SocketAddr)> {
+        let next = from + 1;
+        let addr = *self.via.get(next)?;
+        self.idx
+            .store(next, std::sync::atomic::Ordering::Relaxed);
+        Some((next, addr))
+    }
 }
 
 #[derive(Clone)]
@@ -976,41 +1003,70 @@ fn pump(
         Ok(c) => Arc::new(c),
         Err(e) => {
             // Direct-dial failure fallback (relay_via known): move the WG tunnel's upstream
-            // to the relay and try ONCE more — the relay carries the same host gate, so the
-            // handshake, keys and params are all reused verbatim. One-way (anti-flap), and
-            // reported to the platform exactly like the loss-probe switch.
-            let retry = params
+            // to the relay and try ONCE more per entry, IN LIST ORDER — the relays carry the
+            // same host gate, so the handshake, keys and params are all reused verbatim.
+            // One-way (anti-flap); the stdout line names the relay that worked.
+            let can_retry = params.relay.retarget.is_some()
+                && !params
+                    .relay
+                    .active
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            if !can_retry {
+                fail(&e);
+                return;
+            }
+            let retarget = params.relay.retarget.clone().expect("checked above");
+            // Resume after the relay the tunnel currently points at (a probe/manual switch
+            // that just failed continues down the list; a direct-host failure starts at 0).
+            let start = if params
                 .relay
-                .via
-                .zip(params.relay.retarget.clone())
-                .filter(|_| !params.relay.active.load(std::sync::atomic::Ordering::Relaxed));
-            match retry {
-                Some((via, retarget)) => {
-                    tracing::info!(
-                        relay = %via,
-                        error = %format!("{e:#}"),
-                        "direct connect failed — retrying via the relay"
-                    );
-                    println!("{{\"relay\":true,\"reason\":\"direct-failed\"}}");
-                    retarget(via);
-                    params
-                        .relay
-                        .active
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    params
-                        .relay
-                        .on_relay
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    match dial() {
-                        Ok(c) => Arc::new(c),
-                        Err(e2) => {
-                            fail(&e2);
-                            return;
-                        }
+                .on_relay
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                params
+                    .relay
+                    .idx
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .saturating_add(1)
+            } else {
+                0
+            };
+            let mut last_err = e;
+            let mut connected = None;
+            for (k, addr) in (start..params.relay.via.len()).map(|i| (i, params.relay.via[i])) {
+                tracing::info!(
+                    relay = %addr,
+                    error = %format!("{last_err:#}"),
+                    "direct connect failed — retrying via the relay"
+                );
+                retarget(addr);
+                match dial() {
+                    Ok(c) => {
+                        params
+                            .relay
+                            .idx
+                            .store(k, std::sync::atomic::Ordering::Relaxed);
+                        params
+                            .relay
+                            .active
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        params
+                            .relay
+                            .on_relay
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        println!(
+                            "{{\"relay\":true,\"reason\":\"direct-failed\",\"via\":\"{addr}\"}}"
+                        );
+                        connected = Some(Arc::new(c));
+                        break;
                     }
+                    Err(e2) => last_err = e2, // next relay in the list
                 }
+            }
+            match connected {
+                Some(c) => c,
                 None => {
-                    fail(&e);
+                    fail(&last_err);
                     return;
                 }
             }

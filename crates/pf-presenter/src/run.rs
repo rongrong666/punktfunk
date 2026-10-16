@@ -452,7 +452,7 @@ fn relay_probe_verdict(lost: u64, frames: u64, threshold_ppm: u32) -> bool {
 
 impl RelayProbeState {
     fn arm(params: &SessionParams) -> Option<RelayProbeState> {
-        let armed = params.relay.via.is_some()
+        let armed = !params.relay.via.is_empty()
             && params.relay.retarget.is_some()
             && !params.relay.active.load(Ordering::Relaxed);
         armed.then(|| RelayProbeState {
@@ -2024,7 +2024,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     // configured one at launch — `st.params` is the clone the probe and a
                     // later redial both read, so the hub lands there, not in a side channel.
                     if st.relay_probe.is_none()
-                        && st.params.relay.via.is_none()
+                        && st.params.relay.via.is_empty()
                         && st.params.relay.retarget.is_some()
                         && !st.params.relay.active.load(Ordering::Relaxed)
                     {
@@ -2033,7 +2033,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                             .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
                         {
                             tracing::info!(relay = %hub, "host advertises a hub — arming the loss probe");
-                            st.params.relay.via = Some(hub);
+                            st.params.relay.via = vec![hub];
                             st.relay_probe = Some(RelayProbeState {
                                 started: Instant::now(),
                                 coverage: Duration::ZERO,
@@ -2113,7 +2113,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     }
                     st.last_stats = Some(s);
                     if let Some(ppm) = switch_to_relay {
-                        let via = st.params.relay.via.expect("armed probe has a via");
+                        let via = st.params.relay.current().expect("armed probe has a via");
                         let retarget = st.params.relay.retarget.clone().expect("armed probe has one");
                         tracing::info!(
                             relay = %via,
@@ -2122,7 +2122,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         );
                         // Machine interface for the platform (k3): one line, only
                         // on an actual switch.
-                        println!("{{\"relay\":true,\"loss_ppm\":{ppm}}}");
+                        println!("{{\"relay\":true,\"via\":\"{via}\",\"loss_ppm\":{ppm}}}");
                         retarget(via);
                         st.params.relay.active.store(true, Ordering::Relaxed);
                         st.params.relay.on_relay.store(true, Ordering::Relaxed);
@@ -2383,7 +2383,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     via_relay: st.params.relay.on_relay.load(Ordering::Relaxed),
                     // Enabled with a known relay endpoint — or while already ON it
                     // (switching back to direct needs no endpoint).
-                    relay_available: st.params.relay.via.is_some()
+                    relay_available: !st.params.relay.via.is_empty()
                         || st.params.relay.on_relay.load(Ordering::Relaxed),
                 })
             });
@@ -3676,7 +3676,7 @@ fn menu_action(
             // ORIGINAL host address (`record_addr` — the --wg-server value, never the
             // loopback dial).
             let target: Option<std::net::SocketAddr> = if want_relay {
-                st.params.relay.via
+                st.params.relay.current()
             } else {
                 st.params
                     .record_addr

@@ -255,7 +255,7 @@ pub fn run(target: Option<&str>) -> u8 {
                         None,
                         // …nor a relay one — same fallback; the console's WG relay does not
                         // retarget (no handle this side).
-                        None,
+                        Vec::new(),
                         None,
                         addr.clone(),
                         port,

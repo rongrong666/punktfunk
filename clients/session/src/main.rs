@@ -256,6 +256,30 @@ mod session_main {
         }
     }
 
+    /// The relay list from a comma-separated string (`"a:1, b:2"` — a plain `"a:1"` is the
+    /// one-element case, so every legacy single value parses unchanged). Each entry parses
+    /// as `ip:port` first and falls back to one DNS lookup (hostnames are allowed but
+    /// resolved at connect time, never mid-session). Bad entries warn and drop out of the
+    /// list rather than breaking the connect; they only make the list shorter.
+    pub(crate) fn parse_relay_list(s: &str) -> Vec<std::net::SocketAddr> {
+        s.split(',')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .filter_map(|e| {
+                if let Ok(a) = e.parse::<std::net::SocketAddr>() {
+                    return Some(a);
+                }
+                match std::net::ToSocketAddrs::to_socket_addrs(&e) {
+                    Ok(mut it) => it.next(),
+                    Err(err) => {
+                        tracing::warn!(entry = %e, "relay_via entry does not parse ({err}) — dropped");
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
     /// `--profile <id|name>` — the settings profile this one session runs with, overriding the
     /// host's own binding for this launch only (never rebinding it): the shells' "Connect
     /// with ▸ X" and a `punktfunk://…&profile=` link both land here. Absent = honor the host's
@@ -294,10 +318,11 @@ mod session_main {
         // Paced delivery (v0.43.0): the resolved spec carries the host's profile; `None` =
         // resolve from the store below (the compat path), exactly like `clipboard_override`.
         delivery_override: Option<u8>,
-        // Relay fallback: the relay endpoint from argv/spec (already parsed), and the WG
-        // client relay's retarget handle (`None` on a direct — non-WG — session: the relay
-        // carries WG only, so the probe then never arms).
-        relay_via: Option<std::net::SocketAddr>,
+        // Relay fallback: the relay endpoints from argv/spec (already parsed, in
+        // preference order), and the WG client relay's retarget handle (`None` on a
+        // direct — non-WG — session: the relay carries WG only, so the probe then never
+        // arms).
+        relay_via: Vec<std::net::SocketAddr>,
         wg_retarget: Option<pf_wgtunnel::client::RetargetHandle>,
         addr: String,
         port: u16,
@@ -332,20 +357,16 @@ mod session_main {
                 .and_then(|h| h.delivery)
                 .unwrap_or(0)
         });
-        // The relay endpoint: argv/spec wins; else the host record's stored one (parsed —
-        // a bad stored string warns and reads as off, never breaks the connect).
-        let relay_via = relay_via.or_else(|| {
+        // The relay endpoints: argv/spec wins; else the host record's stored list (parsed
+        // entry by entry — bad entries warn and drop, never break the connect).
+        let relay_via = if relay_via.is_empty() {
             trust::KnownHosts::load()
                 .find_by_addr(&lookup_addr.0, lookup_addr.1)
-                .and_then(|h| h.relay_via.as_deref().map(str::trim).map(str::to_string))
-                .and_then(|s| match s.parse() {
-                    Ok(a) => Some(a),
-                    Err(e) => {
-                        tracing::warn!(value = %s, "stored relay_via does not parse ({e}) — off");
-                        None
-                    }
-                })
-        });
+                .map(|h| parse_relay_list(&h.relay_via.join(",")))
+                .unwrap_or_default()
+        } else {
+            relay_via
+        };
         // Re-apply the shell-persisted forwarded-controller pin (stable `vid:pid:name`
         // key) to OUR gamepad service — the shells' in-process services can't reach this
         // process. Applied per params-build (idempotent; browse re-launches included) so
@@ -504,6 +525,7 @@ mod session_main {
             delivery: Some(delivery).filter(|d| *d > 0),
             relay: pf_client_core::session::RelayFallback {
                 via: relay_via,
+                idx: Default::default(),
                 retarget: wg_retarget.map(|h| {
                     std::sync::Arc::new(move |addr: std::net::SocketAddr| h.set(addr))
                         as std::sync::Arc<dyn Fn(std::net::SocketAddr) + Send + Sync>
@@ -1178,26 +1200,18 @@ mod session_main {
                 return EXIT_CONNECT_FAILED;
             }
         };
-        // `--relay-via 中继IP:映射端口` (relay fallback): the loss probe retargets the WG
-        // tunnel to this endpoint when the direct path measurably loses frames. Needs the
-        // WG overlay (the relay carries WG only); without it the flag is inert with a warn.
-        let relay_via: Option<std::net::SocketAddr> = match arg_value("--relay-via") {
-            Some(v) => match v.trim().parse() {
-                Ok(a) => Some(a),
-                Err(_) => match std::net::ToSocketAddrs::to_socket_addrs(&v.trim()) {
-                    Ok(mut it) => it.next(),
-                    Err(e) => {
-                        json_line("error", &format!("--relay-via: resolve {v}: {e}"), None);
-                        return EXIT_CONNECT_FAILED;
-                    }
-                },
-            },
-            None => None,
+        // `--relay-via "中继A:端口,中继B:端口"` (relay fallback, comma-separated in
+        // preference order): the loss probe retargets the WG tunnel through them in turn
+        // when the direct path measurably loses frames. Needs the WG overlay (the relay
+        // carries WG only); without it the flag is inert with a warn.
+        let relay_via: Vec<std::net::SocketAddr> = match arg_value("--relay-via") {
+            Some(v) => parse_relay_list(&v),
+            None => Vec::new(),
         };
         let (dial_addr, dial_port, wg_retarget) = if let Some((lq, _, rt)) = &wg {
             ("127.0.0.1".to_string(), *lq, Some(rt.clone()))
         } else {
-            if relay_via.is_some() {
+            if !relay_via.is_empty() {
                 tracing::warn!("--relay-via without --wg-server: the probe is off (the relay carries WG only)");
             }
             (addr.clone(), port, None)
@@ -1231,7 +1245,7 @@ mod session_main {
             None => {
                 let (settings, profile) =
                     trust::effective_settings(&addr, port, profile_arg().as_deref());
-                (settings, profile.map(|p| p.name), None, None, None)
+                (settings, profile.map(|p| p.name), None, None, Vec::new())
             }
         };
         if let Some(name) = &profile_name {
@@ -1366,17 +1380,13 @@ mod session_main {
         };
 
         // --relay-via (argv) wins over the spec's relay_via (the platform's assignment);
-        // a stored record fallback happens inside session_params.
-        let relay_via_spec_parsed = relay_via_spec.as_deref().and_then(|s| {
-            match s.trim().parse::<std::net::SocketAddr>() {
-                Ok(a) => Some(a),
-                Err(e) => {
-                    tracing::warn!(value = %s, "spec relay_via does not parse ({e}) — off");
-                    None
-                }
-            }
-        });
-        let relay_via = relay_via.or(relay_via_spec_parsed);
+        // a stored record fallback happens inside session_params. The spec carries a list
+        // already (string-or-array, resolved by ResolvedSpec's deserializer).
+        let relay_via = if relay_via.is_empty() {
+            parse_relay_list(&relay_via_spec.join(","))
+        } else {
+            relay_via
+        };
 
         let outcome =
             pf_presenter::run_session(opts, move |gamepad, native, force_software, vulkan| {
@@ -1430,6 +1440,46 @@ mod session_main {
     mod tests {
         use super::*;
         use trust::StatsVerbosity as V;
+
+        /// `--relay-via` list parsing: a legacy single value is the one-element list;
+        /// commas split, spaces trim, and bad entries drop with the rest kept.
+        #[test]
+        fn relay_list_parses_single_and_comma_forms() {
+            let one = parse_relay_list("101.132.74.90:21999");
+            assert_eq!(one, vec!["101.132.74.90:21999".parse().unwrap()]);
+            let two = parse_relay_list(" 101.132.74.90:21999 , 10.0.0.2:47235 ");
+            assert_eq!(two.len(), 2);
+            assert_eq!(two[0].port(), 21999);
+            assert_eq!(two[1].to_string(), "10.0.0.2:47235");
+            // A bad entry drops out; an empty/fully-bad string is an empty list (off).
+            assert_eq!(parse_relay_list("not an addr").len(), 0);
+            assert_eq!(parse_relay_list("").len(), 0);
+            let mixed = parse_relay_list("101.132.74.90:21999, not an addr, 10.0.0.2:47235");
+            assert_eq!(mixed.len(), 2);
+        }
+
+        /// The ordered-retry helpers: current() follows the index (clamped to the list);
+        /// advance() walks in order and stops at the end.
+        #[test]
+        fn relay_fallback_current_and_advance() {
+            let r = pf_client_core::session::RelayFallback {
+                via: vec![
+                    "10.0.0.1:1".parse().unwrap(),
+                    "10.0.0.2:2".parse().unwrap(),
+                ],
+                ..Default::default()
+            };
+            assert_eq!(r.current().unwrap().to_string(), "10.0.0.1:1");
+            let (i, a) = r.advance(0).expect("second entry exists");
+            assert_eq!(i, 1);
+            assert_eq!(a.to_string(), "10.0.0.2:2");
+            assert_eq!(r.current().unwrap().to_string(), "10.0.0.2:2");
+            assert!(r.advance(1).is_none(), "the list ends");
+            // Empty list: no current at all.
+            assert!(pf_client_core::session::RelayFallback::default()
+                .current()
+                .is_none());
+        }
 
         /// `--stats` is a floor, never a ceiling: it lifts Off to Normal and leaves every
         /// richer chosen tier alone. Both run modes' presenter options AND the per-launch

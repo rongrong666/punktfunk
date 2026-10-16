@@ -460,12 +460,46 @@ pub struct KnownHost {
     /// nothing and the session streams as before (burst).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<u8>,
-    /// Relay fallback endpoint for this host (`中继IP:映射端口`, e.g.
-    /// `"101.132.74.90:47235"`): a WG session that measurably loses frames right after
-    /// connect retargets its tunnel through this relay and re-dials. `None` = off.
-    /// Stored as the written string (parsed at connect) so a hostname form survives.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_via: Option<String>,
+    /// Relay fallback endpoints for this host, in preference order (`中继IP:映射端口`
+    /// entries): a WG session that measurably loses frames right after connect retargets
+    /// its tunnel through them in turn and re-dials. Empty = off. Stored as written
+    /// strings (parsed at connect) so hostname forms survive; reads back from the old
+    /// single-string form (`"a:1"` or `"a:1, b:2"` — see [`string_or_seq`]), writes as an
+    /// array from here on.
+    #[serde(
+        default,
+        deserialize_with = "string_or_seq",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub relay_via: Vec<String>,
+}
+
+/// Deserialize a `Vec<String>` from either a JSON array (the new form) or a plain string
+/// (the old single-endpoint form — which also may itself be comma-separated). Shared by
+/// `KnownHost::relay_via` and `ResolvedSpec::relay_via`.
+pub fn string_or_seq<'de, D>(d: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect(),
+        OneOrMany::Many(v) => v
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    })
 }
 
 /// Serde default for [`KnownHost::clipboard_sync`] — ON. See the field for why this is a
@@ -502,7 +536,7 @@ impl Default for KnownHost {
             wg: None,
             last_mode: None,
             delivery: None,
-            relay_via: None,
+            relay_via: Vec::new(),
         }
     }
 }
@@ -519,14 +553,16 @@ impl KnownHost {
         self.mgmt_port.unwrap_or(crate::library::DEFAULT_MGMT_PORT)
     }
     /// Write the host-advertised hub (`--wg-register`, carried in the Welcome) onto a
-    /// record as `relay_via`. The host's own advert is authoritative — a hub MOVE
-    /// rewrites the stored value; the same value is a no-op (`false`, so the merge-on-save
-    /// caller skips the write). Empty values never land.
+    /// record's `relay_via` list AS THE FIRST ENTRY (the host's own advert says which
+    /// relay serves it best; any previously stored endpoints stay as fallbacks). The same
+    /// head is a no-op (`false`, so the merge-on-save caller skips the write); empty
+    /// values never land.
     pub fn learn_hub(&mut self, hub: &str) -> bool {
-        if hub.is_empty() || self.relay_via.as_deref() == Some(hub) {
+        if hub.is_empty() || self.relay_via.first().map(String::as_str) == Some(hub) {
             return false;
         }
-        self.relay_via = Some(hub.to_string());
+        self.relay_via.retain(|e| e != hub);
+        self.relay_via.insert(0, hub.to_string());
         true
     }
 
@@ -759,8 +795,8 @@ impl KnownHosts {
             if entry.delivery.is_some() {
                 h.delivery = entry.delivery;
             }
-            // And the relay-fallback endpoint rides the identical rule.
-            if entry.relay_via.is_some() {
+            // And the relay-fallback endpoint list rides the identical rule.
+            if !entry.relay_via.is_empty() {
                 h.relay_via = entry.relay_via;
             }
             if !entry.pinned_profiles.is_empty() {
@@ -2546,7 +2582,7 @@ mod tests {
                 wg: None,
                 last_mode: None,
                 delivery: Some(2),
-                relay_via: None,
+                relay_via: vec!["101.132.74.90:21999".to_string()],
             }],
         };
         // What `persist_host` builds: a trust decision, nothing else.
@@ -2572,6 +2608,7 @@ mod tests {
         assert!(h.clipboard_sync);
         // The delivery profile rides the same merge rule: a carrier-less refresh keeps it.
         assert_eq!(h.delivery, Some(2));
+        assert_eq!(h.relay_via, vec!["101.132.74.90:21999".to_string()]);
         assert_eq!(h.profile_id.as_deref(), Some("aaaaaaaaaaaa"));
         assert_eq!(h.pinned_profiles, vec!["bbbbbbbbbbbb".to_string()]);
         assert_eq!(
@@ -2597,20 +2634,70 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(k.hosts[0].delivery, Some(1));
+        assert_eq!(
+            k.hosts[0].relay_via,
+            vec!["101.132.74.90:21999".to_string()],
+            "the relay list is not touched by a delivery-only upsert"
+        );
     }
 
-    /// learn_hub: the host's Welcome-advertised hub lands on its record; identical is a
-    /// no-op; a hub move rewrites.
+    /// learn_hub: the Welcome-advertised hub lands as the FIRST relay entry; the same
+    /// head is a no-op; an older head moves behind it as a fallback; empties never land.
     #[test]
     fn learn_hub_writes_once_and_moves_with_the_advert() {
         let mut h = KnownHost::default();
         assert!(h.learn_hub("101.132.74.90:21999"));
-        assert_eq!(h.relay_via.as_deref(), Some("101.132.74.90:21999"));
+        assert_eq!(h.relay_via, vec!["101.132.74.90:21999".to_string()]);
         assert!(!h.learn_hub("101.132.74.90:21999"), "idempotent");
-        assert!(h.learn_hub("101.132.74.90:32000"), "a hub move rewrites");
-        assert_eq!(h.relay_via.as_deref(), Some("101.132.74.90:32000"));
+        assert!(h.learn_hub("101.132.74.90:32000"), "a hub advert re-heads the list");
+        assert_eq!(
+            h.relay_via,
+            vec![
+                "101.132.74.90:32000".to_string(),
+                "101.132.74.90:21999".to_string()
+            ]
+        );
+        // Re-learning the fallback just re-heads it (dedup, no double entry).
+        assert!(h.learn_hub("101.132.74.90:21999"));
+        assert_eq!(
+            h.relay_via,
+            vec![
+                "101.132.74.90:21999".to_string(),
+                "101.132.74.90:32000".to_string()
+            ]
+        );
         assert!(!h.learn_hub(""), "empty never lands");
-        assert_eq!(h.relay_via.as_deref(), Some("101.132.74.90:32000"));
+        assert_eq!(h.relay_via.len(), 2);
+    }
+
+    /// relay_via serde: the old single-string form (plain or comma-joined) reads as a
+    /// list; the array form reads as-is; it writes back as an array.
+    #[test]
+    fn relay_via_serde_accepts_string_and_array() {
+        let from = |json: &str| {
+            serde_json::from_str::<KnownHost>(&format!(
+                r#"{{"name":"","addr":"","port":9777,"fp_hex":"","paired":false,"relay_via":{json}}}"#
+            ))
+            .unwrap()
+            .relay_via
+        };
+        assert_eq!(from(r#""101.132.74.90:21999""#), vec!["101.132.74.90:21999"]);
+        assert_eq!(
+            from(r#""a:1, b:2""#),
+            vec!["a:1".to_string(), "b:2".to_string()]
+        );
+        assert_eq!(
+            from(r#"["a:1","b:2"]"#),
+            vec!["a:1".to_string(), "b:2".to_string()]
+        );
+        // …and serializes as an array (skip when empty).
+        let mut h = KnownHost::default();
+        h.relay_via = vec!["a:1".into(), "b:2".into()];
+        let json = serde_json::to_string(&h).unwrap();
+        assert!(json.contains(r#""relay_via":["a:1","b:2"]"#), "{json}");
+        assert!(!serde_json::to_string(&KnownHost::default())
+            .unwrap()
+            .contains("relay_via"));
     }
 
     /// The mgmt port a host advertises has to OUTLIVE the advert: a store written before the field
@@ -2683,7 +2770,7 @@ mod tests {
                 wg: None,
                 last_mode: None,
                 delivery: None,
-                relay_via: None,
+                relay_via: Vec::new(),
             }],
         };
         // The re-pair: same box, same address, a certificate the client has never seen.

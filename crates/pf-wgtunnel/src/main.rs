@@ -49,6 +49,8 @@ fn usage() -> ! {
          \x20 pf-wgtunnel relay --map PORT=HOST:PORT [--map PORT=HOST:PORT ...]\n\
          \x20                    (or one mapping as --listen 0.0.0.0:PORT --to HOST:PORT)\n\
          \x20                    [--maps-url URL] [--maps-token T] [--maps-interval N=30]\n\
+         \x20                     (deprecated — superseded by hub mode; kept for\n\
+         \x20                     existing installs only)\n\
          \x20                    [--hub 0.0.0.0:PORT [--hub-token T] [--hub-rate 20]\n\
          \x20                     [--hub-max-hosts 256]] — hub mode: one port\n\
          \x20                    for EVERY host (hosts register via server --register);\n\
