@@ -110,6 +110,14 @@ const JSON_KEYS: &[(&str, &str)] = &[
     ("YUNHUAN_REPORT_MODE", "report_mode"),
 ];
 
+/// The hub-registration keys a report.env may additionally carry (the platform drops them
+/// per machine MODEL — fleet-global but secret, so they ride the per-host bootstrap file,
+/// never the public package). They are LAUNCH parameters, not report config: parsed here,
+/// consumed by `setup`'s host.env convergence, and deliberately NOT in [`JSON_KEYS`], so
+/// they can never land in client-windows-settings.json — their persistence form is
+/// host.env itself (the service's environment, ACL-locked).
+pub(crate) const WG_REGISTER_ENV_KEYS: [&str; 2] = ["YUNHUAN_WG_REGISTER", "YUNHUAN_WG_REGISTER_TOKEN"];
+
 /// Configuration from one parsed client-windows-settings.json (pure — tests drive this).
 fn config_from_value(v: &serde_json::Value) -> Option<ReportConfig> {
     config_from(|k| {
@@ -148,8 +156,9 @@ pub fn resolve() -> Option<ReportConfig> {
 
 /// Parse a KEY=VALUE env file (`#` comments, optional quotes), keeping only the
 /// YUNHUAN_REPORT_* keys — the platform's per-host bootstrap file may carry anything else
-/// it fancies; the rest is none of our business.
-fn parse_env_file(text: &str) -> Vec<(String, String)> {
+/// it fancies; the rest is none of our business. The [`WG_REGISTER_ENV_KEYS`] pair is kept
+/// too (see there); everything else stays out.
+pub(crate) fn parse_env_file(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -158,12 +167,32 @@ fn parse_env_file(text: &str) -> Vec<(String, String)> {
             }
             let (k, v) = line.split_once('=')?;
             let (k, v) = (k.trim(), v.trim().trim_matches('"'));
-            JSON_KEYS
-                .iter()
-                .any(|(env, _)| *env == k)
+            (JSON_KEYS.iter().any(|(env, _)| *env == k) || WG_REGISTER_ENV_KEYS.contains(&k))
                 .then(|| (k.to_string(), v.to_string()))
         })
         .collect()
+}
+
+/// The hub-registration pair from a parsed env file: `Some((hub addr:port, token?))` when
+/// `YUNHUAN_WG_REGISTER` is present and non-empty (a bare key with no value means "no hub",
+/// like its absence). Consumed by `setup`'s host.env convergence — the values become the
+/// serve command's `--wg-register`/`--wg-register-token` flags.
+pub(crate) fn wg_register_from_vars(vars: &[(String, String)]) -> Option<(String, Option<String>)> {
+    let addr = vars
+        .iter()
+        .find(|(k, v)| k == WG_REGISTER_ENV_KEYS[0] && !v.is_empty())?
+        .1
+        .clone();
+    let token = vars
+        .iter()
+        .find(|(k, v)| k == WG_REGISTER_ENV_KEYS[1] && !v.is_empty())
+        .map(|(_, v)| v.clone());
+    Some((addr, token))
+}
+
+/// [`wg_register_from_vars`] straight from the file's text.
+pub(crate) fn wg_register_from_env_text(text: &str) -> Option<(String, Option<String>)> {
+    wg_register_from_vars(&parse_env_file(text))
 }
 
 /// The settings file the service reads back on every `serve` start.
@@ -517,6 +546,33 @@ mod tests {
                 ("YUNHUAN_REPORT_HEADER".to_string(), "X-Device-Auth".to_string()),
             ]
         );
+    }
+
+    /// The hub-registration pair rides the env file too — kept by the parser, extracted by
+    /// the setup convergence helper, and NEVER mapped into the settings JSON (JSON_KEYS has
+    /// no entry for them).
+    #[test]
+    fn env_file_hub_registration_pair() {
+        let text = "YUNHUAN_REPORT_URL=http://x/report\n\
+                    YUNHUAN_WG_REGISTER=101.132.74.90:21999\n\
+                    YUNHUAN_WG_REGISTER_TOKEN=\"tok-aaa\"\n\
+                    YUNHUAN_NOISE=ignored\n";
+        let (addr, token) = wg_register_from_env_text(text).expect("pair present");
+        assert_eq!(addr, "101.132.74.90:21999");
+        assert_eq!(token.as_deref(), Some("tok-aaa"));
+        // Without the token key: register only.
+        let (addr, token) =
+            wg_register_from_env_text("YUNHUAN_WG_REGISTER=101.132.74.90:21999\n")
+                .expect("addr present");
+        assert_eq!(addr, "101.132.74.90:21999");
+        assert_eq!(token, None);
+        // Absent / empty means "no hub".
+        assert!(wg_register_from_env_text("YUNHUAN_REPORT_URL=http://x\n").is_none());
+        assert!(wg_register_from_env_text("YUNHUAN_WG_REGISTER=\n").is_none());
+        // The persist mapping has no slot for them: JSON_KEYS cannot carry them.
+        assert!(JSON_KEYS
+            .iter()
+            .all(|(env, _)| !WG_REGISTER_ENV_KEYS.contains(env)));
     }
 
     #[test]

@@ -53,6 +53,20 @@ const WG_HOST_CMD: &str = "serve --wg-key host.key";
 /// The platform bootstrap file (report.env) — carries the device token; consumed + deleted.
 const REPORT_ENV_NAME: &str = "report.env";
 
+/// The serve command with the hub-registration flags appended (`None` = no flags).
+/// Values come from report.env verbatim (trimmed by the parser) — an addr:port and a
+/// token, neither of which contains whitespace by contract.
+fn wg_serve_cmd(register: Option<(&str, Option<&str>)>) -> String {
+    let mut c = WG_HOST_CMD.to_string();
+    if let Some((addr, token)) = register {
+        c.push_str(&format!(" --wg-register {addr}"));
+        if let Some(t) = token {
+            c.push_str(&format!(" --wg-register-token {t}"));
+        }
+    }
+    c
+}
+
 struct Setup {
     log_path: PathBuf,
     dry_run: bool,
@@ -95,38 +109,85 @@ fn ensure_bom(existing: Option<&[u8]>) -> Vec<u8> {
 
 /// The WG-mode host.env content — pure ASCII (the service silently falls back to a default
 /// command if the file is UTF-8-with-BOM or GBK, which Notepad-produced edits easily are).
-fn wg_host_env() -> &'static str {
-    "YUNHUAN_HOST_CMD=serve --wg-key host.key\n\
-     YUNHUAN_ENCODER=auto\n\
-     YUNHUAN_VIDEO_SOURCE=virtual\n\
-     YUNHUAN_VDISPLAY=pf\n\
-     YUNHUAN_GPU_PRIORITY_CLASS=realtime\n\
-     RUST_LOG=info\n"
+fn wg_host_env(register: Option<(&str, Option<&str>)>) -> String {
+    format!(
+        "{}\n\
+         YUNHUAN_ENCODER=auto\n\
+         YUNHUAN_VIDEO_SOURCE=virtual\n\
+         YUNHUAN_VDISPLAY=pf\n\
+         YUNHUAN_GPU_PRIORITY_CLASS=realtime\n\
+         RUST_LOG=info\n",
+        wg_host_cmd_line(register)
+    )
 }
 
 /// What an existing host.env asks us to do — the pure half of the convergence step.
 #[derive(Debug, PartialEq, Eq)]
 enum HostEnvAction {
     /// Already the WG serve command: keep it; the bool = the GPU-priority pin is present.
+    /// This is ALSO the answer when the line carries --wg-register args and report.env
+    /// dropped nothing new: an operator re-run without a bootstrap file must not strip the
+    /// registration a previous drop installed.
     Keep { has_gpu_pin: bool },
+    /// A WG serve line exists but report.env dropped a DIFFERENT registration this run
+    /// (a hub move or a token rotation): converge the line to the newly dropped value.
+    Update { has_gpu_pin: bool },
     /// Anything else (or absent): rewrite with the WG content.
     Rewrite,
 }
 
 /// The host.env line that marks an already-converged WG config (the full KEY=VALUE line).
-fn wg_host_cmd_line() -> String {
-    format!("YUNHUAN_HOST_CMD={WG_HOST_CMD}")
+fn wg_host_cmd_line(register: Option<(&str, Option<&str>)>) -> String {
+    format!("YUNHUAN_HOST_CMD={}", wg_serve_cmd(register))
 }
 
-fn host_env_action(existing: Option<&str>) -> HostEnvAction {
-    match existing {
-        Some(text) if text.lines().any(|l| l == wg_host_cmd_line()) => HostEnvAction::Keep {
-            has_gpu_pin: text
-                .lines()
-                .any(|l| l.starts_with("YUNHUAN_GPU_PRIORITY_CLASS=")),
-        },
-        _ => HostEnvAction::Rewrite,
+/// The line prefix an existing WG serve command is recognised by (the register flags may
+/// follow it). A COMMENTED line does not match — the default host.env comments it out.
+const WG_CMD_PREFIX: &str = "YUNHUAN_HOST_CMD=serve --wg-key host.key";
+
+fn host_env_action(
+    existing: Option<&str>,
+    register: Option<(&str, Option<&str>)>,
+) -> HostEnvAction {
+    let line = existing.and_then(|text| text.lines().find(|l| l.starts_with(WG_CMD_PREFIX)));
+    let has_gpu_pin = existing.is_some_and(|text| {
+        text.lines()
+            .any(|l| l.starts_with("YUNHUAN_GPU_PRIORITY_CLASS="))
+    });
+    match (line, register) {
+        // A new drop, and the line already says exactly it: nothing to do.
+        (Some(l), Some(_)) if l == wg_host_cmd_line(register) => {
+            HostEnvAction::Keep { has_gpu_pin }
+        }
+        // A new drop, and the line disagrees (old hub / old token): converge to the drop.
+        (Some(_), Some(_)) => HostEnvAction::Update { has_gpu_pin },
+        // No drop this run: keep whatever the line says — register flags included.
+        (Some(_), None) => HostEnvAction::Keep { has_gpu_pin },
+        // Absent, foreign, or commented: rewrite from scratch.
+        (None, _) => HostEnvAction::Rewrite,
     }
+}
+
+/// The converged host.env text for an [`HostEnvAction::Update`]: the WG serve line
+/// replaced with the newly dropped one, every other line kept (and the GPU pin appended
+/// when missing — the Keep arm's rule, applied here too).
+fn converge_update(existing: &str, register: Option<(&str, Option<&str>)>, has_gpu_pin: bool) -> String {
+    let mut out: Vec<String> = existing
+        .lines()
+        .map(|l| {
+            if l.starts_with(WG_CMD_PREFIX) {
+                wg_host_cmd_line(register)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !has_gpu_pin {
+        out.push("YUNHUAN_GPU_PRIORITY_CLASS=realtime".to_string());
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -275,10 +336,35 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 
     // ── host.env convergence ───────────────────────────────────────────────────────────
+    // The platform's bootstrap file (report.env) is located HERE (the report step below
+    // reuses this): the hub-registration pair it may carry is a host.env input, and the
+    // convergence must see it BEFORE writing anything.
+    let env_file = env_dir
+        .map(|d| d.join(REPORT_ENV_NAME))
+        .filter(|p| p.exists())
+        .or_else(|| {
+            let p = exe_dir.join(REPORT_ENV_NAME);
+            p.exists().then_some(p)
+        });
+    // The hub-registration pair this drop carries, if any — report::parse_env_file keeps
+    // the keys out of the settings JSON; their persistence form is host.env itself.
+    let wg_register: Option<(String, Option<String>)> = env_file
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| crate::report::wg_register_from_env_text(&text));
+    if let Some((addr, token)) = &wg_register {
+        s.say(&format!(
+            "[svc] report.env carries hub registration: --wg-register {addr}{}",
+            token.as_ref().map(|_| " --wg-register-token (set)").unwrap_or("")
+        ));
+    }
     {
         let env_path = crate::service::host_env_path();
         let existing = std::fs::read_to_string(&env_path).ok();
-        match host_env_action(existing.as_deref()) {
+        let register = wg_register
+            .as_ref()
+            .map(|(a, t)| (a.as_str(), t.as_deref()));
+        match host_env_action(existing.as_deref(), register) {
             HostEnvAction::Keep { has_gpu_pin } => {
                 s.say("[svc] host.env already points at the WG serve command — keeping it.");
                 if !has_gpu_pin {
@@ -297,11 +383,25 @@ pub fn run(args: &[String]) -> Result<()> {
                     }
                 }
             }
+            HostEnvAction::Update { has_gpu_pin } => {
+                if dry_run {
+                    s.say("[svc] would converge host.env's serve command to this drop's hub registration.");
+                } else {
+                    let text = converge_update(
+                        existing.as_deref().unwrap_or_default(),
+                        register,
+                        has_gpu_pin,
+                    );
+                    pf_paths::write_secret_file(&env_path, text.as_bytes())
+                        .with_context(|| format!("write {}", env_path.display()))?;
+                    s.say("[svc] host.env converge-updated to this drop's hub registration.");
+                }
+            }
             HostEnvAction::Rewrite => {
                 if dry_run {
                     s.say("[svc] would rewrite host.env with the WG serve command (ASCII-only).");
                 } else {
-                    pf_paths::write_secret_file(&env_path, wg_host_env().as_bytes())
+                    pf_paths::write_secret_file(&env_path, wg_host_env(register).as_bytes())
                         .with_context(|| format!("write {}", env_path.display()))?;
                     s.say("[svc] host.env written (WG serve command, ASCII-only, ACL-locked).");
                 }
@@ -367,16 +467,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 
     // ── platform report (report.env consumed + deleted) ────────────────────────────────
-    // Lookup: --env-dir (the installer's {src} — the folder setup.exe was launched from), then
-    // next to the exe. Absent is NOT an error: the package ships no report.env; the platform
-    // drops one per machine model at provisioning time.
-    let env_file = env_dir
-        .map(|d| d.join(REPORT_ENV_NAME))
-        .filter(|p| p.exists())
-        .or_else(|| {
-            let p = exe_dir.join(REPORT_ENV_NAME);
-            p.exists().then_some(p)
-        });
+    // `env_file` was located at the convergence step above. Absent is NOT an error: the
+    // package ships no report.env; the platform drops one per machine model at
+    // provisioning time.
     if dry_run {
         s.say("[report] would report the device to the platform (if configured).");
     } else {
@@ -431,24 +524,78 @@ mod tests {
     #[test]
     fn host_env_convergence_matrix() {
         // Absent / foreign content → rewrite.
-        assert_eq!(host_env_action(None), HostEnvAction::Rewrite);
+        assert_eq!(host_env_action(None, None), HostEnvAction::Rewrite);
         assert_eq!(
-            host_env_action(Some("YUNHUAN_HOST_CMD=serve --gamestream\nRUST_LOG=info\n")),
+            host_env_action(Some("YUNHUAN_HOST_CMD=serve --gamestream\nRUST_LOG=info\n"), None),
             HostEnvAction::Rewrite
         );
         // The WG command present → keep; pin detection is separate.
         assert_eq!(
-            host_env_action(Some(wg_host_env())),
+            host_env_action(Some(&wg_host_env(None)), None),
             HostEnvAction::Keep { has_gpu_pin: true }
         );
         assert_eq!(
-            host_env_action(Some("YUNHUAN_HOST_CMD=serve --wg-key host.key\nRUST_LOG=info\n")),
+            host_env_action(Some("YUNHUAN_HOST_CMD=serve --wg-key host.key\nRUST_LOG=info\n"), None),
             HostEnvAction::Keep { has_gpu_pin: false }
         );
         // A COMMENTED WG line is not the command (the default host.env comments it out).
         assert_eq!(
-            host_env_action(Some("# YUNHUAN_HOST_CMD=serve --wg-key host.key\n")),
+            host_env_action(Some("# YUNHUAN_HOST_CMD=serve --wg-key host.key\n"), None),
             HostEnvAction::Rewrite
         );
+    }
+
+    /// Hub registration in the convergence: a fresh drop writes the flags; a re-run with
+    /// no drop keeps them; a new drop converges (covers a hub move / token rotation).
+    #[test]
+    fn host_env_hub_registration_lifecycle() {
+        let reg = Some(("101.132.74.90:21999", Some("tok-aaa")));
+        // Fresh box, drop carries the pair → the flags land in the serve command.
+        assert_eq!(host_env_action(None, reg), HostEnvAction::Rewrite);
+        assert_eq!(
+            wg_host_cmd_line(reg),
+            "YUNHUAN_HOST_CMD=serve --wg-key host.key --wg-register 101.132.74.90:21999 --wg-register-token tok-aaa"
+        );
+        // No token this drop: only --wg-register.
+        let bare = Some(("101.132.74.90:21999", None));
+        assert_eq!(
+            wg_host_cmd_line(bare),
+            "YUNHUAN_HOST_CMD=serve --wg-key host.key --wg-register 101.132.74.90:21999"
+        );
+
+        let converged = "YUNHUAN_HOST_CMD=serve --wg-key host.key --wg-register 101.132.74.90:21999 --wg-register-token tok-aaa\nYUNHUAN_GPU_PRIORITY_CLASS=realtime\n";
+        // Same drop again → keep (idempotent).
+        assert_eq!(
+            host_env_action(Some(converged), reg),
+            HostEnvAction::Keep { has_gpu_pin: true }
+        );
+        // A re-run WITHOUT any drop must not strip the registered flags.
+        assert_eq!(
+            host_env_action(Some(converged), None),
+            HostEnvAction::Keep { has_gpu_pin: true }
+        );
+        // A NEW drop (token rotation / hub move) converges the line to the new value.
+        let rotated = Some(("101.132.74.90:21999", Some("tok-bbb")));
+        assert_eq!(
+            host_env_action(Some(converged), rotated),
+            HostEnvAction::Update { has_gpu_pin: true }
+        );
+        let out = converge_update(converged, rotated, true);
+        assert!(out.contains("--wg-register-token tok-bbb"));
+        assert!(!out.contains("tok-aaa"));
+        assert!(out.contains("YUNHUAN_GPU_PRIORITY_CLASS=realtime"));
+        // …and an Update on a box missing the pin re-appends it.
+        let no_pin = "YUNHUAN_HOST_CMD=serve --wg-key host.key --wg-register 101.132.74.90:21999 --wg-register-token tok-aaa\n";
+        let out = converge_update(no_pin, rotated, false);
+        assert!(out.contains("YUNHUAN_GPU_PRIORITY_CLASS=realtime"));
+        // Update converges once: the rotated result is a Keep against the same drop.
+        assert_eq!(
+            host_env_action(Some(&out), rotated),
+            HostEnvAction::Keep { has_gpu_pin: true }
+        );
+        // A token-less new drop also rewrites (drops the old token flag).
+        let out = converge_update(converged, bare, true);
+        assert!(out.contains("--wg-register 101.132.74.90:21999\n"));
+        assert!(!out.contains("--wg-register-token"));
     }
 }
