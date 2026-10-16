@@ -247,6 +247,9 @@ struct StreamState {
     /// Loss probe → relay fallback accumulation (`None` once decided). See
     /// [`RelayProbeState`].
     relay_probe: Option<RelayProbeState>,
+    /// Rolling re-evaluation after the probe (`None` once switched / off). See
+    /// [`REEVAL_WINDOW`].
+    relay_reeval: Option<ReEvalState>,
     mode_line: String,
     /// Window title base (host label) — starts as `opts.window_title`, replaced live when the
     /// host's advertised name arrives via `title_slot`.
@@ -450,6 +453,69 @@ fn relay_probe_verdict(lost: u64, frames: u64, threshold_ppm: u32) -> bool {
             >= (frames + lost).saturating_mul(u64::from(threshold_ppm))
 }
 
+/// Rolling re-evaluation (B): after the connect-time probe, the link is judged
+/// again every ~30 s — a link that degrades mid-session (time-of-day congestion)
+/// must still switch. K consecutive bad windows trip it (anti-flap); a window
+/// with too few AUs is NEUTRAL (neither counts nor breaks the streak — a still
+/// desktop's repeat-only trickle must not shield a link that loses every burst,
+/// nor judge one that carries nothing).
+const REEVAL_WINDOW: Duration = Duration::from_secs(30);
+const REEVAL_K: u32 = 3;
+
+/// The re-eval verdict over a window sequence (oldest → newest): true when the
+/// TAIL holds `k` consecutive over-threshold windows; sparse windows are
+/// neutral (skipped, streak kept). Mirrors the probe's share math.
+fn reeval_verdict(windows: &[(u64, u64)], threshold_ppm: u32, min_frames: u64, k: u32) -> bool {
+    let mut streak = 0u32;
+    for &(frames, lost) in windows {
+        if frames < min_frames {
+            continue;
+        }
+        if lost.saturating_mul(1_000_000)
+            >= (frames + lost).saturating_mul(u64::from(threshold_ppm))
+        {
+            streak += 1;
+        } else {
+            streak = 0;
+        }
+    }
+    streak >= k
+}
+
+/// One open re-eval window plus the last K closed ones (the verdict reads them
+/// through [`reeval_verdict`]).
+struct ReEvalState {
+    win_start: Instant,
+    win_frames: u64,
+    win_lost: u64,
+    windows: std::collections::VecDeque<(u64, u64)>,
+}
+
+impl ReEvalState {
+    fn new() -> ReEvalState {
+        ReEvalState {
+            win_start: Instant::now(),
+            win_frames: 0,
+            win_lost: 0,
+            windows: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Close the open window onto the history (capped at K+1 — the verdict only
+    /// reads the tail) and answer it.
+    fn close(&mut self, threshold_ppm: u32) -> bool {
+        self.win_start = Instant::now();
+        let frames = std::mem::take(&mut self.win_frames);
+        let lost = std::mem::take(&mut self.win_lost);
+        self.windows.push_back((frames, lost));
+        while self.windows.len() > (REEVAL_K + 1) as usize {
+            self.windows.pop_front();
+        }
+        let seq: Vec<(u64, u64)> = self.windows.iter().copied().collect();
+        reeval_verdict(&seq, threshold_ppm, RELAY_PROBE_MIN_FRAMES, REEVAL_K)
+    }
+}
+
 impl RelayProbeState {
     fn arm(params: &SessionParams) -> Option<RelayProbeState> {
         let armed = !params.relay.via.is_empty()
@@ -491,6 +557,16 @@ impl StreamState {
         // Kept for a codec-fallback re-dial (`SessionEvent::CodecFallback`).
         let retry_params = params.clone();
         let relay_probe = RelayProbeState::arm(&params);
+        // The rolling re-evaluation arms whenever a switch is POSSIBLE — it
+        // outlives the probe (a link that degrades mid-session still switches).
+        let relay_reeval = if params.relay.via.is_empty()
+            || params.relay.retarget.is_none()
+            || params.relay.active.load(Ordering::Relaxed)
+        {
+            None
+        } else {
+            Some(ReEvalState::new())
+        };
         let handle = session::start(params);
         let (wake_tx, wake_rx) = async_channel::bounded(2);
         let pump_rx = handle.frames.clone();
@@ -517,6 +593,7 @@ impl StreamState {
             canceled: false,
             ready_announced: false,
             relay_probe,
+            relay_reeval,
             mode_line: String::new(),
             title_base,
             title_slot,
@@ -2040,6 +2117,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                 frames: 0,
                                 lost: 0,
                             });
+                            // The rolling re-evaluation rides with it.
+                            st.relay_reeval = Some(ReEvalState::new());
                         }
                     }
                     st.connector = Some(c);
@@ -2109,6 +2188,45 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                 );
                             }
                             st.relay_probe = None; // decided either way
+                        }
+                    }
+                    // Rolling re-evaluation (post-probe): 30 s windows, K consecutive
+                    // over-threshold windows trip the same switch. Inert once on the
+                    // relay (one-way); sparse windows are neutral on the streak.
+                    if st.relay_probe.is_none()
+                        && !st.params.relay.on_relay.load(Ordering::Relaxed)
+                    {
+                        if let Some(re) = &mut st.relay_reeval {
+                            re.win_frames += s.fps.round() as u64;
+                            re.win_lost += u64::from(s.lost);
+                            if re.win_start.elapsed() >= REEVAL_WINDOW {
+                                let threshold = relay_loss_threshold_ppm();
+                                let (frames, lost) = (re.win_frames, re.win_lost);
+                                let sparse = frames < RELAY_PROBE_MIN_FRAMES;
+                                let tripped = re.close(threshold);
+                                if tripped || !sparse {
+                                    tracing::debug!(
+                                        frames,
+                                        lost,
+                                        sparse,
+                                        tripped,
+                                        "relay re-eval window"
+                                    );
+                                }
+                                if tripped {
+                                    let ppm = (lost.saturating_mul(1_000_000)
+                                        / (frames + lost).max(1))
+                                        as u32;
+                                    tracing::info!(
+                                        frames,
+                                        lost,
+                                        threshold_ppm = threshold,
+                                        "relay re-eval: sustained loss — switching transport to the relay"
+                                    );
+                                    switch_to_relay = Some(ppm);
+                                    st.relay_reeval = None; // decided
+                                }
+                            }
                         }
                     }
                     st.last_stats = Some(s);
@@ -4608,6 +4726,32 @@ mod tests {
             compact_osd_text(&s, &no_window, Some("游戏"), true),
             "帧率 120\n码率 24 Mbps\n线路 中继\n丢包 0.4%\n方案 游戏"
         );
+    }
+
+    /// The rolling re-eval verdict: K consecutive over-threshold windows trip;
+    /// a single blip resets the streak; sparse windows are neutral on it; a clean
+    /// link never trips.
+    #[test]
+    fn reeval_verdict_needs_a_sustained_run() {
+        let bad = (970u64, 30u64); // 3 % loss, well-sampled
+        let good = (1000u64, 0u64);
+        let sparse = (10u64, 10u64); // below the 60-sample gate — neutral
+        let k = REEVAL_K;
+        // Three bad in a row: switch.
+        assert!(reeval_verdict(&[bad, bad, bad], 30_000, 60, k));
+        // One blip in the tail: no.
+        assert!(!reeval_verdict(&[bad, bad, good], 30_000, 60, k));
+        assert!(!reeval_verdict(&[bad, good, bad, bad], 30_000, 60, k));
+        // Clean link: never.
+        assert!(!reeval_verdict(&[good, good, good, good], 30_000, 60, k));
+        // Sparse windows neither count nor break the streak.
+        assert!(reeval_verdict(&[bad, sparse, bad, sparse, bad], 30_000, 60, k));
+        assert!(!reeval_verdict(&[sparse, sparse, sparse], 30_000, 60, k));
+        // Only the TAIL counts: an old bad run followed by a clean one stays put.
+        assert!(!reeval_verdict(&[bad, bad, bad, good], 30_000, 60, k));
+        // Under-sampled over-threshold windows alone cannot trip it.
+        let thin_bad = (10u64, 5u64);
+        assert!(!reeval_verdict(&[thin_bad, thin_bad, thin_bad], 30_000, 60, k));
     }
 
     /// The relay probe verdict: the minimum-sample gate, the threshold edge, and the

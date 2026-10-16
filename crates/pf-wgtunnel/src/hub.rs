@@ -365,8 +365,13 @@ impl HubFlows {
 
 /// The hub listener's knobs.
 pub struct HubOpts {
-    /// Registration token (`--hub-token`); `None` = registration-open.
+    /// Registration token (`--hub-token`); `None` = registration-open. LEGACY
+    /// path — superseded by `allowed` (PoP + roster): with a roster configured
+    /// the token is ignored entirely.
     pub token: Option<Vec<u8>>,
+    /// PoP roster (`--hub-allowed[-url]`): `Some` = registrations authenticate by
+    /// the YHC1/YHR2 challenge-response and only listed keys register.
+    pub allowed: Option<std::sync::Arc<AllowedKeys>>,
     /// Global initiation-broadcast rate per second (`--hub-rate`).
     pub rate: u32,
     /// Registered-host ceiling (`--hub-max-hosts`).
@@ -378,12 +383,15 @@ pub struct HubOpts {
 pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
     let HubOpts {
         token,
+        allowed,
         rate,
         max_hosts,
     } = opts;
     let listen_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
-    if token.is_none() {
-        eprintln!("[wgtunnel-relay] hub :{listen_port} is registration-OPEN (no --hub-token)");
+    if token.is_none() && allowed.is_none() {
+        eprintln!("[wgtunnel-relay] hub :{listen_port} is registration-OPEN (no --hub-token, no --hub-allowed)");
+    } else if allowed.is_some() {
+        eprintln!("[wgtunnel-relay] hub :{listen_port} registers by PoP + roster ({} keys)", allowed.as_ref().unwrap().len());
     }
     // A 1 s wake drives the periodic reaper.
     if let Err(e) = sock.set_read_timeout(Some(Duration::from_secs(1))) {
@@ -396,6 +404,7 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
     let mut pending = PendingTable::default();
     let mut limiter = HubRateLimiter::default();
     let mut bucket = BroadcastBucket::new(rate, 0);
+    let mut challenges = ChallengeTable::default();
     let mut flows = HubFlows::default();
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
@@ -409,6 +418,7 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
                     eprintln!("[wgtunnel-relay] hub :{listen_port} host {a} registration expired");
                 }
                 let _ = pending.evict_expired(now_ms());
+                let _ = challenges.evict_expired(now_ms());
                 for (c, up_b, down_b) in
                     flows.evict_idle(now_ms(), FLOW_IDLE_TIMEOUT.as_millis() as u64)
                 {
@@ -425,8 +435,66 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
             }
         };
         let pkt = &buf[..n];
-        // 1) A registration (from anywhere).
-        if let Some(pubkey) = parse_registration(pkt, token.as_deref()) {
+        // 0) PoP mode (a roster is configured): YHR1 draws a challenge, YHR2 answers it.
+        if let Some(allowed) = &allowed {
+            if let Some(pubkey) = parse_registration(pkt, None) {
+                // The shape is the legacy packet's — in PoP mode it OPENS a challenge,
+                // never registers on its own.
+                if !allowed.contains(&pubkey) {
+                    eprintln!(
+                        "[wgtunnel-relay] hub :{listen_port} YHR1 from unlisted key ({}, …) at {src} — dropped",
+                        base64::Engine::encode(
+                            &base64::engine::general_purpose::STANDARD,
+                            &pubkey[..4]
+                        )
+                    );
+                    continue;
+                }
+                match challenges.issue(pubkey, now_ms()) {
+                    Ok((ephemeral_pub, nonce)) => {
+                        let c = build_challenge(&ephemeral_pub, &nonce);
+                        if let Err(e) = sock.send_to(&c, src) {
+                            eprintln!("[wgtunnel-relay] hub :{listen_port} challenge to {src}: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("[wgtunnel-relay] hub :{listen_port} challenge refused ({e})"),
+                }
+                continue;
+            }
+            if let Some((pubkey, mac)) = parse_response(pkt) {
+                if !allowed.contains(&pubkey) {
+                    continue;
+                }
+                if challenges.verify(&pubkey, &mac, now_ms()) {
+                    let fresh = !hosts.is_registered(&src, now_ms());
+                    if hosts.register(src, pubkey, now_ms()).is_err() {
+                        eprintln!(
+                            "[wgtunnel-relay] hub :{listen_port} REGISTER REFUSED {src}: host ceiling ({max_hosts}) reached — bring up a SECOND relay"
+                        );
+                        continue;
+                    }
+                    if fresh {
+                        eprintln!(
+                            "[wgtunnel-relay] hub :{listen_port} host registered (PoP): {src}"
+                        );
+                    }
+                } else {
+                    eprintln!(
+                        "[wgtunnel-relay] hub :{listen_port} bad YHR2 from {src} — not registered"
+                    );
+                }
+                continue;
+            }
+            // PoP mode: anything else shaped like a registration but not completing one
+            // is nothing. Non-registration packets fall through to the routing below.
+            if pkt.len() >= HUB_REGISTER_MIN_LEN && &pkt[..4] == HUB_REGISTER_MAGIC {
+                continue;
+            }
+        }
+        // 1) A registration (from anywhere). Legacy path only — with a roster configured
+        //    the PoP branch above owns both packet shapes.
+        if allowed.is_none() {
+            if let Some(pubkey) = parse_registration(pkt, token.as_deref()) {
             let fresh = !hosts.is_registered(&src, now_ms());
             if hosts.register(src, pubkey, now_ms()).is_err() {
                 eprintln!(
@@ -444,6 +512,7 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
                 );
             }
             continue;
+            }
         }
         // 2) From a registered endpoint: a promotion answer, or bound flow
         //    traffic. Anything else from an endpoint is dropped.
@@ -636,6 +705,105 @@ mod tests {
         assert!(evicted.iter().any(|(c, u, d)| *c == addr(9, 5000) && *u == 148 && *d == 92));
     }
 
+    /// The PoP handshake end to end: issue → host answers with DH+HMAC →
+    /// verify. Wrong key, wrong nonce, replay, expiry all fail.
+    #[test]
+    fn pop_challenge_response_roundtrip() {
+        let mut host_secret_bytes = [0u8; 32];
+        getrandom::getrandom(&mut host_secret_bytes).unwrap();
+        let host_secret = x25519_dalek::StaticSecret::from(host_secret_bytes);
+        let host_pub: [u8; 32] = *x25519_dalek::PublicKey::from(&host_secret).as_bytes();
+
+        let mut table = ChallengeTable::default();
+        let (eph_pub, nonce) = table.issue(host_pub, 1_000).unwrap();
+
+        // The host's half: DH from its private key + the relay's ephemeral public.
+        let dh = host_secret.diffie_hellman(&x25519_dalek::PublicKey::from(eph_pub));
+        let mac = pop_mac(dh.as_bytes(), &host_pub, &nonce);
+        let resp = build_response(&host_pub, &mac);
+        let (pk2, mac2) = parse_response(&resp).unwrap();
+        assert_eq!(pk2, host_pub);
+        assert!(table.verify(&pk2, &mac2, 1_500), "the right answer registers");
+        // Consumed: a replay of the same YHR2 verifies nothing (single-use).
+        assert!(!table.verify(&pk2, &mac2, 1_600), "replay is dead");
+
+        // Wrong private key: the MAC differs.
+        let (eph_pub, nonce) = table.issue(host_pub, 2_000).unwrap();
+        let mut wrong = [1u8; 32];
+        getrandom::getrandom(&mut wrong).unwrap();
+        let wrong_dh = x25519_dalek::StaticSecret::from(wrong)
+            .diffie_hellman(&x25519_dalek::PublicKey::from(eph_pub));
+        let bad_mac = pop_mac(wrong_dh.as_bytes(), &host_pub, &nonce);
+        assert!(!table.verify(&host_pub, &bad_mac, 2_100), "wrong key fails");
+
+        // A MAC bound to a DIFFERENT nonce fails (replay across challenges).
+        let (eph_pub, nonce) = table.issue(host_pub, 3_000).unwrap();
+        let dh = host_secret.diffie_hellman(&x25519_dalek::PublicKey::from(eph_pub));
+        let mut other_nonce = nonce;
+        other_nonce[0] ^= 1;
+        let stale_mac = pop_mac(dh.as_bytes(), &host_pub, &other_nonce);
+        assert!(!table.verify(&host_pub, &stale_mac, 3_100), "wrong nonce fails");
+
+        // Expired challenge fails even with the right MAC.
+        let (eph_pub, nonce) = table.issue(host_pub, 4_000).unwrap();
+        let dh = host_secret.diffie_hellman(&x25519_dalek::PublicKey::from(eph_pub));
+        let mac = pop_mac(dh.as_bytes(), &host_pub, &nonce);
+        assert!(!table.verify(&host_pub, &mac, 4_000 + CHALLENGE_TTL_MS));
+        assert_eq!(table.len(), 0, "all consumed");
+    }
+
+    /// The challenge/response wire shapes parse exactly and nothing else.
+    #[test]
+    fn pop_wire_shapes() {
+        let mut eph = [3u8; 32];
+        let mut nonce = [4u8; 16];
+        getrandom::getrandom(&mut eph).unwrap();
+        getrandom::getrandom(&mut nonce).unwrap();
+        let c = build_challenge(&eph, &nonce);
+        assert_eq!(c.len(), HUB_CHALLENGE_LEN);
+        assert_eq!(parse_challenge(&c), Some((eph, nonce)));
+        assert_eq!(parse_challenge(&c[..40]), None);
+        assert_eq!(parse_challenge(b"YHR1........"), None);
+
+        let mac = [9u8; 16];
+        let r = build_response(&eph, &mac);
+        assert_eq!(r.len(), HUB_RESPONSE_LEN);
+        assert_eq!(parse_response(&r), Some((eph, mac)));
+        assert_eq!(parse_response(&r[..50]), None);
+    }
+
+    /// boringtun (the WG stack's keypair generation) and x25519-dalek (hub.rs's
+    /// PoP crypto) must derive the SAME public key from the same secret bytes —
+    /// the roster stores the WG pubkey, so a disagreement would lock every host
+    /// out. Tunnel-feature only (boringtun lives behind it).
+    #[cfg(feature = "tunnel")]
+    #[test]
+    fn dalek_and_boringtun_derive_the_same_public_key() {
+        let (private_b64, public_b64) = crate::keys::generate_keypair();
+        let secret_bytes = crate::keys::decode_key(&private_b64).unwrap();
+        let dalek_pub = x25519_dalek::PublicKey::from(
+            &x25519_dalek::StaticSecret::from(secret_bytes),
+        );
+        assert_eq!(
+            base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                dalek_pub.as_bytes()
+            ),
+            public_b64
+        );
+    }
+
+    /// The roster: contains/replace/len.
+    #[test]
+    fn allowed_keys_roster() {
+        let a = AllowedKeys::from_keys(vec![[1u8; 32]]);
+        assert!(a.contains(&[1u8; 32]));
+        assert!(!a.contains(&[2u8; 32]));
+        a.replace(vec![[7u8; 32], [8u8; 32]]);
+        assert!(!a.contains(&[1u8; 32]));
+        assert_eq!(a.len(), 2);
+    }
+
     /// The promotion key: a response's receiver index ([8..12]) or a cookie
     /// reply's ([4..8]), only for the right message types with zero reserved bytes.
     #[test]
@@ -657,5 +825,186 @@ mod tests {
         resp[3] = 1; // reserved bytes set: not WG shape
         assert_eq!(wg_receiver_index(&resp), None);
         assert_eq!(wg_receiver_index(&resp[..8]), None);
+    }
+}
+// ---------------------------------------------------------------------------
+// PoP registration (proof-of-possession, the token's successor): a hub with an
+// allowed-keys list authenticates registrations with a two-step
+// challenge-response instead of a sniffable bearer token:
+//
+//   host → relay: YHR1 || host_pubkey                       (unchanged shape — a
+//                legacy/token relay registers it directly, a PoP relay answers:)
+//   relay → host: YHC1 || relay_ephemeral_pubkey || nonce
+//   host → relay: YHR2 || host_pubkey || HMAC-SHA256(dh, "yhr2" || host_pubkey || nonce)[:16]
+//                where dh = x25519(host_secret, relay_ephemeral_pubkey)
+//
+// The relay verifies the same dh from its ephemeral secret and registers ONLY
+// a listed key. The nonce is single-use; the proof binds (relay ephemeral,
+// nonce, host key), so a captured YHR2 replays to nothing. Hosts without the
+// private key cannot pass; relays without a list keep the legacy path
+// (YHR1 registers directly, token suffix optional), and a host whose YHR1 drew
+// no YHC1 (a legacy relay) is already registered by it.
+// ---------------------------------------------------------------------------
+
+use hmac::{Hmac, Mac};
+
+/// `YHC1`: relay → host challenge. Body: ephemeral_pubkey(32) || nonce(16).
+pub const HUB_CHALLENGE_MAGIC: &[u8; 4] = b"YHC1";
+/// `YHR2`: host → relay answer. Body: host_pubkey(32) || mac(16).
+pub const HUB_RESPONSE_MAGIC: &[u8; 4] = b"YHR2";
+pub const HUB_CHALLENGE_LEN: usize = 4 + 32 + 16;
+pub const HUB_RESPONSE_LEN: usize = 4 + 32 + 16;
+const NONCE_LEN: usize = 16;
+const MAC_LEN: usize = 16;
+/// A challenge lives this long unanswered (the host retries on its own cadence).
+const CHALLENGE_TTL_MS: u64 = 60_000;
+const CHALLENGE_CAP: usize = 256;
+
+/// The MAC over the challenge: HMAC-SHA256 keyed by the DH secret, over
+/// `b"yhr2" || host_pubkey || nonce`, truncated to 16 bytes.
+pub fn pop_mac(dh_secret: &[u8; 32], host_pubkey: &[u8; 32], nonce: &[u8; NONCE_LEN]) -> [u8; MAC_LEN] {
+    let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(dh_secret).expect("any key length");
+    m.update(b"yhr2");
+    m.update(host_pubkey);
+    m.update(nonce);
+    let out = m.finalize().into_bytes();
+    out[..MAC_LEN].try_into().unwrap()
+}
+
+/// Parse a challenge (relay → host): magic + ephemeral pubkey + nonce.
+pub fn parse_challenge(pkt: &[u8]) -> Option<([u8; 32], [u8; NONCE_LEN])> {
+    if pkt.len() != HUB_CHALLENGE_LEN || &pkt[..4] != HUB_CHALLENGE_MAGIC {
+        return None;
+    }
+    Some((
+        pkt[4..36].try_into().unwrap(),
+        pkt[36..52].try_into().unwrap(),
+    ))
+}
+
+/// Parse a response (host → relay): magic + host pubkey + mac.
+pub fn parse_response(pkt: &[u8]) -> Option<([u8; 32], [u8; MAC_LEN])> {
+    if pkt.len() != HUB_RESPONSE_LEN || &pkt[..4] != HUB_RESPONSE_MAGIC {
+        return None;
+    }
+    Some((pkt[4..36].try_into().unwrap(), pkt[36..52].try_into().unwrap()))
+}
+
+/// Build the challenge the relay sends back.
+pub fn build_challenge(ephemeral_pubkey: &[u8; 32], nonce: &[u8; NONCE_LEN]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(HUB_CHALLENGE_LEN);
+    v.extend_from_slice(HUB_CHALLENGE_MAGIC);
+    v.extend_from_slice(ephemeral_pubkey);
+    v.extend_from_slice(nonce);
+    v
+}
+
+/// Build the response the host answers with (its key + the MAC over the challenge).
+pub fn build_response(host_pubkey: &[u8; 32], mac: &[u8; MAC_LEN]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(HUB_RESPONSE_LEN);
+    v.extend_from_slice(HUB_RESPONSE_MAGIC);
+    v.extend_from_slice(host_pubkey);
+    v.extend_from_slice(mac);
+    v
+}
+
+/// The relay's authorized-key roster (PoP mode). `None` on a hub = the legacy
+/// open/token behavior; `Some` = only listed keys may register, by challenge.
+pub struct AllowedKeys {
+    set: std::sync::RwLock<std::collections::BTreeSet<[u8; 32]>>,
+}
+
+impl AllowedKeys {
+    pub fn from_keys(keys: Vec<[u8; 32]>) -> Self {
+        AllowedKeys {
+            set: std::sync::RwLock::new(keys.into_iter().collect()),
+        }
+    }
+
+    /// Replace the roster (a URL poll's fresh table).
+    pub fn replace(&self, keys: Vec<[u8; 32]>) {
+        *self.set.write().unwrap() = keys.into_iter().collect();
+    }
+
+    pub fn contains(&self, key: &[u8; 32]) -> bool {
+        self.set.read().unwrap().contains(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.set.read().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Outstanding challenges, keyed by the HOST's public key (one live challenge
+/// per host; the nonce inside is what makes it single-use and replay-proof).
+#[derive(Default)]
+pub struct ChallengeTable {
+    map: HashMap<[u8; 32], Challenge>,
+}
+
+struct Challenge {
+    ephemeral: x25519_dalek::StaticSecret,
+    nonce: [u8; NONCE_LEN],
+    at_ms: u64,
+}
+
+impl ChallengeTable {
+    /// Issue a fresh challenge for `host_pubkey`: (ephemeral_pubkey, nonce) to
+    /// send. A repeated YHR1 replaces the old challenge (the host is
+    /// re-requesting; the old nonce dies).
+    pub fn issue(
+        &mut self,
+        host_pubkey: [u8; 32],
+        now_ms: u64,
+    ) -> Result<([u8; 32], [u8; NONCE_LEN]), &'static str> {
+        if !self.map.contains_key(&host_pubkey) && self.map.len() >= CHALLENGE_CAP {
+            return Err("challenge table full");
+        }
+        let mut secret = [0u8; 32];
+        getrandom::getrandom(&mut secret).map_err(|_| "rng")?;
+        let ephemeral = x25519_dalek::StaticSecret::from(secret);
+        let ephemeral_pub = *x25519_dalek::PublicKey::from(&ephemeral).as_bytes();
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::getrandom(&mut nonce).map_err(|_| "rng")?;
+        self.map.insert(
+            host_pubkey,
+            Challenge {
+                ephemeral,
+                nonce,
+                at_ms: now_ms,
+            },
+        );
+        Ok((ephemeral_pub, nonce))
+    }
+
+    /// Verify a YHR2: the challenge exists, is fresh, and the MAC checks out
+    /// against the DH both sides compute. Consumes the challenge either way
+    /// (single-use; a wrong MAC re-challenges from the host's next renewal).
+    pub fn verify(&mut self, host_pubkey: &[u8; 32], mac: &[u8; MAC_LEN], now_ms: u64) -> bool {
+        let Some(ch) = self.map.remove(host_pubkey) else {
+            return false;
+        };
+        if now_ms.saturating_sub(ch.at_ms) >= CHALLENGE_TTL_MS {
+            return false;
+        }
+        let dh = ch
+            .ephemeral
+            .diffie_hellman(&x25519_dalek::PublicKey::from(*host_pubkey));
+        pop_mac(dh.as_bytes(), host_pubkey, &ch.nonce) == *mac
+    }
+
+    pub fn evict_expired(&mut self, now_ms: u64) -> usize {
+        let before = self.map.len();
+        self.map
+            .retain(|_, c| now_ms.saturating_sub(c.at_ms) < CHALLENGE_TTL_MS);
+        before - self.map.len()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
     }
 }

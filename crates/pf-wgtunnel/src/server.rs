@@ -274,7 +274,7 @@ fn process_datagram(
 }
 
 /// Run the gate forever. Blocks the calling thread.
-pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
+pub fn run_server(mut cfg: ServerConfig) -> io::Result<()> {
     let sock = Arc::new(crate::udp_bind(cfg.listen)?);
     eprintln!(
         "[wgtunnel-server] public {} -> quic {} data {} ({} peer(s){})",
@@ -288,18 +288,49 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
     // Hub registration: announce from the GATE's own public socket, so the
     // endpoint the hub learns is this NAT mapping — the one clients must
     // reach (an address the host self-reported could differ behind NAT).
-    if let Some(reg) = cfg.register {
+    let register = cfg.register.take();
+    // relay addr → its registrar thread (PoP challenges ride the public socket).
+    let challenge_txs: Arc<Mutex<HashMap<SocketAddr, std::sync::mpsc::Sender<Vec<u8>>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    if let Some(reg) = register {
         // One renewal thread PER hub: independent 60 s cadence and failure retry, so
         // one hub's outage never costs the others (the log line names its target).
+        // The thread ALSO answers YHC1 challenges (PoP): the main recv loop feeds
+        // them over this channel. The bare YHR1(+legacy token) goes out regardless —
+        // a legacy relay registers it directly, a PoP relay answers with YHC1.
+        // Raw 32 secret bytes per registrar (boringtun's X25519SecretKey is
+        // zeroize-on-drop and NOT Clone); the DH itself runs through
+        // x25519-dalek, hub.rs's crypto, so relay and host agree by RFC 7748.
+        let secret_bytes: [u8; 32] = cfg.private_key.as_bytes().try_into().expect("x25519 keys are 32 bytes");
         for relay in reg.relays {
             let reg_sock = sock.clone();
             let pkt = crate::hub::build_registration(&reg.public_key, reg.token.as_deref());
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            challenge_txs.lock().unwrap().insert(relay, tx);
+            let pubkey = reg.public_key;
             thread::spawn(move || loop {
                 match reg_sock.send_to(&pkt, relay) {
                     Ok(_) => {}
                     Err(e) => eprintln!("[wgtunnel-server] register to {relay}: {e}"),
                 }
-                thread::sleep(REGISTER_INTERVAL);
+                // PoP: a hub with a roster answers YHR1 with a YHC1 challenge —
+                // answer it with YHR2 (DH + HMAC proof of the private key). A legacy
+                // hub sends nothing and the bare YHR1 already registered us.
+                while let Ok(ch) = rx.recv_timeout(REGISTER_INTERVAL) {
+                    let Some((ephemeral_pub, nonce)) = crate::hub::parse_challenge(&ch)
+                    else {
+                        continue;
+                    };
+                    let ephemeral = x25519_dalek::PublicKey::from(ephemeral_pub);
+                    let dh = x25519_dalek::StaticSecret::from(secret_bytes)
+                        .diffie_hellman(&ephemeral);
+                    let mac = crate::hub::pop_mac(dh.as_bytes(), &pubkey, &nonce);
+                    let resp = crate::hub::build_response(&pubkey, &mac);
+                    match reg_sock.send_to(&resp, relay) {
+                        Ok(_) => eprintln!("[wgtunnel-server] PoP answered {relay}"),
+                        Err(e) => eprintln!("[wgtunnel-server] PoP answer to {relay}: {e}"),
+                    }
+                }
             });
             eprintln!(
                 "[wgtunnel-server] registering with hub {relay} every {}s",
@@ -362,6 +393,14 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
                 continue;
             }
         };
+        // PoP challenges from a hub relay go to its registrar thread, never to
+        // the WG machinery (they are not tunnel traffic).
+        if buf[..n].starts_with(crate::hub::HUB_CHALLENGE_MAGIC) {
+            if let Some(tx) = challenge_txs.lock().unwrap().get(&src) {
+                let _ = tx.send(buf[..n].to_vec());
+            }
+            continue;
+        }
         let datagram = buf[..n].to_vec();
 
         let known = peers

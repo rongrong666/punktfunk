@@ -339,6 +339,87 @@ pub struct RelayConfig {
     pub hub_rate: u32,
     /// Registered-host ceiling (`--hub-max-hosts`, default 256).
     pub hub_max_hosts: usize,
+    /// PoP roster file (`--hub-allowed`: one base64 WG public key per line,
+    /// `#` comments — the same format the gate's peers file uses).
+    pub hub_allowed_file: Option<std::path::PathBuf>,
+    /// PoP roster URL (`--hub-allowed-url`): polled like `--maps-url`, the body
+    /// is `{"keys":["<b64>",...]}`.
+    pub hub_allowed_url: Option<String>,
+    /// Poll cadence for `--hub-allowed-url` (default 60 s).
+    pub hub_allowed_interval: Duration,
+}
+
+/// Parse a PoP roster: one base64 WG public key (32 bytes decoded) per line,
+/// `#` comments — deliberately the peers-file format, and boringtun-free so the
+/// relay-only build can use it.
+pub fn parse_roster(text: &str) -> Result<Vec<[u8; 32]>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, line)
+            .map_err(|e| format!("roster key {line:?}: {e}"))?;
+        let len = bytes.len();
+        let key: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| format!("roster key {line:?}: {len} bytes, want 32"))?;
+        out.push(key);
+    }
+    Ok(out)
+}
+
+/// The roster URL's body: `{"keys":["<b64>", ...]}` — whole-document or nothing,
+/// exactly like the maps table.
+fn parse_roster_json(body: &[u8]) -> Result<Vec<[u8; 32]>, String> {
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        keys: Vec<String>,
+    }
+    let doc: Doc = serde_json::from_slice(body).map_err(|e| format!("roster JSON: {e}"))?;
+    doc.keys
+        .iter()
+        .map(|s| {
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, s)
+                .map_err(|e| format!("roster key {s:?}: {e}"))?;
+            let len = bytes.len();
+            bytes
+                .try_into()
+                .map_err(|_| format!("roster key {s:?}: {len} bytes, want 32"))
+        })
+        .collect()
+}
+
+/// Poll the roster URL and keep `set` current; every failure keeps the
+/// standing roster and retries next interval.
+fn poll_allowed_keys(url: String, interval: Duration, set: std::sync::Arc<crate::hub::AllowedKeys>) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .user_agent("pf-wgtunnel-relay")
+        .build()
+        .into();
+    loop {
+        match agent
+            .get(&url)
+            .call()
+            .map_err(|e| format!("GET {url}: {e}"))
+            .and_then(|r| {
+                r.into_body()
+                    .read_to_vec()
+                    .map_err(|e| format!("GET {url} body: {e}"))
+            })
+            .and_then(|body| parse_roster_json(&body))
+        {
+            Ok(keys) => {
+                let n = keys.len();
+                set.replace(keys);
+                eprintln!("[wgtunnel-relay] hub roster refreshed: {n} keys");
+            }
+            Err(e) => eprintln!("[wgtunnel-relay] hub roster poll failed (keeping current): {e}"),
+        }
+        thread::sleep(interval);
+    }
 }
 
 /// Run every mapping on its own thread and block forever. Static sockets are
@@ -376,8 +457,49 @@ pub fn run(config: RelayConfig) -> io::Result<()> {
             "[wgtunnel-relay] hub listening on {hub_addr} (rate {}/s, max {} hosts)",
             config.hub_rate, config.hub_max_hosts
         );
+        // PoP roster: file loads once, URL polls on its own cadence (the
+        // platform adds hosts by editing the roster, not by restarting relays).
+        let allowed: Option<std::sync::Arc<crate::hub::AllowedKeys>> =
+            match (&config.hub_allowed_file, &config.hub_allowed_url) {
+                (Some(path), _) => {
+                    let text = std::fs::read_to_string(path).map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::NotFound,
+                            format!("--hub-allowed {}: {e}", path.display()),
+                        )
+                    })?;
+                    let keys = parse_roster(&text).map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("--hub-allowed {}: {e}", path.display()),
+                        )
+                    })?;
+                    let a = std::sync::Arc::new(crate::hub::AllowedKeys::from_keys(keys));
+                    eprintln!(
+                        "[wgtunnel-relay] hub :{} PoP roster: {} keys from {}",
+                        hub_addr.port(),
+                        a.len(),
+                        path.display()
+                    );
+                    Some(a)
+                }
+                (None, Some(url)) => {
+                    let a = std::sync::Arc::new(crate::hub::AllowedKeys::from_keys(Vec::new()));
+                    let (a2, url2) = (a.clone(), url.clone());
+                    let interval = config.hub_allowed_interval;
+                    thread::spawn(move || poll_allowed_keys(url2, interval, a2));
+                    eprintln!(
+                        "[wgtunnel-relay] hub :{} PoP roster polling {}",
+                        hub_addr.port(),
+                        url
+                    );
+                    Some(a)
+                }
+                (None, None) => None,
+            };
         let opts = crate::hub::HubOpts {
             token: config.hub_token,
+            allowed,
             rate: config.hub_rate,
             max_hosts: config.hub_max_hosts,
         };
@@ -695,6 +817,42 @@ fn flow_reader(
         flow.up_bytes.load(Ordering::Relaxed),
         flow.down_bytes.load(Ordering::Relaxed),
     );
+}
+
+#[cfg(test)]
+mod roster_tests {
+    use super::*;
+
+    #[test]
+    fn roster_parses_peers_format() {
+        let (_, public) = crate::keys::generate_keypair();
+        let text = format!("# comment
+
+{public}
+");
+        let keys = parse_roster(&text).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, keys[0]),
+            public
+        );
+        assert!(parse_roster("aGVsbG8=
+").is_err(), "5 bytes, not 32");
+        assert!(parse_roster("not base64!!!
+").is_err());
+        assert_eq!(parse_roster("# only comments
+").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn roster_json_parses_keys() {
+        let (_, public) = crate::keys::generate_keypair();
+        let body = format!(r#"{{"keys":["{public}"]}}"#);
+        let keys = parse_roster_json(body.as_bytes()).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(parse_roster_json(b"not json").is_err());
+        assert!(parse_roster_json(br#"{"keys":["aGVsbG8="]}"#).is_err());
+    }
 }
 
 #[cfg(test)]

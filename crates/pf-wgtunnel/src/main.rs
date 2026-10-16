@@ -5,9 +5,10 @@
 //!
 //!   pf-wgtunnel server --key FILE [--peers FILE] [--listen 0.0.0.0:9777]
 //!                      [--quic 127.0.0.1:9777] [--data 127.0.0.1:9778]
-//!                      [--register RELAY:PORT [--register-token T]]
+//!                      [--register RELAY:PORT[,RELAY2:PORT…] [--register-token T]]
 //!       Host gate: the only public UDP port; relays to loopback services.
-//!       --register announces the gate to a hub relay every 60 s.
+//!       --register announces the gate to EVERY listed hub relay every 60 s;
+//!       a PoP hub's YHC1 challenge is answered automatically.
 //!
 //!   pf-wgtunnel client --key FILE --server-pub B64 --server HOST:PORT
 //!                      [--listen-quic 127.0.0.1:9777] [--listen-data 127.0.0.1:9778]
@@ -24,7 +25,6 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::Duration;
-#[cfg(feature = "tunnel")]
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -52,7 +52,9 @@ fn usage() -> ! {
          \x20                     (deprecated — superseded by hub mode; kept for\n\
          \x20                     existing installs only)\n\
          \x20                    [--hub 0.0.0.0:PORT [--hub-token T] [--hub-rate 20]\n\
-         \x20                     [--hub-max-hosts 256]] — hub mode: one port\n\
+         \x20                     [--hub-max-hosts 256] [--hub-allowed FILE |\n\
+         \x20                      --hub-allowed-url URL [--hub-allowed-interval 60]]]\n\
+         \x20                     — hub mode: one port\n\
          \x20                    for EVERY host (hosts register via server --register);\n\
          \x20                    WG handshakes broadcast, first answer owns the flow.\n\
          \x20                    Dumb WG UDP relay: a flow opens ONLY on a well-formed\n\
@@ -259,6 +261,17 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("--hub-max-hosts: {e}"))?
                 .filter(|n| *n > 0)
                 .unwrap_or(256);
+            // PoP roster (supersedes --hub-token when present): a local file of
+            // base64 WG public keys, or the platform's polled roster URL.
+            let hub_allowed_file = args.take("--hub-allowed").map(PathBuf::from);
+            let hub_allowed_url = args.take("--hub-allowed-url");
+            let hub_allowed_interval: u64 = args
+                .take("--hub-allowed-interval")
+                .map(|s| s.parse())
+                .transpose()
+                .map_err(|e| format!("--hub-allowed-interval: {e}"))?
+                .filter(|s| *s > 0)
+                .unwrap_or(60);
             let mut mappings = Vec::new();
             for m in args.take_all("--map") {
                 let (port, target) = m
@@ -300,6 +313,9 @@ fn run() -> Result<(), String> {
                 hub_token,
                 hub_rate,
                 hub_max_hosts,
+                hub_allowed_file,
+                hub_allowed_url,
+                hub_allowed_interval: Duration::from_secs(hub_allowed_interval),
             })
             .map_err(|e| format!("relay: {e}"))
         }
