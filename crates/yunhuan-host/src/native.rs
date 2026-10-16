@@ -168,6 +168,10 @@ pub struct WgGate {
     /// port total). Override when a router/NAT maps a different external port, or to run gate +
     /// client relay on one loopback machine for testing.
     pub listen: Option<std::net::SocketAddr>,
+    /// Register with a hub relay (`--wg-register relay:port`): the gate announces itself from
+    /// its own public socket every 60 s, so the hub can route clients through it. `None` =
+    /// standalone gate.
+    pub register: Option<std::net::SocketAddr>,
 }
 
 /// The data plane's fixed INNER port in WireGuard gate mode: the gate relays tunnel traffic to
@@ -202,6 +206,19 @@ pub(crate) fn spawn_wg_gate(opts: &Punktfunk1Options) -> anyhow::Result<()> {
         listen: wg
             .listen
             .unwrap_or(std::net::SocketAddr::from(([0, 0, 0, 0], opts.port))),
+        register: wg.register.map(|relay| {
+            // The public key derives from the loaded secret — no .pub file to
+            // keep in sync (a missing one can never break registration).
+            pf_wgtunnel::server::RegisterConfig {
+                relay,
+                public_key: private_key
+                    .public_key()
+                    .as_bytes()
+                    .try_into()
+                    .expect("x25519 keys are 32 bytes"),
+                token: None,
+            }
+        }),
         private_key,
         peers,
         open,

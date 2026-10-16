@@ -28,6 +28,7 @@ pub(crate) mod dpapi;
 pub mod ippkt;
 #[cfg(feature = "tunnel")]
 pub mod keys;
+pub mod hub;
 pub mod relay;
 #[cfg(feature = "tunnel")]
 pub mod server;

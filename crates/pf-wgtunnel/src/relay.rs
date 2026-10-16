@@ -329,6 +329,12 @@ pub struct RelayConfig {
     pub maps_token: Option<String>,
     /// Poll cadence for `--maps-url`.
     pub maps_interval: Duration,
+    /// Hub listen address (`--hub`): one port, every registered host — the
+    /// client dials it instead of a per-host map. Coexists with static maps.
+    pub hub: Option<SocketAddr>,
+    /// Token registrations must carry on the hub (`--hub-token`); `None` =
+    /// registration-open (logged loudly at startup).
+    pub hub_token: Option<Vec<u8>>,
 }
 
 /// Run every mapping on its own thread and block forever. Static sockets are
@@ -336,10 +342,10 @@ pub struct RelayConfig {
 /// whole relay up front instead of serving a partial config. With
 /// `--maps-url` a poller thread hot-loads the platform's table on top.
 pub fn run(config: RelayConfig) -> io::Result<()> {
-    if config.maps.is_empty() && config.maps_url.is_none() {
+    if config.maps.is_empty() && config.maps_url.is_none() && config.hub.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "no --map/--to/--maps-url given",
+            "no --map/--to/--maps-url/--hub given",
         ));
     }
     // Listener registry: port → lifecycle word, shared with the poller.
@@ -359,6 +365,12 @@ pub fn run(config: RelayConfig) -> io::Result<()> {
         let ctl = ListenerCtl::accepting();
         listeners.lock().unwrap().insert(m.listen.port(), ctl.clone());
         joins.push(thread::spawn(move || serve(sock, m.upstream, ctl)));
+    }
+    if let Some(hub_addr) = config.hub {
+        let sock = crate::udp_bind(hub_addr)?;
+        eprintln!("[wgtunnel-relay] hub listening on {hub_addr}");
+        let token = config.hub_token;
+        joins.push(thread::spawn(move || crate::hub::serve_hub(sock, token)));
     }
     if let Some(url) = config.maps_url {
         let listeners = listeners.clone();
@@ -869,3 +881,4 @@ mod tests {
         assert!(d.remove.is_empty(), "a static port never drains");
     }
 }
+

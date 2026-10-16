@@ -29,9 +29,28 @@ const FLOW_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// state. Past the cap new keys are refused (and logged) until a restart.
 const MAX_LEARNED_PEERS: usize = 4096;
 
+/// Hub registration: the gate re-announces itself to a hub relay from its OWN
+/// public socket every [`REGISTER_INTERVAL`], so the endpoint the hub learns
+/// is exactly the NAT mapping a client must reach (see `hub.rs`).
+pub struct RegisterConfig {
+    /// The hub's public address (`relay --hub` listen).
+    pub relay: SocketAddr,
+    /// This host's WG public key (what the hub's promotion keys on).
+    pub public_key: [u8; 32],
+    /// Optional token the hub requires (`relay --hub-token`).
+    pub token: Option<Vec<u8>>,
+}
+
+/// Registration renewal cadence (the hub's TTL is 180 s — three misses kill
+/// the entry, a dead host disappears from the fan-out by itself).
+pub const REGISTER_INTERVAL: Duration = Duration::from_secs(60);
+
 pub struct ServerConfig {
     /// Public UDP socket to listen on (the only exposed port).
     pub listen: SocketAddr,
+    /// Register with a hub relay (`relay --hub`) so clients can reach this
+    /// host through it. `None` = standalone gate.
+    pub register: Option<RegisterConfig>,
     /// Host static private key.
     pub private_key: X25519SecretKey,
     /// Allowed client public keys (the closed roster).
@@ -246,6 +265,28 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
         if cfg.open { ", OPEN gate" } else { "" },
     );
 
+    // Hub registration: announce from the GATE's own public socket, so the
+    // endpoint the hub learns is this NAT mapping — the one clients must
+    // reach (an address the host self-reported could differ behind NAT).
+    if let Some(reg) = cfg.register {
+        let reg_sock = sock.clone();
+        thread::spawn(move || {
+            let pkt = crate::hub::build_registration(&reg.public_key, reg.token.as_deref());
+            loop {
+                match reg_sock.send_to(&pkt, reg.relay) {
+                    Ok(_) => {}
+                    Err(e) => eprintln!("[wgtunnel-server] register to {}: {e}", reg.relay),
+                }
+                thread::sleep(REGISTER_INTERVAL);
+            }
+        });
+        eprintln!(
+            "[wgtunnel-server] registering with hub {} every {}s",
+            reg.relay,
+            REGISTER_INTERVAL.as_secs()
+        );
+    }
+
     let secret = Arc::new(cfg.private_key);
     let mut peers = Vec::with_capacity(cfg.peers.len());
     for (i, p) in cfg.peers.iter().enumerate() {
@@ -390,6 +431,7 @@ mod tests {
         thread::spawn(move || {
             let _ = run_server(ServerConfig {
                 listen: gate_addr,
+                register: None,
                 private_key: host_secret,
                 peers: Vec::new(), // NO roster — open gate
                 open: true,
@@ -463,6 +505,7 @@ mod tests {
         thread::spawn(move || {
             let _ = run_server(ServerConfig {
                 listen: gate_addr,
+                register: None,
                 private_key: host_secret,
                 peers: Vec::new(),
                 open: false,

@@ -5,7 +5,9 @@
 //!
 //!   pf-wgtunnel server --key FILE [--peers FILE] [--listen 0.0.0.0:9777]
 //!                      [--quic 127.0.0.1:9777] [--data 127.0.0.1:9778]
+//!                      [--register RELAY:PORT [--register-token T]]
 //!       Host gate: the only public UDP port; relays to loopback services.
+//!       --register announces the gate to a hub relay every 60 s.
 //!
 //!   pf-wgtunnel client --key FILE --server-pub B64 --server HOST:PORT
 //!                      [--listen-quic 127.0.0.1:9777] [--listen-data 127.0.0.1:9778]
@@ -47,6 +49,9 @@ fn usage() -> ! {
          \x20 pf-wgtunnel relay --map PORT=HOST:PORT [--map PORT=HOST:PORT ...]\n\
          \x20                    (or one mapping as --listen 0.0.0.0:PORT --to HOST:PORT)\n\
          \x20                    [--maps-url URL] [--maps-token T] [--maps-interval N=30]\n\
+         \x20                    [--hub 0.0.0.0:PORT [--hub-token T]] — hub mode: one port\n\
+         \x20                    for EVERY host (hosts register via server --register);\n\
+         \x20                    WG handshakes broadcast, first answer owns the flow.\n\
          \x20                    Dumb WG UDP relay: a flow opens ONLY on a well-formed\n\
          \x20                    WG handshake initiation (148 B, type 1); idle 300 s = gone.\n\
          \x20                    --maps-url hot-loads the platform's map table:\n\
@@ -130,9 +135,32 @@ fn run() -> Result<(), String> {
             let listen = args.take_addr("--listen", "0.0.0.0:9777")?;
             let quic = args.take_addr("--quic", "127.0.0.1:9777")?;
             let data = args.take_addr("--data", "127.0.0.1:9778")?;
+            // Hub registration (`relay --hub`): announce from the gate socket.
+            let register = args
+                .take("--register")
+                .map(|s| {
+                    s.parse::<SocketAddr>()
+                        .map_err(|e| format!("--register: invalid address: {e}"))
+                })
+                .transpose()?;
+            let register_token = args.take("--register-token").map(String::into_bytes);
             args.finish()?;
             let private_key = keys::load_private_key(&key)
                 .map_err(|e| format!("load {}: {e}", key.display()))?;
+            let register = register
+                .map(|relay| {
+                    // The public key derives from the secret — no .pub file to
+                    // keep in sync (a missing/mismatched one can never be read).
+                    server::RegisterConfig {
+                        relay,
+                        public_key: private_key
+                        .public_key()
+                        .as_bytes()
+                        .try_into()
+                        .expect("x25519 keys are 32 bytes"),
+                        token: register_token,
+                    }
+                });
             // No --peers = OPEN gate: learn any initiator proving knowledge of the host key.
             let (peers, open) = match peers {
                 Some(p) => (
@@ -143,6 +171,7 @@ fn run() -> Result<(), String> {
             };
             server::run_server(server::ServerConfig {
                 listen,
+                register,
                 private_key,
                 peers,
                 open,
@@ -193,7 +222,8 @@ fn run() -> Result<(), String> {
         "relay" => {
             // Multi-mapping: every `--map LISTEN_PORT=HOST:PORT` is one entry;
             // the single-mapping form `--listen A --to B` is one too. Both are
-            // the static seed; `--maps-url` hot-loads the platform's table.
+            // the static seed; `--maps-url` hot-loads the platform's table;
+            // `--hub` serves every registered host on one port.
             let maps_url = args.take("--maps-url");
             let maps_token = args.take("--maps-token");
             let maps_interval: u64 = args
@@ -203,6 +233,14 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("--maps-interval: {e}"))?
                 .filter(|s| *s > 0)
                 .unwrap_or(30);
+            let hub = args
+                .take("--hub")
+                .map(|s| {
+                    s.parse::<SocketAddr>()
+                        .map_err(|e| format!("--hub: invalid address: {e}"))
+                })
+                .transpose()?;
+            let hub_token = args.take("--hub-token").map(String::into_bytes);
             let mut mappings = Vec::new();
             for m in args.take_all("--map") {
                 let (port, target) = m
@@ -232,14 +270,16 @@ fn run() -> Result<(), String> {
                 mappings.push(relay::RelayMapping { listen, upstream });
             }
             args.finish()?;
-            if mappings.is_empty() && maps_url.is_none() {
-                return Err("relay: give --map PORT=HOST:PORT (repeatable), --listen A --to B, or --maps-url URL".into());
+            if mappings.is_empty() && maps_url.is_none() && hub.is_none() {
+                return Err("relay: give --map PORT=HOST:PORT (repeatable), --listen A --to B, --maps-url URL, or --hub ADDR:PORT".into());
             }
             relay::run(relay::RelayConfig {
                 maps: mappings,
                 maps_url,
                 maps_token,
                 maps_interval: Duration::from_secs(maps_interval),
+                hub,
+                hub_token,
             })
             .map_err(|e| format!("relay: {e}"))
         }
