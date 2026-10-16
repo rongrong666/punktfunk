@@ -411,17 +411,26 @@ struct StreamState {
 /// session that already switched never probes again (the shared
 /// `relay.active` in params survives the re-dial).
 struct RelayProbeState {
-    /// Counted (non-probe-pause) stats windows, ≈ seconds of video.
+    /// When the probe armed — the age cap's zero (a still desktop can take the
+    /// full 8 s to gather a 60-AU sample).
+    started: Instant,
+    /// Counted stats windows, ≈ seconds of coverage.
     coverage: Duration,
     frames: u64,
     lost: u64,
 }
 
-/// The probe coverage before a verdict (~2.5 s of real video).
+/// The probe coverage before a verdict (~2.5 s of video).
 const RELAY_PROBE_COVERAGE: Duration = Duration::from_millis(2500);
-/// Fewest counted frames before a verdict may trip — a sparse sample says
-/// nothing (a menu idling at 3 fps is not a lossy link).
-const RELAY_PROBE_MIN_FRAMES: u64 = 120;
+/// The probe's hard age cap: at 8 s the verdict runs on whatever sample
+/// exists (a still desktop's repeat-only AUs accumulate slowly). Below the
+/// minimum sample with no loss evidence, the answer is "stay direct".
+const RELAY_PROBE_MAX_AGE: Duration = Duration::from_secs(8);
+/// Fewest counted AUs before a verdict may trip. AU-level, not fresh-frame
+/// level (the stillness fix): repeat/keepalive AUs are samples too — the wire
+/// carries them and the link drops them the same way — so a still desktop's
+/// loss still trips the switch; 60 keeps the early-exit quick on live video.
+const RELAY_PROBE_MIN_FRAMES: u64 = 60;
 
 /// `YUNHUAN_RELAY_LOSS_PPM`: the windowed unrecoverable-frame share that
 /// switches the session to the relay. Default 3 % (30 000 ppm).
@@ -447,6 +456,7 @@ impl RelayProbeState {
             && params.relay.retarget.is_some()
             && !params.relay.active.load(Ordering::Relaxed);
         armed.then(|| RelayProbeState {
+            started: Instant::now(),
             coverage: Duration::ZERO,
             frames: 0,
             lost: 0,
@@ -2025,6 +2035,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                             tracing::info!(relay = %hub, "host advertises a hub — arming the loss probe");
                             st.params.relay.via = Some(hub);
                             st.relay_probe = Some(RelayProbeState {
+                                started: Instant::now(),
                                 coverage: Duration::ZERO,
                                 frames: 0,
                                 lost: 0,
@@ -2067,21 +2078,21 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         );
                         println!("stats: {}", full.replace('\n', " | "));
                     }
-                    // Loss probe → relay fallback: accumulate real-video windows (a
-                    // near-empty window — the startup capacity probe pauses video — says
-                    // nothing and is skipped), then decide ONCE. The switch re-dials
-                    // through the same loopback relay retargeted at the relay host: the
-                    // user is already playing, so accept the ~1 s black frame a re-dial
-                    // costs; one-way for the session (anti-flap). Runs before `s` moves
-                    // into `last_stats`.
+                    // Loss probe → relay fallback: AU-level accumulation — every stats
+                    // window counts (repeat/keepalive AUs are wire samples too; the old
+                    // fps<1 skip starved the probe on a still desktop, where a bad link
+                    // needs it most). Verdict runs EARLY once coverage and the minimum
+                    // sample are both in, or at the 8 s age cap on whatever exists —
+                    // below the sample with no loss evidence that reads as "stay direct".
                     let mut switch_to_relay: Option<u32> = None;
                     if let Some(probe) = &mut st.relay_probe {
-                        if s.fps >= 1.0 {
-                            probe.coverage += Duration::from_secs(1);
-                            probe.frames += s.fps.round() as u64;
-                            probe.lost += u64::from(s.lost);
-                        }
-                        if probe.coverage >= RELAY_PROBE_COVERAGE {
+                        probe.coverage += Duration::from_secs(1);
+                        probe.frames += s.fps.round() as u64;
+                        probe.lost += u64::from(s.lost);
+                        let ready = probe.coverage >= RELAY_PROBE_COVERAGE
+                            && probe.frames >= RELAY_PROBE_MIN_FRAMES;
+                        let timed_out = probe.started.elapsed() >= RELAY_PROBE_MAX_AGE;
+                        if ready || timed_out {
                             let (lost, frames) = (probe.lost, probe.frames);
                             let threshold = relay_loss_threshold_ppm();
                             if relay_probe_verdict(lost, frames, threshold) {
@@ -2093,6 +2104,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                     lost,
                                     frames,
                                     threshold_ppm = threshold,
+                                    timed_out,
                                     "relay probe: link is clean — staying direct"
                                 );
                             }
@@ -4602,8 +4614,9 @@ mod tests {
     /// share math (lost is counted in the denominator, as the OSD's lost_pct does).
     #[test]
     fn relay_probe_verdict_math() {
-        // Too few frames: any loss rate stays a non-verdict.
+        // Too few AUs: any loss rate stays a non-verdict (below the 60 minimum).
         assert!(!relay_probe_verdict(50, 10, 30_000));
+        assert!(!relay_probe_verdict(2, 55, 30_000));
         // Clean link.
         assert!(!relay_probe_verdict(0, 1_000, 30_000));
         // 3 % exactly trips (at/over); just under does not.
@@ -4612,6 +4625,13 @@ mod tests {
         // A tunable threshold moves the edge.
         assert!(relay_probe_verdict(30, 970, 30_000));
         assert!(!relay_probe_verdict(30, 970, 31_000));
+        // The still-desktop case the sample drop was for: a repeat-only stream at ~1 AU/s
+        // gathers 60 AUs inside the age cap, and 5 % loss on them trips — where the old
+        // fresh-frame sample (120, repeats excluded) never even started judging.
+        assert!(relay_probe_verdict(3, 60, 30_000));
+        // …and a clean still desktop with the same sparse sample stays direct.
+        assert!(!relay_probe_verdict(1, 59, 30_000));
+        assert!(!relay_probe_verdict(0, 60, 30_000));
     }
 
     /// The tier ladder: Off is empty, Compact is one line, Normal adds the mode + e2e

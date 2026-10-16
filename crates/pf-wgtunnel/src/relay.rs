@@ -335,6 +335,10 @@ pub struct RelayConfig {
     /// Token registrations must carry on the hub (`--hub-token`); `None` =
     /// registration-open (logged loudly at startup).
     pub hub_token: Option<Vec<u8>>,
+    /// Global initiation-broadcast rate per second (`--hub-rate`, default 20).
+    pub hub_rate: u32,
+    /// Registered-host ceiling (`--hub-max-hosts`, default 256).
+    pub hub_max_hosts: usize,
 }
 
 /// Run every mapping on its own thread and block forever. Static sockets are
@@ -368,9 +372,16 @@ pub fn run(config: RelayConfig) -> io::Result<()> {
     }
     if let Some(hub_addr) = config.hub {
         let sock = crate::udp_bind(hub_addr)?;
-        eprintln!("[wgtunnel-relay] hub listening on {hub_addr}");
-        let token = config.hub_token;
-        joins.push(thread::spawn(move || crate::hub::serve_hub(sock, token)));
+        eprintln!(
+            "[wgtunnel-relay] hub listening on {hub_addr} (rate {}/s, max {} hosts)",
+            config.hub_rate, config.hub_max_hosts
+        );
+        let opts = crate::hub::HubOpts {
+            token: config.hub_token,
+            rate: config.hub_rate,
+            max_hosts: config.hub_max_hosts,
+        };
+        joins.push(thread::spawn(move || crate::hub::serve_hub(sock, opts)));
     }
     if let Some(url) = config.maps_url {
         let listeners = listeners.clone();

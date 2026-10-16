@@ -95,9 +95,15 @@ pub fn parse_registration(pkt: &[u8], expected_token: Option<&[u8]>) -> Option<[
 
 /// Registered host endpoints, keyed by source address. Pure bookkeeping —
 /// socket-free; the runtime wraps it, tests drive it directly.
-#[derive(Default)]
 pub struct RegisteredHosts {
     hosts: HashMap<SocketAddr, RegisteredHost>,
+    max: usize,
+}
+
+impl Default for RegisteredHosts {
+    fn default() -> Self {
+        Self::new(DEFAULT_HUB_MAX_HOSTS)
+    }
 }
 
 struct RegisteredHost {
@@ -109,8 +115,25 @@ struct RegisteredHost {
 }
 
 impl RegisteredHosts {
-    /// Insert or refresh an endpoint's registration.
-    pub fn register(&mut self, addr: SocketAddr, pubkey: [u8; 32], now_ms: u64) {
+    pub fn new(max: usize) -> Self {
+        RegisteredHosts {
+            hosts: HashMap::new(),
+            max: max.max(1),
+        }
+    }
+
+    /// Insert or refresh an endpoint's registration. A NEW endpoint past the
+    /// ceiling is refused (renewals of a known endpoint never count — the cap
+    /// bounds the fan-out size, not churn).
+    pub fn register(
+        &mut self,
+        addr: SocketAddr,
+        pubkey: [u8; 32],
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        if !self.hosts.contains_key(&addr) && self.hosts.len() >= self.max {
+            return Err("registered-host ceiling reached");
+        }
         self.hosts.insert(
             addr,
             RegisteredHost {
@@ -118,6 +141,7 @@ impl RegisteredHosts {
                 expires_ms: now_ms + HUB_REGISTER_TTL.as_millis() as u64,
             },
         );
+        Ok(())
     }
 
     pub fn is_registered(&self, addr: &SocketAddr, now_ms: u64) -> bool {
@@ -221,6 +245,51 @@ impl HubRateLimiter {
     }
 }
 
+/// Global broadcast rate for initiation fan-outs (`--hub-rate`, default
+/// [`DEFAULT_HUB_RATE`]/s). The fan-out is the hub's one shared resource: every
+/// initiation replicates to every registered host, so an unbounded acceptance
+/// rate turns registrations into an amplifier. A plain token bucket — one per
+/// second refill, capacity = the rate (a 1 s burst), established flows never
+/// touch it.
+pub const DEFAULT_HUB_RATE: u32 = 20;
+
+pub struct BroadcastBucket {
+    rate_per_sec: u32,
+    tokens: f64,
+    last_ms: u64,
+}
+
+impl BroadcastBucket {
+    pub fn new(rate_per_sec: u32, now_ms: u64) -> BroadcastBucket {
+        BroadcastBucket {
+            rate_per_sec: rate_per_sec.max(1),
+            tokens: rate_per_sec.max(1) as f64,
+            last_ms: now_ms,
+        }
+    }
+
+    /// One initiation may broadcast now? Refills by elapsed time, then spends
+    /// one token. A drop is silent by design (no answer of any kind — the
+    /// client re-initiates on the WG retransmit cadence anyway).
+    pub fn allow(&mut self, now_ms: u64) -> bool {
+        let elapsed = now_ms.saturating_sub(self.last_ms);
+        self.tokens = (self.tokens + elapsed as f64 * f64::from(self.rate_per_sec) / 1000.0)
+            .min(f64::from(self.rate_per_sec));
+        self.last_ms = now_ms;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Registered-host ceiling (`--hub-max-hosts`): past it new registrations are
+/// refused — the hub has said "bring a second relay up" rather than degrade
+/// the fan-out for everyone. Renewals of known endpoints never count.
+pub const DEFAULT_HUB_MAX_HOSTS: usize = 256;
+
 /// A bound hub flow: client ↔ the host endpoint that answered.
 struct HubFlow {
     host: SocketAddr,
@@ -294,9 +363,24 @@ impl HubFlows {
     }
 }
 
+/// The hub listener's knobs.
+pub struct HubOpts {
+    /// Registration token (`--hub-token`); `None` = registration-open.
+    pub token: Option<Vec<u8>>,
+    /// Global initiation-broadcast rate per second (`--hub-rate`).
+    pub rate: u32,
+    /// Registered-host ceiling (`--hub-max-hosts`).
+    pub max_hosts: usize,
+}
+
 /// Serve one hub port forever: registrations, broadcast initiations, promoted
-/// flows. `token` `Some` = registrations must carry it.
-pub fn serve_hub(sock: UdpSocket, token: Option<Vec<u8>>) {
+/// flows.
+pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
+    let HubOpts {
+        token,
+        rate,
+        max_hosts,
+    } = opts;
     let listen_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
     if token.is_none() {
         eprintln!("[wgtunnel-relay] hub :{listen_port} is registration-OPEN (no --hub-token)");
@@ -308,9 +392,10 @@ pub fn serve_hub(sock: UdpSocket, token: Option<Vec<u8>>) {
     }
     let base = Instant::now();
     let now_ms = move || base.elapsed().as_millis() as u64;
-    let mut hosts = RegisteredHosts::default();
+    let mut hosts = RegisteredHosts::new(max_hosts);
     let mut pending = PendingTable::default();
     let mut limiter = HubRateLimiter::default();
+    let mut bucket = BroadcastBucket::new(rate, 0);
     let mut flows = HubFlows::default();
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
@@ -343,7 +428,12 @@ pub fn serve_hub(sock: UdpSocket, token: Option<Vec<u8>>) {
         // 1) A registration (from anywhere).
         if let Some(pubkey) = parse_registration(pkt, token.as_deref()) {
             let fresh = !hosts.is_registered(&src, now_ms());
-            hosts.register(src, pubkey, now_ms());
+            if hosts.register(src, pubkey, now_ms()).is_err() {
+                eprintln!(
+                    "[wgtunnel-relay] hub :{listen_port} REGISTER REFUSED {src}: host ceiling                      ({max_hosts}) reached — bring up a SECOND relay and split the fleet"
+                );
+                continue;
+            }
             if fresh {
                 eprintln!(
                     "[wgtunnel-relay] hub :{listen_port} host registered: {src} (pubkey {}…)",
@@ -395,6 +485,9 @@ pub fn serve_hub(sock: UdpSocket, token: Option<Vec<u8>>) {
         if !limiter.allow(src.ip(), now_ms()) {
             continue; // per-IP flood guard
         }
+        if !bucket.allow(now_ms()) {
+            continue; // global fan-out rate guard (silent: the client re-initiates)
+        }
         let fanout = hosts.endpoints(now_ms());
         if fanout.is_empty() {
             continue; // no registered host: nothing to route to
@@ -442,16 +535,58 @@ mod tests {
     #[test]
     fn registered_hosts_expire() {
         let mut h = RegisteredHosts::default();
-        h.register(addr(1, 47235), [1u8; 32], 1_000);
-        h.register(addr(2, 48001), [2u8; 32], 1_000);
+        h.register(addr(1, 47235), [1u8; 32], 1_000).unwrap();
+        h.register(addr(2, 48001), [2u8; 32], 1_000).unwrap();
         assert!(h.is_registered(&addr(1, 47235), 2_000));
         assert_eq!(h.endpoints(2_000).len(), 2);
         // A refresh extends only its own endpoint.
-        h.register(addr(1, 47235), [1u8; 32], 150_000);
+        h.register(addr(1, 47235), [1u8; 32], 150_000).unwrap();
         let expired = h.evict_expired(200_000);
         assert_eq!(expired, vec![addr(2, 48001)]);
         assert!(h.is_registered(&addr(1, 47235), 200_000));
         assert_eq!(h.len(), 1);
+    }
+
+    /// --hub-max-hosts: the ceiling refuses NEW endpoints, renewals always pass,
+    /// and an eviction frees a slot.
+    #[test]
+    fn registered_hosts_ceiling() {
+        let mut h = RegisteredHosts::new(2);
+        h.register(addr(1, 47235), [1u8; 32], 0).unwrap();
+        h.register(addr(2, 48001), [2u8; 32], 0).unwrap();
+        assert_eq!(
+            h.register(addr(3, 9999), [3u8; 32], 0),
+            Err("registered-host ceiling reached")
+        );
+        // A renewal of a known endpoint never counts against the cap.
+        h.register(addr(1, 47235), [1u8; 32], 5_000).unwrap();
+        // An eviction frees the slot for a fresh endpoint (addr 1 was renewed
+        // at 5 s, so only addr 2 is stale at TTL+2 s).
+        assert_eq!(
+            h.evict_expired(HUB_REGISTER_TTL.as_millis() as u64 + 2_000),
+            vec![addr(2, 48001)]
+        );
+        h.register(addr(3, 9999), [3u8; 32], 6_000).unwrap();
+    }
+
+    /// --hub-rate: the burst drains the bucket, the over-limit packet is dropped,
+    /// and the bucket refills at the configured rate.
+    #[test]
+    fn broadcast_bucket_burst_limit_refill() {
+        let mut b = BroadcastBucket::new(20, 0);
+        for i in 0..20 {
+            assert!(b.allow(i), "burst attempt {i} passes");
+        }
+        assert!(!b.allow(20), "the 21st inside the burst is dropped");
+        assert!(!b.allow(40));
+        // ~60 ms later: one token back (50 ms is exactly 1.0 within float epsilon).
+        assert!(b.allow(60));
+        assert!(!b.allow(61));
+        // A full second refills the whole bucket.
+        for i in 0..20 {
+            assert!(b.allow(1_050 + i));
+        }
+        assert!(!b.allow(1_075));
     }
 
     #[test]

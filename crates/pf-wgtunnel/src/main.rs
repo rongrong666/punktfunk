@@ -49,7 +49,8 @@ fn usage() -> ! {
          \x20 pf-wgtunnel relay --map PORT=HOST:PORT [--map PORT=HOST:PORT ...]\n\
          \x20                    (or one mapping as --listen 0.0.0.0:PORT --to HOST:PORT)\n\
          \x20                    [--maps-url URL] [--maps-token T] [--maps-interval N=30]\n\
-         \x20                    [--hub 0.0.0.0:PORT [--hub-token T]] — hub mode: one port\n\
+         \x20                    [--hub 0.0.0.0:PORT [--hub-token T] [--hub-rate 20]\n\
+         \x20                     [--hub-max-hosts 256]] — hub mode: one port\n\
          \x20                    for EVERY host (hosts register via server --register);\n\
          \x20                    WG handshakes broadcast, first answer owns the flow.\n\
          \x20                    Dumb WG UDP relay: a flow opens ONLY on a well-formed\n\
@@ -241,6 +242,20 @@ fn run() -> Result<(), String> {
                 })
                 .transpose()?;
             let hub_token = args.take("--hub-token").map(String::into_bytes);
+            let hub_rate: u32 = args
+                .take("--hub-rate")
+                .map(|s| s.parse())
+                .transpose()
+                .map_err(|e| format!("--hub-rate: {e}"))?
+                .filter(|r| *r > 0)
+                .unwrap_or(20);
+            let hub_max_hosts: usize = args
+                .take("--hub-max-hosts")
+                .map(|s| s.parse())
+                .transpose()
+                .map_err(|e| format!("--hub-max-hosts: {e}"))?
+                .filter(|n| *n > 0)
+                .unwrap_or(256);
             let mut mappings = Vec::new();
             for m in args.take_all("--map") {
                 let (port, target) = m
@@ -280,6 +295,8 @@ fn run() -> Result<(), String> {
                 maps_interval: Duration::from_secs(maps_interval),
                 hub,
                 hub_token,
+                hub_rate,
+                hub_max_hosts,
             })
             .map_err(|e| format!("relay: {e}"))
         }
