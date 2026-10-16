@@ -33,12 +33,32 @@ const MAX_LEARNED_PEERS: usize = 4096;
 /// public socket every [`REGISTER_INTERVAL`], so the endpoint the hub learns
 /// is exactly the NAT mapping a client must reach (see `hub.rs`).
 pub struct RegisterConfig {
-    /// The hub's public address (`relay --hub` listen).
-    pub relay: SocketAddr,
+    /// The hubs' public addresses (`relay --hub` listens) — MULTI-relay: the gate
+    /// registers with every entry, each on its own renewal thread, so one hub's
+    /// outage never drops the host from the others. One entry = the common case.
+    pub relays: Vec<SocketAddr>,
     /// This host's WG public key (what the hub's promotion keys on).
     pub public_key: [u8; 32],
-    /// Optional token the hub requires (`relay --hub-token`).
+    /// Optional token the hubs require (`relay --hub-token`). Shared by every
+    /// entry (the ops convention; per-hub tokens are a separate ask).
     pub token: Option<Vec<u8>>,
+}
+
+/// A comma-separated registration target list (`"a:1, b:2"` — a plain `"a:1"` is the
+/// one-element case, so every legacy single value parses unchanged). Each entry must be
+/// an `ip:port` SocketAddr; a bad entry fails the WHOLE parse (the operator sees one
+/// clear error at startup, never a silently shorter registration set).
+pub fn parse_register_list(s: &str) -> Result<Vec<SocketAddr>, String> {
+    let out: Vec<SocketAddr> = s
+        .split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| {
+            e.parse()
+                .map_err(|err| format!("register target {e:?}: {err}"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(out)
 }
 
 /// Registration renewal cadence (the hub's TTL is 180 s — three misses kill
@@ -269,22 +289,23 @@ pub fn run_server(cfg: ServerConfig) -> io::Result<()> {
     // endpoint the hub learns is this NAT mapping — the one clients must
     // reach (an address the host self-reported could differ behind NAT).
     if let Some(reg) = cfg.register {
-        let reg_sock = sock.clone();
-        thread::spawn(move || {
+        // One renewal thread PER hub: independent 60 s cadence and failure retry, so
+        // one hub's outage never costs the others (the log line names its target).
+        for relay in reg.relays {
+            let reg_sock = sock.clone();
             let pkt = crate::hub::build_registration(&reg.public_key, reg.token.as_deref());
-            loop {
-                match reg_sock.send_to(&pkt, reg.relay) {
+            thread::spawn(move || loop {
+                match reg_sock.send_to(&pkt, relay) {
                     Ok(_) => {}
-                    Err(e) => eprintln!("[wgtunnel-server] register to {}: {e}", reg.relay),
+                    Err(e) => eprintln!("[wgtunnel-server] register to {relay}: {e}"),
                 }
                 thread::sleep(REGISTER_INTERVAL);
-            }
-        });
-        eprintln!(
-            "[wgtunnel-server] registering with hub {} every {}s",
-            reg.relay,
-            REGISTER_INTERVAL.as_secs()
-        );
+            });
+            eprintln!(
+                "[wgtunnel-server] registering with hub {relay} every {}s",
+                REGISTER_INTERVAL.as_secs()
+            );
+        }
     }
 
     let secret = Arc::new(cfg.private_key);
@@ -540,5 +561,20 @@ mod tests {
             sock.recv_from(&mut buf).is_err(),
             "a closed gate must not answer an unknown peer"
         );
+    }
+
+    /// parse_register_list: a legacy single address is the one-element list; commas split,
+    /// spaces trim, empty entries skip; a bad entry fails the WHOLE list (the operator sees
+    /// one clear startup error instead of a silently shorter registration set).
+    #[test]
+    fn register_list_parses_single_and_comma_forms() {
+        let one = parse_register_list("101.132.74.90:21999").unwrap();
+        assert_eq!(one, vec!["101.132.74.90:21999".parse().unwrap()]);
+        let two = parse_register_list(" 101.132.74.90:21999 , 101.132.74.91:21999 ").unwrap();
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[1].to_string(), "101.132.74.91:21999");
+        assert_eq!(parse_register_list("").unwrap().len(), 0);
+        assert_eq!(parse_register_list(" , ,").unwrap().len(), 0);
+        assert!(parse_register_list("101.132.74.90:21999, not an addr").is_err());
     }
 }

@@ -807,8 +807,8 @@ fn real_main() -> Result<()> {
                             .unwrap_or_else(|_| panic!("bad --wg-listen address: {s}"))
                     }),
                     register: get("--wg-register").map(|s| {
-                        s.parse()
-                            .unwrap_or_else(|_| panic!("bad --wg-register address: {s}"))
+                        pf_wgtunnel::server::parse_register_list(s)
+                            .unwrap_or_else(|e| panic!("bad --wg-register list: {e}"))
                     }),
                     register_token: get("--wg-register-token").map(str::to_string),
                 }),
@@ -908,7 +908,7 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
     let mut wg_key: Option<String> = None;
     let mut wg_peers: Option<String> = None;
     let mut wg_listen: Option<std::net::SocketAddr> = None;
-    let mut wg_register: Option<std::net::SocketAddr> = None;
+    let mut wg_register: Option<Vec<std::net::SocketAddr>> = None;
     let mut wg_register_token: Option<String> = None;
     // Did the operator pin the mgmt bind themselves? If not, we LAN-expose the read surface below so
     // paired clients can browse the game library out of the box (the bearer admin surface stays
@@ -975,9 +975,8 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
             "--wg-peers" => wg_peers = Some(next()?),
             "--wg-register" => {
                 wg_register = Some(
-                    next()?
-                        .parse()
-                        .map_err(|e| anyhow::anyhow!("bad --wg-register address: {e}"))?,
+                    pf_wgtunnel::server::parse_register_list(&next()?)
+                        .map_err(|e| anyhow::anyhow!("bad --wg-register list: {e}"))?,
                 )
             }
             "--wg-register-token" => wg_register_token = Some(next()?),

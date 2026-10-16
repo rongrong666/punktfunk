@@ -168,10 +168,10 @@ pub struct WgGate {
     /// port total). Override when a router/NAT maps a different external port, or to run gate +
     /// client relay on one loopback machine for testing.
     pub listen: Option<std::net::SocketAddr>,
-    /// Register with a hub relay (`--wg-register relay:port`): the gate announces itself from
-    /// its own public socket every 60 s, so the hub can route clients through it. `None` =
-    /// standalone gate.
-    pub register: Option<std::net::SocketAddr>,
+    /// Register with hub relays (`--wg-register a:port[,b:port…]`): the gate announces
+    /// itself from its own public socket to EVERY entry every 60 s (multi-relay HA), so
+    /// the hubs can route clients through it. `None` = standalone gate.
+    pub register: Option<Vec<std::net::SocketAddr>>,
     /// The token the hub requires in registrations (`--wg-register-token`, relay's
     /// `--hub-token`). `None` = no token — compatible with a registration-OPEN hub.
     pub register_token: Option<String>,
@@ -209,11 +209,11 @@ pub(crate) fn spawn_wg_gate(opts: &Punktfunk1Options) -> anyhow::Result<()> {
         listen: wg
             .listen
             .unwrap_or(std::net::SocketAddr::from(([0, 0, 0, 0], opts.port))),
-        register: wg.register.map(|relay| {
+        register: wg.register.clone().map(|relays| {
             // The public key derives from the loaded secret — no .pub file to
             // keep in sync (a missing one can never break registration).
             pf_wgtunnel::server::RegisterConfig {
-                relay,
+                relays,
                 public_key: private_key
                     .public_key()
                     .as_bytes()
@@ -1459,7 +1459,11 @@ async fn serve_session(
                 frames,
                 data_port,
                 wg_mode,
-                opts.wg.as_ref().and_then(|g| g.register),
+                // The Welcome advertises the FIRST hub (the preference order's head); the
+                // client learns its fallback from it with zero platform config.
+                opts.wg
+                    .as_ref()
+                    .and_then(|g| g.register.as_ref().and_then(|v| v.first().copied())),
                 &bringup,
                 quit.clone(),
                 stop.clone(),

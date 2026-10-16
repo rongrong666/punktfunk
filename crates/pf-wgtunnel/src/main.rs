@@ -139,23 +139,24 @@ fn run() -> Result<(), String> {
             let quic = args.take_addr("--quic", "127.0.0.1:9777")?;
             let data = args.take_addr("--data", "127.0.0.1:9778")?;
             // Hub registration (`relay --hub`): announce from the gate socket.
+            // Hub registration (`relay --hub`): comma-separated targets are all
+            // registered to (multi-relay HA); a plain single address is the
+            // one-element case.
             let register = args
                 .take("--register")
-                .map(|s| {
-                    s.parse::<SocketAddr>()
-                        .map_err(|e| format!("--register: invalid address: {e}"))
-                })
+                .map(|s| server::parse_register_list(&s))
                 .transpose()?;
             let register_token = args.take("--register-token").map(String::into_bytes);
             args.finish()?;
             let private_key = keys::load_private_key(&key)
                 .map_err(|e| format!("load {}: {e}", key.display()))?;
             let register = register
-                .map(|relay| {
+                .filter(|relays| !relays.is_empty())
+                .map(|relays| {
                     // The public key derives from the secret — no .pub file to
                     // keep in sync (a missing/mismatched one can never be read).
                     server::RegisterConfig {
-                        relay,
+                        relays,
                         public_key: private_key
                         .public_key()
                         .as_bytes()
