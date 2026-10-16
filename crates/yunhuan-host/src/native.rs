@@ -172,6 +172,9 @@ pub struct WgGate {
     /// its own public socket every 60 s, so the hub can route clients through it. `None` =
     /// standalone gate.
     pub register: Option<std::net::SocketAddr>,
+    /// The token the hub requires in registrations (`--wg-register-token`, relay's
+    /// `--hub-token`). `None` = no token — compatible with a registration-OPEN hub.
+    pub register_token: Option<String>,
 }
 
 /// The data plane's fixed INNER port in WireGuard gate mode: the gate relays tunnel traffic to
@@ -216,7 +219,7 @@ pub(crate) fn spawn_wg_gate(opts: &Punktfunk1Options) -> anyhow::Result<()> {
                     .as_bytes()
                     .try_into()
                     .expect("x25519 keys are 32 bytes"),
-                token: None,
+                token: wg.register_token.clone().map(String::into_bytes),
             }
         }),
         private_key,

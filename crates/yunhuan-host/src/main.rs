@@ -810,6 +810,7 @@ fn real_main() -> Result<()> {
                         s.parse()
                             .unwrap_or_else(|_| panic!("bad --wg-register address: {s}"))
                     }),
+                    register_token: get("--wg-register-token").map(str::to_string),
                 }),
                 (None, Some(_)) => bail!("--wg-peers requires --wg-key"),
             };
@@ -908,6 +909,7 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
     let mut wg_peers: Option<String> = None;
     let mut wg_listen: Option<std::net::SocketAddr> = None;
     let mut wg_register: Option<std::net::SocketAddr> = None;
+    let mut wg_register_token: Option<String> = None;
     // Did the operator pin the mgmt bind themselves? If not, we LAN-expose the read surface below so
     // paired clients can browse the game library out of the box (the bearer admin surface stays
     // loopback-gated in `mgmt::require_auth` regardless of the bind).
@@ -978,6 +980,7 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
                         .map_err(|e| anyhow::anyhow!("bad --wg-register address: {e}"))?,
                 )
             }
+            "--wg-register-token" => wg_register_token = Some(next()?),
             "--wg-listen" => {
                 wg_listen = Some(
                     next()?
@@ -1006,6 +1009,7 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
             peers_path: peers.map(std::path::PathBuf::from),
             listen: wg_listen,
             register: wg_register,
+            register_token: wg_register_token,
         }),
         (None, Some(_)) => bail!("--wg-peers requires --wg-key"),
     };
