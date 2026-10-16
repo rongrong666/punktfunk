@@ -291,6 +291,7 @@ pub(crate) fn start_tile(
         // real sessions.
         delivery: None,
         relay: Default::default(),
+        record_addr: None,
         audio: false,
         // No local cursor rendering in a tile — the host composites the pointer.
         cursor_forward: false,

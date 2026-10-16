@@ -1459,6 +1459,7 @@ async fn serve_session(
                 frames,
                 data_port,
                 wg_mode,
+                opts.wg.as_ref().and_then(|g| g.register),
                 &bringup,
                 quit.clone(),
                 stop.clone(),

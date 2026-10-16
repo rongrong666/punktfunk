@@ -306,6 +306,8 @@ pub(super) async fn connect_and_handshake(args: &WorkerArgs) -> Result<Handshake
                 expires_in_secs: welcome.expires_in_secs,
                 host_name: welcome.host_name,
                 host_name_len: welcome.host_name_len,
+                hub_addr: welcome.hub_addr,
+                hub_addr_len: welcome.hub_addr_len,
             },
             welcome.host_caps,
         ))

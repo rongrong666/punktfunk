@@ -470,6 +470,10 @@ pub(super) async fn negotiate(
     // WireGuard gate mode: bind the data plane on LOOPBACK at the fixed inner port and keep
     // hole-punch semantics, so the host streams back to the gate's observed flow socket.
     wg_mode: bool,
+    // The hub relay this host registers with (`--wg-register`) — advertised in the Welcome
+    // so the client learns its transport fallback with zero platform config; `None` on
+    // every other session.
+    wg_hub: Option<std::net::SocketAddr>,
     // Session bring-up trace (latency plan P0.1): `welcome`/`start` stamps land here, and the
     // Welcome-time display prep threads it into the pipeline-build stages.
     bringup: &Arc<crate::bringup::Trace>,
@@ -1158,6 +1162,9 @@ pub(super) async fn negotiate(
         // content. HOST_CAP2_EXT: this host reads `Start`'s extension block (the delivery
         // profile ask rides it).
         host_caps2: yunhuan_core::quic::HOST_CAP2_REPEAT_MARK | yunhuan_core::quic::HOST_CAP2_EXT,
+        // Filled just below from `wg_hub` (the hub this host registers with, if any).
+        hub_addr: [0u8; 64],
+        hub_addr_len: 0,
     };
     // The display name this host presents (`YUNHUAN_HOST_NAME`, else the machine hostname) —
     // the channel a manually-added / WireGuard-only host's name reaches the client's saved-hosts
@@ -1165,6 +1172,12 @@ pub(super) async fn negotiate(
     // authenticated" argument as `mgmt_port` above.
     let mut welcome = welcome;
     welcome.set_host_name(&crate::gamestream::hostname_string());
+    // The hub this host registers with (`--wg-register`) — the client learns its transport
+    // fallback from this (loss-probe switch AND a direct-dial-failure retry), with zero
+    // platform config. Absent without a hub: the block simply isn't emitted.
+    if let Some(hub) = wg_hub {
+        welcome.set_hub_addr(&hub.to_string());
+    }
     io::write_msg(send, &welcome.encode()).await?;
     bringup.mark("welcome");
 

@@ -314,6 +314,10 @@ pub struct NativeClient {
     pub host_name: [u8; 64],
     /// Byte length of the valid prefix of [`NativeClient::host_name`].
     pub host_name_len: u8,
+    /// The hub relay the host registers with ([`crate::quic::Welcome::hub_addr`]) — see
+    /// [`NativeClient::hub_addr`].
+    hub_addr: [u8; 64],
+    hub_addr_len: u8,
     /// The session's LIVE effective access grants (the [`crate::quic::GRANT_GAMEPAD`] family):
     /// seeded from the Welcome advert, moved by every mid-session
     /// [`crate::quic::AccessUpdate`] (latest wins) — see [`NativeClient::access_grants`].
@@ -1074,6 +1078,8 @@ impl NativeClient {
             mgmt_port: negotiated.mgmt_port,
             host_name: negotiated.host_name,
             host_name_len: negotiated.host_name_len,
+            hub_addr: negotiated.hub_addr,
+            hub_addr_len: negotiated.hub_addr_len,
             probe,
             shutdown,
             end_reason,
@@ -1777,6 +1783,18 @@ impl NativeClient {
     /// its arrival is also the licence to send a mid-session [`crate::quic::SetDelivery`].
     pub fn delivery(&self) -> Option<crate::quic::DeliveryChanged> {
         *self.delivery.lock().unwrap()
+    }
+
+    /// The hub relay this host registers with, from the `Welcome` (`--wg-register` on the
+    /// host) — this session's transport fallback: the loss probe's relay target AND the
+    /// direct-dial-failure retry's. `None` when the host registers with no hub (or is too
+    /// old to advertise one).
+    pub fn hub_addr(&self) -> Option<&str> {
+        let len = self.hub_addr_len as usize;
+        if len == 0 || len > self.hub_addr.len() {
+            return None;
+        }
+        std::str::from_utf8(&self.hub_addr[..len]).ok()
     }
 
     /// The host's management-API port, from this session's [`crate::quic::Welcome`] — where its

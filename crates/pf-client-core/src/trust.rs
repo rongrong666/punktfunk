@@ -518,6 +518,17 @@ impl KnownHost {
     pub fn effective_mgmt_port(&self) -> u16 {
         self.mgmt_port.unwrap_or(crate::library::DEFAULT_MGMT_PORT)
     }
+    /// Write the host-advertised hub (`--wg-register`, carried in the Welcome) onto a
+    /// record as `relay_via`. The host's own advert is authoritative — a hub MOVE
+    /// rewrites the stored value; the same value is a no-op (`false`, so the merge-on-save
+    /// caller skips the write). Empty values never land.
+    pub fn learn_hub(&mut self, hub: &str) -> bool {
+        if hub.is_empty() || self.relay_via.as_deref() == Some(hub) {
+            return false;
+        }
+        self.relay_via = Some(hub.to_string());
+        true
+    }
 
     /// This host's pinned profiles that still exist, in card order, without duplicates — what
     /// a grid renders. Dangling pins (the profile was deleted) simply disappear, per design
@@ -647,6 +658,7 @@ impl KnownHosts {
     pub fn find_by_fp(&self, fp_hex: &str) -> Option<&KnownHost> {
         self.hosts.iter().find(|h| h.fp_hex == fp_hex)
     }
+
 
     /// The delivery ask for a dial pinned to `fp`: the profile stored on that host's record,
     /// or `None` when there is no record or it asks nothing (paced delivery, v0.43.0).
@@ -2585,6 +2597,20 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(k.hosts[0].delivery, Some(1));
+    }
+
+    /// learn_hub: the host's Welcome-advertised hub lands on its record; identical is a
+    /// no-op; a hub move rewrites.
+    #[test]
+    fn learn_hub_writes_once_and_moves_with_the_advert() {
+        let mut h = KnownHost::default();
+        assert!(h.learn_hub("101.132.74.90:21999"));
+        assert_eq!(h.relay_via.as_deref(), Some("101.132.74.90:21999"));
+        assert!(!h.learn_hub("101.132.74.90:21999"), "idempotent");
+        assert!(h.learn_hub("101.132.74.90:32000"), "a hub move rewrites");
+        assert_eq!(h.relay_via.as_deref(), Some("101.132.74.90:32000"));
+        assert!(!h.learn_hub(""), "empty never lands");
+        assert_eq!(h.relay_via.as_deref(), Some("101.132.74.90:32000"));
     }
 
     /// The mgmt port a host advertises has to OUTLIVE the advert: a store written before the field

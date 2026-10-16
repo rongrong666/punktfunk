@@ -398,6 +398,16 @@ pub struct Welcome {
     /// decodes to. Absent (an older host) → `0`: no repeat marking, and the client's ABR
     /// keeps its legacy window arithmetic.
     pub host_caps2: u8,
+    /// The hub relay this host registers with (`--wg-register`), as `ip:port` UTF-8 —
+    /// the chain's LAST link, trailing `host_caps2` as `u8 len || bytes`. A client that
+    /// reads it learns the relay as a transport fallback (the loss probe's relay path,
+    /// and a direct-dial-failure retry) with zero platform config; an older client skips
+    /// it by the same placeholder discipline (absent → `hub_addr_len == 0`). Fixed-size
+    /// storage like `host_name` (63-byte cap — "255.255.255.255:65535" is 21).
+    pub hub_addr: [u8; 64],
+    /// Byte length of the valid prefix of [`hub_addr`](Self::hub_addr); `0` = the host
+    /// registers with no hub.
+    pub hub_addr_len: u8,
 }
 
 /// `client → host`: data plane is bound, begin streaming.
@@ -748,36 +758,54 @@ impl Welcome {
         // set caps2 with no name emits the name block as `len = 0` — the placeholder decodes
         // to exactly what its absence meant, the discipline every link of the chain keeps.
         let caps2_present = self.host_caps2 != 0;
+        // …and the hub address trails caps2, one link further (same rule: its presence
+        // forces caps2 as a placeholder, which a hub-only host then writes as 0).
+        let hub_present = self.hub_addr_len != 0;
+        debug_assert!(
+            self.hub_addr_len as usize <= self.hub_addr.len(),
+            "hub_addr_len within the 64-byte storage"
+        );
         if self.cipher != CIPHER_AES_128_GCM
             || mgmt_present
             || access_present
             || audio_present
             || name_present
             || caps2_present
+            || hub_present
         {
             b.push(self.cipher);
             if let Some(k) = &self.key_chacha {
                 b.extend_from_slice(k);
             }
-            if mgmt_present || access_present || audio_present || name_present || caps2_present {
+            if mgmt_present
+                || access_present
+                || audio_present
+                || name_present
+                || caps2_present
+                || hub_present
+            {
                 b.extend_from_slice(&self.mgmt_port.to_le_bytes());
             }
-            if access_present || audio_present || name_present || caps2_present {
+            if access_present || audio_present || name_present || caps2_present || hub_present {
                 b.extend_from_slice(&self.grants.to_le_bytes());
                 b.extend_from_slice(&self.expires_in_secs.to_le_bytes());
             }
-            if audio_present || name_present || caps2_present {
+            if audio_present || name_present || caps2_present || hub_present {
                 b.push(self.audio_codec);
                 b.extend_from_slice(&self.audio_rate_hz.to_le_bytes());
                 b.push(self.audio_bits);
                 b.extend_from_slice(&self.audio_frame_us.to_le_bytes());
             }
-            if name_present || caps2_present {
+            if name_present || caps2_present || hub_present {
                 b.push(self.host_name_len);
                 b.extend_from_slice(&self.host_name[..self.host_name_len as usize]);
             }
-            if caps2_present {
+            if caps2_present || hub_present {
                 b.push(self.host_caps2);
+            }
+            if hub_present {
+                b.push(self.hub_addr_len);
+                b.extend_from_slice(&self.hub_addr[..self.hub_addr_len as usize]);
             }
         }
         b
@@ -916,6 +944,30 @@ impl Welcome {
             }
             _ => 0,
         };
+        // …and the hub address trails caps2 — `u8 len || bytes`. Absent (an older host), a
+        // name length that cannot be trusted, or a torn tail → no hub, never an error and
+        // never an over-read.
+        let (hub_addr, hub_addr_len) = match b.get(name_off).copied() {
+            Some(nlen) if nlen as usize <= 64
+                && b.len() >= name_off + 2 + nlen as usize =>
+            {
+                let hub_off = name_off + 2 + nlen as usize; // one past the caps2 byte
+                match b.get(hub_off).copied() {
+                    Some(len) if len as usize <= 64 => {
+                        match b.get(hub_off + 1..hub_off + 1 + len as usize) {
+                            Some(bytes) => {
+                                let mut a = [0u8; 64];
+                                a[..len as usize].copy_from_slice(bytes);
+                                (a, len)
+                            }
+                            None => ([0u8; 64], 0),
+                        }
+                    }
+                    _ => ([0u8; 64], 0),
+                }
+            }
+            _ => ([0u8; 64], 0),
+        };
         Ok(Welcome {
             abi_version: u32at(4),
             udp_port: u16at(8),
@@ -995,7 +1047,27 @@ impl Welcome {
             host_name,
             host_name_len,
             host_caps2,
+            hub_addr,
+            hub_addr_len,
         })
+    }
+
+    /// The hub relay this host registers with, if any (`hub_addr_len == 0` or non-UTF-8 →
+    /// `None`). A client learns it as a transport fallback.
+    pub fn hub_addr(&self) -> Option<&str> {
+        let len = self.hub_addr_len as usize;
+        if len == 0 || len > self.hub_addr.len() {
+            return None;
+        }
+        std::str::from_utf8(&self.hub_addr[..len]).ok()
+    }
+
+    /// Set the advertised hub address, truncated to the 64-byte storage.
+    pub fn set_hub_addr(&mut self, addr: &str) {
+        let t = truncate_to(addr, 64);
+        self.hub_addr = [0u8; 64];
+        self.hub_addr[..t.len()].copy_from_slice(t.as_bytes());
+        self.hub_addr_len = t.len() as u8;
     }
 
     /// The host's advertised display name, if any (`host_name_len == 0` or non-UTF-8 → `None`).
@@ -1248,6 +1320,8 @@ mod tests {
             host_name: [0u8; 64],
             host_name_len: 0,
             host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
         };
         assert_eq!(Welcome::decode(&w.encode()).unwrap(), w);
 
@@ -1323,6 +1397,8 @@ mod tests {
             host_name: [0u8; 64],
             host_name_len: 0,
             host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
         };
         // An AES session's Welcome is byte-identical to the pre-cipher wire form (68 bytes) —
         // the old-client × new-host interop guarantee.
@@ -1583,6 +1659,8 @@ mod tests {
                 host_name: [0u8; 64],
                 host_name_len: 0,
                 host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
             }
             .encode(),
         )
@@ -1669,6 +1747,8 @@ mod tests {
                 host_name: [0u8; 64],
                 host_name_len: 0,
                 host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
             }
             .encode(),
         )
@@ -1794,6 +1874,8 @@ mod tests {
             host_name: [0u8; 64],
             host_name_len: 0,
             host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
         };
         let wenc = w.encode();
         assert_eq!(wenc.len(), 68); // 60 base + 4 colour + chroma + audio-channels + codec + host-caps
@@ -2271,6 +2353,8 @@ mod tests {
             host_name: [0u8; 64],
             host_name_len: 0,
             host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
         };
         // ── The interop floor: a plain Opus session is byte-identical to the pre-hi-res wire ──
         //
@@ -2639,6 +2723,8 @@ mod tests {
             host_name: [0u8; 64],
             host_name_len: 0,
             host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
         };
         // No name → the wire form is unchanged (68 bytes for AES), and any shorter decode has
         // no name.
@@ -2735,6 +2821,8 @@ mod tests {
             host_name: [0u8; 64],
             host_name_len: 0,
             host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
         };
         // Zero = not emitted: the plain Welcome keeps the 68-byte interop floor.
         assert_eq!(base.encode().len(), 68);
@@ -2825,6 +2913,94 @@ mod tests {
         assert!(encode_ext_block(&bad).is_err());
         // A truncated block is an error, never a partial read.
         assert!(decode_ext_block(&wire[6..wire.len() - 1]).is_err());
+    }
+
+    /// The hub-address block — the chain's last link, trailing caps2 (`u8 len || bytes`).
+    /// An OLD client (a decoder that stops after caps2, i.e. everything before this change)
+    /// reads the same Welcome byte-for-byte up to caps2 and simply never looks further —
+    /// the interop guarantee the placeholder chain exists for.
+    #[test]
+    fn welcome_hub_addr_round_trips_and_stays_backward_compatible() {
+        let base = welcome_host_caps2_wire_under_both_ciphers_base();
+
+        // Hub set, no name: caps2 rides at its real value, hub trails it.
+        let mut with_hub = base;
+        with_hub.set_hub_addr("101.132.74.90:21999");
+        let enc = with_hub.encode();
+        let got = Welcome::decode(&enc).unwrap();
+        assert_eq!(got, with_hub);
+        assert_eq!(got.hub_addr(), Some("101.132.74.90:21999"));
+
+        // BACKWARD COMPAT: decode the SAME wire with a pre-hub reader — every field up to
+        // caps2 decodes to exactly what the old build produced, and truncating right after
+        // caps2 (what an old decoder effectively does) is a valid, hub-less Welcome.
+        let name_off = 79; // AES: audio block starts at 79; name len at 87, caps2 at 88
+        let nlen = enc[name_off + 8] as usize;
+        let caps2_off = name_off + 9 + nlen;
+        let old_view = &enc[..caps2_off + 1]; // everything through the caps2 byte
+        let old = Welcome::decode(old_view).unwrap();
+        assert_eq!(old.hub_addr(), None);
+        assert_eq!(old.host_caps2, with_hub.host_caps2);
+        assert_eq!(old.host_name(), with_hub.host_name());
+        assert_eq!(old.audio_codec, with_hub.audio_codec);
+        assert_eq!(old.grants, with_hub.grants);
+        assert_eq!(old.bitrate_kbps, with_hub.bitrate_kbps);
+
+        // A torn hub block (announced length past the buffer) reads as no hub, never an
+        // over-read or an error.
+        let torn = &enc[..enc.len() - 2];
+        assert_eq!(Welcome::decode(torn).unwrap().hub_addr(), None);
+        // A huge length byte never over-reads either.
+        let mut bad = enc.clone();
+        let hub_len_off = caps2_off + 1;
+        bad[hub_len_off] = 200;
+        assert_eq!(Welcome::decode(&bad).unwrap().hub_addr(), None);
+    }
+
+    /// The caps2 test's base Welcome, shared with the hub test.
+    fn welcome_host_caps2_wire_under_both_ciphers_base() -> Welcome {
+        Welcome {
+            abi_version: 1,
+            udp_port: 1,
+            mode: Mode {
+                width: 1920,
+                height: 1080,
+                refresh_hz: 60,
+            },
+            fec: FecConfig {
+                scheme: FecScheme::Gf16,
+                fec_percent: 10,
+                max_data_per_block: 4096,
+            },
+            shard_payload: 1408,
+            encrypt: true,
+            key: [7; 16],
+            salt: [3; 4],
+            frames: 0,
+            compositor: CompositorPref::Auto,
+            gamepad: GamepadPref::Auto,
+            bitrate_kbps: 20_000,
+            bit_depth: 8,
+            color: ColorInfo::SDR_BT709,
+            chroma_format: CHROMA_IDC_420,
+            audio_channels: 2,
+            codec: CODEC_HEVC,
+            host_caps: HOST_CAP_GAMEPAD_STATE,
+            mgmt_port: 0,
+            grants: GRANT_ALL,
+            expires_in_secs: 0,
+            cipher: CIPHER_AES_128_GCM,
+            key_chacha: None,
+            audio_codec: AUDIO_CODEC_OPUS,
+            audio_rate_hz: SAMPLE_RATE_HZ,
+            audio_bits: BITS_16,
+            audio_frame_us: 0,
+            host_name: [0u8; 64],
+            host_name_len: 0,
+            host_caps2: HOST_CAP2_REPEAT_MARK,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
+        }
     }
 }
 

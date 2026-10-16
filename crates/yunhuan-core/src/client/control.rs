@@ -113,4 +113,9 @@ pub(crate) struct Negotiated {
     /// its real name into the saved-hosts list.
     pub(crate) host_name: [u8; 64],
     pub(crate) host_name_len: u8,
+    /// The hub relay the host registers with ([`crate::quic::Welcome::hub_addr`]) — the
+    /// client's transport fallback, learned with zero platform config. `hub_addr_len == 0`
+    /// = the host registers with no hub.
+    pub(crate) hub_addr: [u8; 64],
+    pub(crate) hub_addr_len: u8,
 }

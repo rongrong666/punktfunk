@@ -105,6 +105,10 @@ pub struct SessionParams {
     pub delivery: Option<u8>,
     /// The relay-fallback bundle (loss probe → relay switch): off by default.
     pub relay: RelayFallback,
+    /// The address this host's record keys on (`addr, port`): the REAL endpoint, which in
+    /// WG mode differs from the loopback dial address. The hub learn-write lands on the
+    /// record under this key. `None` = nothing to key a learn onto.
+    pub record_addr: Option<(String, u16)>,
     /// Decode + play the session's audio plane. `false` for the screen wall — N tiled
     /// sessions would otherwise open N output streams and mix into noise; the wall is
     /// video-only by design.
@@ -875,90 +879,154 @@ fn pump(
     // This pair IS the request: core derives `CLIENT_CAP_AUDIO_HIRES` from it being specified at
     // all, so `None` must reach the wire as unspecified rather than as an explicit 48 000/16.
     let (audio_rate_hz, audio_bits) = hires.unwrap_or(AUDIO_FORMAT_UNSPECIFIED);
-    let connector = match NativeClient::connect_with_audio_format(
-        &params.host,
-        params.port,
-        params.mode,
-        params.compositor,
-        params.gamepad,
-        params.bitrate_kbps,
-        params.video_caps,
-        params.audio_channels,
-        audio_rate_hz,
-        audio_bits,
-        // The codecs OUR rungs speak (`video::decodable_codecs`), plus CODEC_PYROWAVE when
-        // the presenter device passed the probe, minus whatever a previous attempt proved
-        // undecodable end to end.
-        advertised_codecs,
-        preferred, // the user's soft codec preference (0 = auto; see the pyrowave opt-in above)
-        // This display's HDR volume → the host's virtual-display EDID. The env hatch wins so an
-        // A/B run can pin an exact peak (YUNHUAN_CLIENT_PEAK_NITS=600).
-        yunhuan_core::client::display_hdr_env_override().or(params.display_hdr),
-        // CURSOR: this embedder renders the host cursor locally in desktop mouse mode.
-        // PHASE_LOCK: the presenter has real latch stamps and the pump reports them below.
-        (if params.cursor_forward {
-            yunhuan_core::quic::CLIENT_CAP_CURSOR
-        } else {
-            0
-        }) | (if params.phase_lock {
-            yunhuan_core::quic::CLIENT_CAP_PHASE_LOCK
-        } else {
-            0
-            // AUDIO_HIRES is NOT set here: core derives it from the `audio_rate_hz`/`audio_bits`
-            // pair above being specified at all, which is the one rule that keeps 48 kHz/16-bit
-            // lossless askable. Setting it here as well would be a second copy of that rule, and
-            // setting it WITHOUT a format would advertise a request the host can only decline.
-            // PAD_AUDIO: the embedder can render per-pad DualSense haptics/speaker (see above).
-        }) | (if pad_audio_on {
-            yunhuan_core::quic::CLIENT_CAP_PAD_AUDIO
-        } else {
-            0
-        }),
-        // Slice-progressive delivery: off — every rung here is fed whole AUs; a partial-feed
-        // path can flip it later.
-        false,
-        params.launch.clone(),
-        // The host's approval-list / trust-store label for this client. Without it every no-PIN
-        // "request access" knock showed up as the fingerprint placeholder "device abcd1234".
-        Some(crate::trust::device_name()),
-        params.pin,
-        Some(params.identity),
-        params.connect_timeout,
-        // THE session's stop flag, so the embedder's cancel reaches a dial that has not landed
-        // yet. Without it this call parks the pump thread for the whole budget — 185 s on a
-        // request-access connect the host holds pending approval — and the embedder's cancel
-        // could not be answered until it returned: the console's takeover sat on "Canceling…"
-        // with no session event to clear it.
-        Some(stop.clone()),
-        // Paced delivery (v0.43.0): the per-host profile from the resolved spec. `0`/absent
-        // asks nothing (burst, as before); the host maps anything it doesn't know to burst.
-        params
-            .delivery
-            .filter(|p| *p > 0)
-            .map(|profile| yunhuan_core::quic::DeliveryAsk { profile, flags: 0 }),
-    ) {
+    // Paced delivery (v0.43.0): the per-host profile from the resolved spec. `0`/absent
+    // asks nothing (burst, as before); the host maps anything it doesn't know to burst.
+    let delivery_ask = params
+        .delivery
+        .filter(|p| *p > 0)
+        .map(|profile| yunhuan_core::quic::DeliveryAsk { profile, flags: 0 });
+    // The dial, as a closure so a direct-failure relay retry reuses it verbatim (a
+    // second copy of this argument list would rot).
+    let dial = || {
+        NativeClient::connect_with_audio_format(
+            &params.host,
+            params.port,
+            params.mode,
+            params.compositor,
+            params.gamepad,
+            params.bitrate_kbps,
+            params.video_caps,
+            params.audio_channels,
+            audio_rate_hz,
+            audio_bits,
+            // The codecs OUR rungs speak (`video::decodable_codecs`), plus CODEC_PYROWAVE when
+            // the presenter device passed the probe, minus whatever a previous attempt proved
+            // undecodable end to end.
+            advertised_codecs,
+            preferred, // the user's soft codec preference (0 = auto; see the pyrowave opt-in above)
+            // This display's HDR volume → the host's virtual-display EDID. The env hatch wins so an
+            // A/B run can pin an exact peak (YUNHUAN_CLIENT_PEAK_NITS=600).
+            yunhuan_core::client::display_hdr_env_override().or(params.display_hdr),
+            // CURSOR: this embedder renders the host cursor locally in desktop mouse mode.
+            // PHASE_LOCK: the presenter has real latch stamps and the pump reports them below.
+            (if params.cursor_forward {
+                yunhuan_core::quic::CLIENT_CAP_CURSOR
+            } else {
+                0
+            }) | (if params.phase_lock {
+                yunhuan_core::quic::CLIENT_CAP_PHASE_LOCK
+            } else {
+                0
+                // AUDIO_HIRES is NOT set here: core derives it from the `audio_rate_hz`/`audio_bits`
+                // pair above being specified at all, which is the one rule that keeps 48 kHz/16-bit
+                // lossless askable. Setting it here as well would be a second copy of that rule, and
+                // setting it WITHOUT a format would advertise a request the host can only decline.
+                // PAD_AUDIO: the embedder can render per-pad DualSense haptics/speaker (see above).
+            }) | (if pad_audio_on {
+                yunhuan_core::quic::CLIENT_CAP_PAD_AUDIO
+            } else {
+                0
+            }),
+            // Slice-progressive delivery: off — every rung here is fed whole AUs; a partial-feed
+            // path can flip it later.
+            false,
+            params.launch.clone(),
+            // The host's approval-list / trust-store label for this client. Without it every no-PIN
+            // "request access" knock showed up as the fingerprint placeholder "device abcd1234".
+            Some(crate::trust::device_name()),
+            params.pin,
+            Some(params.identity.clone()),
+            params.connect_timeout,
+            // THE session's stop flag, so the embedder's cancel reaches a dial that has not landed
+            // yet. Without it this call parks the pump thread for the whole budget — 185 s on a
+            // request-access connect the host holds pending approval — and the embedder's cancel
+            // could not be answered until it returned: the console's takeover sat on "Canceling…"
+            // with no session event to clear it.
+            Some(stop.clone()),
+            delivery_ask,
+        )
+    };
+    // A connect failure, reported once (the relay retry's second failure lands here too).
+    let fail = |e: &PunktfunkError| {
+        let trust_rejected = matches!(e, PunktfunkError::Crypto);
+        let msg = match e {
+            PunktfunkError::Crypto => {
+                "Host identity rejected — wrong fingerprint, or the host requires pairing"
+                    .to_string()
+            }
+            PunktfunkError::Timeout => "Connection timed out".to_string(),
+            // The host said WHY it turned us away (typed application close) — show that
+            // verbatim instead of a generic failure: "the request was denied on the host"
+            // and "connection timed out" call for very different next steps.
+            PunktfunkError::Rejected(reason) => crate::trust::connect_reject_message(*reason),
+            other => format!("Connect failed: {other:?}"),
+        };
+        let _ = ev_tx.send_blocking(SessionEvent::Failed {
+            msg,
+            trust_rejected,
+        });
+    };
+    let connector = match dial() {
         Ok(c) => Arc::new(c),
         Err(e) => {
-            let trust_rejected = matches!(e, PunktfunkError::Crypto);
-            let msg = match e {
-                PunktfunkError::Crypto => {
-                    "Host identity rejected — wrong fingerprint, or the host requires pairing"
-                        .to_string()
+            // Direct-dial failure fallback (relay_via known): move the WG tunnel's upstream
+            // to the relay and try ONCE more — the relay carries the same host gate, so the
+            // handshake, keys and params are all reused verbatim. One-way (anti-flap), and
+            // reported to the platform exactly like the loss-probe switch.
+            let retry = params
+                .relay
+                .via
+                .zip(params.relay.retarget.clone())
+                .filter(|_| !params.relay.active.load(std::sync::atomic::Ordering::Relaxed));
+            match retry {
+                Some((via, retarget)) => {
+                    tracing::info!(
+                        relay = %via,
+                        error = %format!("{e:#}"),
+                        "direct connect failed — retrying via the relay"
+                    );
+                    println!("{{\"relay\":true,\"reason\":\"direct-failed\"}}");
+                    retarget(via);
+                    params
+                        .relay
+                        .active
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    match dial() {
+                        Ok(c) => Arc::new(c),
+                        Err(e2) => {
+                            fail(&e2);
+                            return;
+                        }
+                    }
                 }
-                PunktfunkError::Timeout => "Connection timed out".to_string(),
-                // The host said WHY it turned us away (typed application close) — show that
-                // verbatim instead of a generic failure: "the request was denied on the host"
-                // and "connection timed out" call for very different next steps.
-                PunktfunkError::Rejected(reason) => crate::trust::connect_reject_message(reason),
-                other => format!("Connect failed: {other:?}"),
-            };
-            let _ = ev_tx.send_blocking(SessionEvent::Failed {
-                msg,
-                trust_rejected,
-            });
-            return;
+                None => {
+                    fail(&e);
+                    return;
+                }
+            }
         }
     };
+    // Learn the host's hub into its record (`--wg-register` on the host, carried in the
+    // Welcome): every LATER connect — this session binary's, the GUI shell's, any spawner
+    // reading the same store — gets the transport fallback with zero platform config. Keyed
+    // by the record's own address (the REAL host endpoint, never the WG loopback dial).
+    // Merge-on-save (`KnownHosts::update`), and the host's own advert is authoritative:
+    // a hub move rewrites the stored value.
+    if let Some(hub) = connector.hub_addr() {
+        if let Some((raddr, rport)) = &params.record_addr {
+            let hub = hub.to_string();
+            let (raddr, rport) = (raddr.clone(), *rport);
+            let _ = crate::trust::KnownHosts::update(move |known| {
+                let Some(h) = known
+                    .index_by_addr(&raddr, rport)
+                    .map(|i| &mut known.hosts[i])
+                else {
+                    return false; // no record (unpaired / WG direct) — nothing to learn onto
+                };
+                h.learn_hub(&hub)
+            });
+        }
+    }
     let _ = ev_tx.send_blocking(SessionEvent::Connected {
         connector: connector.clone(),
         mode: connector.mode(),

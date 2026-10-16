@@ -510,6 +510,9 @@ mod session_main {
                 }),
                 active: Default::default(),
             },
+            // The record's own key (the REAL endpoint — WG dials loopback): the hub
+            // learn-write lands here.
+            record_addr: Some(lookup_addr),
             // Plain sessions play their audio plane; only the screen wall (its own
             // module, its own params) turns it off.
             audio: true,

@@ -311,6 +311,7 @@ pub(crate) fn spawn_tile(
         // the wall's ad-hoc targets don't carry.
         delivery: None,
         relay: Default::default(),
+        record_addr: None,
         audio: false,
         // No local cursor rendering in a wall tile — the host composites the pointer.
         cursor_forward: false,

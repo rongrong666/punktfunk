@@ -2008,6 +2008,28 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     // mDNS advert.
                     let mgmt_port = c.mgmt_port();
                     let host_name = c.host_name().map(str::to_owned);
+                    // Welcome-carried hub (host's --wg-register): the LAST relay_via source
+                    // (argv > spec > record > Welcome). Arms the same probe when nothing
+                    // configured one at launch — `st.params` is the clone the probe and a
+                    // later redial both read, so the hub lands there, not in a side channel.
+                    if st.relay_probe.is_none()
+                        && st.params.relay.via.is_none()
+                        && st.params.relay.retarget.is_some()
+                        && !st.params.relay.active.load(Ordering::Relaxed)
+                    {
+                        if let Some(hub) = c
+                            .hub_addr()
+                            .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+                        {
+                            tracing::info!(relay = %hub, "host advertises a hub — arming the loss probe");
+                            st.params.relay.via = Some(hub);
+                            st.relay_probe = Some(RelayProbeState {
+                                coverage: Duration::ZERO,
+                                frames: 0,
+                                lost: 0,
+                            });
+                        }
+                    }
                     st.connector = Some(c);
                     if let Some(f) = opts.on_connected.as_mut() {
                         f(fingerprint, mgmt_port, host_name, (m.width, m.height, m.refresh_hz));

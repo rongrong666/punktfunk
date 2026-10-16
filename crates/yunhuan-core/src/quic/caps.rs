@@ -409,6 +409,8 @@ mod tests {
             host_name: [0u8; 64],
             host_name_len: 0,
             host_caps2: 0,
+            hub_addr: [0u8; 64],
+            hub_addr_len: 0,
         };
         let got = Welcome::decode(&w.encode()).unwrap();
         assert_eq!(got.host_caps & HOST_CAP_CLIPBOARD, HOST_CAP_CLIPBOARD);
