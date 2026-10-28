@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
@@ -45,20 +45,22 @@ pub struct RegisterConfig {
 }
 
 /// A comma-separated registration target list (`"a:1, b:2"` — a plain `"a:1"` is the
-/// one-element case, so every legacy single value parses unchanged). Each entry must be
-/// an `ip:port` SocketAddr; a bad entry fails the WHOLE parse (the operator sees one
-/// clear error at startup, never a silently shorter registration set).
+/// one-element case, so every legacy single value parses unchanged). Each entry is an
+/// `ip:port` SocketAddr or a `host:port` DNS name resolved once at startup (a hub whose
+/// IP can drift needs a host restart to re-resolve). A bad entry fails the WHOLE parse
+/// (the operator sees one clear error at startup, never a silently shorter registration
+/// set).
 pub fn parse_register_list(s: &str) -> Result<Vec<SocketAddr>, String> {
-    let out: Vec<SocketAddr> = s
-        .split(',')
+    s.split(',')
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .map(|e| {
-            e.parse()
-                .map_err(|err| format!("register target {e:?}: {err}"))
+            e.to_socket_addrs()
+                .map_err(|err| format!("register target {e:?}: {err}"))?
+                .next()
+                .ok_or_else(|| format!("register target {e:?}: DNS resolved to no address"))
         })
-        .collect::<Result<_, _>>()?;
-    Ok(out)
+        .collect()
 }
 
 /// Registration renewal cadence (the hub's TTL is 180 s — three misses kill
@@ -549,6 +551,33 @@ mod tests {
                 assert_eq!(parsed.payload, payload);
             }
             other => panic!("expected tunnel data, got {other:?}"),
+        }
+
+        // Roaming keeps the same inner flow: a fresh handshake from another outer
+        // endpoint moves the gate's reply address without rebuilding the inner session.
+        let roamed = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        roamed
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let init = match client.format_handshake_initiation(&mut dst, true) {
+            TunnResult::WriteToNetwork(p) => p.to_vec(),
+            other => panic!("expected roaming handshake, got {other:?}"),
+        };
+        roamed.send_to(&init, gate_addr).unwrap();
+        let (n, _) = roamed.recv_from(&mut buf).expect("roaming handshake response");
+        let _ = client.decapsulate(None, &buf[..n], &mut plain);
+        let pkt = match client.encapsulate(&inner, &mut dst) {
+            TunnResult::WriteToNetwork(p) => p.to_vec(),
+            other => panic!("expected roamed data packet, got {other:?}"),
+        };
+        roamed.send_to(&pkt, gate_addr).unwrap();
+        let (n, _) = roamed.recv_from(&mut buf).expect("roamed echo reply");
+        match client.decapsulate(None, &buf[..n], &mut plain) {
+            TunnResult::WriteToTunnelV4(p, _) => {
+                let parsed = ippkt::parse_udp(&p).expect("inner udp");
+                assert_eq!(parsed.payload, payload);
+            }
+            other => panic!("expected roamed tunnel data, got {other:?}"),
         }
     }
 
