@@ -16,10 +16,12 @@
 //! concern (it also needs RTP framing + RTSP), this is the coherent internal format.
 
 mod header;
+mod nack;
 mod packetize;
 mod reassemble;
 
 pub use header::*;
+pub use nack::*;
 pub use packetize::*;
 pub use reassemble::*;
 

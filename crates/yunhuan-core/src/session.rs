@@ -115,6 +115,13 @@ pub struct Session {
     /// Reused header-Vec for the lane hand-off (the worker's half round-trips through this,
     /// so steady-state two-lane frames move `n/2` Vec headers with zero allocation).
     lane_scratch: Vec<Vec<u8>>,
+    /// Host: the [`PacketHeader`] of every wire packet sealed since the last
+    /// [`take_sealed_headers`](Self::take_sealed_headers) drain — 1:1 with the returned wire
+    /// batch, in the same (nonce) order. Recorded at seal time so the host's retain ring can
+    /// match a client's [`crate::packet::NackRequest`] shards to the original sealed wires
+    /// without re-parsing ciphertext. Cleared at each whole-AU seal and at each streamed AU's
+    /// begin; drained by the caller after every seal call.
+    sealed_headers: Vec<PacketHeader>,
 }
 
 /// Stamp [`Frame::received_ns`] as the frame crosses the session boundary in
@@ -185,6 +192,7 @@ impl Session {
                 .map(|v| v != "1")
                 .unwrap_or(true),
             lane_scratch: Vec::new(),
+            sealed_headers: Vec::new(),
             config,
         })
     }
@@ -314,6 +322,7 @@ impl Session {
         user_flags: u32,
         frame_index: Option<u32>,
     ) -> Result<Vec<Vec<u8>>> {
+        self.sealed_headers.clear(); // a whole AU's header record replaces the previous one
         self.seal_run(true, |p, coder, emit| {
             p.packetize_each(data, pts_ns, user_flags, frame_index, coder, emit)
         })
@@ -337,6 +346,7 @@ impl Session {
                 "seal_frame called on a client session",
             ));
         }
+        self.sealed_headers.clear(); // a new streamed AU starts a fresh header record
         Ok(self
             .packetizer
             .begin_streamed(pts_ns, user_flags, Some(frame_index)))
@@ -402,6 +412,7 @@ impl Session {
             wire_pool,
             seal_lane,
             lane_scratch,
+            sealed_headers,
             ..
         } = self;
         // Stage timing (SealPerf): the coder shim times FEC, the seal phase times itself.
@@ -432,6 +443,7 @@ impl Session {
                 }
                 let wire = &mut wires[*used];
                 *used += 1;
+                sealed_headers.push(*hdr); // 1:1 with the wire batch, in nonce order
                 let seq = *next_seq;
                 *next_seq = next_seq.wrapping_add(1);
                 wire.clear();
@@ -542,6 +554,20 @@ impl Session {
     /// dropping the buffers instead just forfeits the reuse (correctness is unaffected).
     pub fn reclaim_wires(&mut self, wires: Vec<Vec<u8>>) {
         self.wire_pool = wires;
+    }
+
+    /// Host: drain the [`PacketHeader`]s recorded by the seal calls since the last drain — 1:1
+    /// with each returned wire batch, in the same order (a whole-AU seal clears first, so its
+    /// drain is exactly that frame; a streamed AU's per-chunk drains concatenate to the AU).
+    /// The retain ring the NACK retransmit path matches against is built from these.
+    pub fn take_sealed_headers(&mut self) -> Vec<PacketHeader> {
+        std::mem::take(&mut self.sealed_headers)
+    }
+
+    /// The negotiated FEC block data-shard count (`max_data_per_block`) — the block stride of
+    /// the frame-wide shard geometry ([`PacketHeader::frame_wide_shard`]) both NACK ends share.
+    pub fn max_data_per_block(&self) -> usize {
+        self.config.fec.max_data_per_block as usize
     }
 
     /// Host: transmit one chunk of already-[`seal_frame`](Self::seal_frame)ed packets in a single
@@ -700,6 +726,13 @@ impl Session {
     /// the window size for chunk-aligned AUs (`USER_FLAG_CHUNK_ALIGNED`).
     pub fn shard_payload(&self) -> usize {
         self.config.shard_payload
+    }
+
+    /// Client: drain the reassembler's NACK candidates (frames whose tail arrived but which
+    /// still lack 1–=[`crate::packet::NACK_MAX_SHARDS`] data shards). The pump turns them into
+    /// [`crate::packet::NackRequest`] control messages, gated on the link RTT.
+    pub fn take_nacks(&mut self) -> Vec<crate::packet::NackRequest> {
+        self.reassembler.take_nacks()
     }
 
     pub fn poll_frame(&mut self) -> Result<Frame> {
@@ -966,6 +999,73 @@ mod wire_equivalence_tests {
 
     fn pattern(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 31 + 7) as u8).collect()
+    }
+
+    /// The NACK retransmit loop end to end over the SEALED loopback wire: a frame that loses
+    /// one data shard in each of its two blocks produces exactly one client-side NACK naming
+    /// the frame-wide missing shards; the host matches them to the retained ORIGINAL sealed
+    /// wires via `PacketHeader::frame_wide_shard` and resends them as-is (no re-seal — the
+    /// client's replay window accepts them because these exact sequences never arrived); the
+    /// frame completes byte-identically and `frames_dropped` never moves.
+    #[test]
+    fn nack_retransmit_completes_a_frame_without_a_drop_verdict() {
+        let mk = |role: Role| {
+            let mut c = host_cfg(FecScheme::Gf16, 0, true);
+            c.role = role;
+            c
+        };
+        let (ht, ct) = loopback_pair(0, 0);
+        let mut host = Session::new(mk(Role::Host), Box::new(ht)).unwrap();
+        let mut client = Session::new(mk(Role::Client), Box::new(ct)).unwrap();
+
+        // Frame 0: two 8-shard blocks, no parity. Retain headers + wires exactly like the
+        // send loop's ring, then send everything EXCEPT frame-wide shards 1 and 9.
+        let frame = pattern(16 * 64);
+        let wires = host.seal_frame_at(&frame, 1_000, 0, 0).unwrap();
+        let headers = host.take_sealed_headers();
+        assert_eq!(headers.len(), wires.len());
+        let batch: Vec<&[u8]> = wires
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| (i != 1 && i != 9).then_some(w.as_slice()))
+            .collect();
+        host.send_sealed(&batch).unwrap();
+        // Frame 1 (complete) — its first packet is what ends frame 0's burst at the client.
+        let w1 = host.seal_frame_at(&pattern(64), 2_000, 0, 1).unwrap();
+        host.send_sealed(&w1.iter().map(|w| w.as_slice()).collect::<Vec<_>>())
+            .unwrap();
+        let mut got = Vec::new();
+        loop {
+            match client.poll_frame() {
+                Ok(f) => got.push(f),
+                Err(PunktfunkError::NoFrame) => break,
+                Err(e) => panic!("unexpected: {e}"),
+            }
+        }
+        assert_eq!(got.len(), 1, "only the complete frame 1 is delivered");
+        assert_eq!(got[0].frame_index, 1);
+        // The client judged frame 0: exactly shards 1 and 9 missing, one request.
+        let nacks = client.take_nacks();
+        assert_eq!(nacks.len(), 1);
+        assert_eq!(nacks[0].frame_index, 0);
+        assert_eq!(nacks[0].count, 2);
+        assert_eq!(&nacks[0].shards[..2], &[1, 9]);
+        // The host matches each requested shard to its retained ORIGINAL wire and resends.
+        let max_data = host.max_data_per_block();
+        for &shard in &nacks[0].shards[..nacks[0].count as usize] {
+            let i = headers
+                .iter()
+                .position(|h| h.frame_wide_shard(max_data) == Some(shard))
+                .expect("the retained headers name every data shard");
+            host.send_sealed(&[wires[i].as_slice()]).unwrap();
+        }
+        // Frame 0 completes byte-identically, delivered even after frame 1 (the reassembler
+        // holds it within the loss window), and nothing was ever declared dropped.
+        let f = client.poll_frame().expect("frame 0 completes after the resend");
+        assert_eq!(f.frame_index, 0);
+        assert!(f.complete);
+        assert_eq!(f.data, frame);
+        assert_eq!(client.stats().frames_dropped, 0);
     }
 
     /// A dead seal lane (worker gone, channels dangling) must degrade to a single-lane seal of

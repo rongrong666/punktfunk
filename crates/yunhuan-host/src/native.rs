@@ -1551,6 +1551,10 @@ async fn serve_session(
     // delivery tag (and every mid-session `SetDelivery`), the send thread reads it per AU.
     let delivery = Arc::new(AtomicU8::new(0));
     let (probe_tx, probe_rx) = std::sync::mpsc::channel::<ProbeRequest>();
+    // NACK retransmits (loss recovery): the control task forwards each validated, rate-limited
+    // `NackRequest` here; the send loop resends the matching original sealed wires from its
+    // retain ring of recently-sent frames (no re-seal, no pacing).
+    let (nack_tx, nack_rx) = std::sync::mpsc::channel::<yunhuan_core::packet::NackRequest>();
     let (probe_result_tx, probe_result_rx) = tokio::sync::mpsc::unbounded_channel::<ProbeResult>();
     // Mode-switch outcome, data plane → control task (same pattern as `probe_result_tx`): the accept
     // ack is written BEFORE the rebuild, so a failed rebuild (host stays at the old mode) or a
@@ -1688,6 +1692,7 @@ async fn serve_session(
         rfi_tx,
         bitrate_tx,
         probe_tx,
+        nack_tx,
         probe_result_rx,
         reconfig_result_rx,
         retarget_rx,
@@ -2281,6 +2286,7 @@ async fn serve_session(
                         chroma,
                         codec,
                         probe_rx,
+                        nack_rx,
                         probe_result_tx,
                         reconfig_result_tx,
                         retarget_tx,

@@ -776,6 +776,10 @@
 // this is the acceptance ceiling, not a transmit size.
 #define PUNKTFUNK_MAX_DATAGRAM_BYTES 9216
 
+// Maximum data shards one [`NackRequest`] can name — the request is for the "tail arrived,
+// only a few shards short" case; wider loss goes through the existing FEC/RFI/keyframe path.
+#define NACK_MAX_SHARDS 8
+
 // The slice-flush floor: a sentinel block below this many data shards costs disproportionate
 // per-block FEC parity (`ceil(k × pct/100)` ≥ 1 whatever `k`), so slice boundaries only flush
 // once this much has accumulated (~22 KB at the standard shard payload). Small slices simply
@@ -1269,6 +1273,12 @@
 // and [`BitrateChanged`] already feed. Deliberately NOT in the 0x30 clock block — it carries a
 // duration precisely so that no clock domain is involved.
 #define PUNKTFUNK_MSG_PIPELINE_GAP 10
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Type byte of [`NackRequest`]. 0x0C is the only free slot in this branch's 0x01-0x0E run —
+// 0x0B stays reserved for upstream's DeliveryReport (the network-check telemetry, not ported).
+#define MSG_NACK_REQUEST 12
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

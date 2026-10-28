@@ -5,6 +5,10 @@ use super::*;
 use crate::config::Mode;
 use crate::error::{PunktfunkError, Result};
 
+// The NACK retransmit request: the TYPE lives in `crate::packet` (ungated) because both ends of
+// the mechanism are data-plane code; the wire codec below stays with the control-message family.
+pub use crate::packet::{NackRequest, NACK_MAX_SHARDS};
+
 /// `client → host`, any time after [`Start`]: switch the session to a new display mode
 /// (window resized, refresh changed) without reconnecting. The host answers with
 /// [`Reconfigured`]; on acceptance it rebuilds its virtual output + encoder at the new
@@ -270,6 +274,9 @@ pub const MSG_SHARD_PAYLOAD_ACK: u8 = 0x09;
 /// and [`BitrateChanged`] already feed. Deliberately NOT in the 0x30 clock block — it carries a
 /// duration precisely so that no clock domain is involved.
 pub const MSG_PIPELINE_GAP: u8 = 0x0A;
+/// Type byte of [`NackRequest`]. 0x0C is the only free slot in this branch's 0x01-0x0E run —
+/// 0x0B stays reserved for upstream's DeliveryReport (the network-check telemetry, not ported).
+pub const MSG_NACK_REQUEST: u8 = 0x0C;
 /// Type byte of [`SetDelivery`]. Matches upstream's numbering (0x0B is its DeliveryReport —
 /// the network-check telemetry, not ported).
 pub const MSG_SET_DELIVERY: u8 = 0x0D;
@@ -497,6 +504,43 @@ impl PipelineGap {
         }
         Ok(PipelineGap {
             gap_ms: u32::from_le_bytes(b[5..9].try_into().unwrap()),
+        })
+    }
+}
+
+/// [`NackRequest`] (re-exported from [`crate::packet`]) carries the fixed 42-byte wire form
+/// `magic[0..4] type[4] frame[5..9] count[9] shards[10..42]`.
+impl NackRequest {
+    pub fn encode(&self) -> Vec<u8> {
+        // magic[0..4] type[4] frame[5..9] count[9] shards[10..42] — fixed 42 bytes.
+        let mut b = Vec::with_capacity(42);
+        b.extend_from_slice(CTL_MAGIC);
+        b.push(MSG_NACK_REQUEST);
+        b.extend_from_slice(&self.frame_index.to_le_bytes());
+        b.push(self.count);
+        for s in self.shards {
+            b.extend_from_slice(&s.to_le_bytes());
+        }
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Result<NackRequest> {
+        if b.len() != 42 || &b[0..4] != CTL_MAGIC || b[4] != MSG_NACK_REQUEST {
+            return Err(PunktfunkError::InvalidArg("bad NackRequest"));
+        }
+        let count = b[9];
+        if count == 0 || count as usize > NACK_MAX_SHARDS {
+            return Err(PunktfunkError::InvalidArg("bad NackRequest count"));
+        }
+        let mut shards = [0u32; NACK_MAX_SHARDS];
+        for (i, s) in shards.iter_mut().enumerate() {
+            let o = 10 + i * 4;
+            *s = u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        }
+        Ok(NackRequest {
+            frame_index: u32::from_le_bytes(b[5..9].try_into().unwrap()),
+            count,
+            shards,
         })
     }
 }
@@ -1789,5 +1833,59 @@ mod tests {
         assert!(SetDelivery::decode(&changed).is_err());
         assert!(DeliveryChanged::decode(&set).is_err());
         assert!(DeliveryChanged::decode(&[changed.as_slice(), &[0]].concat()).is_err());
+    }
+
+    #[test]
+    fn nack_request_roundtrip() {
+        // 1 shard, a full 8-shard request, and the widest frame index — the fixed 42-byte
+        // wire form round-trips each, unused slots zeroed.
+        let one = NackRequest {
+            frame_index: 7,
+            count: 1,
+            shards: [42, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let mut full_shards = [0u32; NACK_MAX_SHARDS];
+        for (i, s) in full_shards.iter_mut().enumerate() {
+            *s = (i * 31 + 5) as u32;
+        }
+        let full = NackRequest {
+            frame_index: u32::MAX,
+            count: NACK_MAX_SHARDS as u8,
+            shards: full_shards,
+        };
+        for m in [one, full] {
+            let bytes = m.encode();
+            assert_eq!(bytes.len(), 42);
+            assert_eq!(bytes[4], MSG_NACK_REQUEST);
+            assert_eq!(NackRequest::decode(&bytes).unwrap(), m);
+            // Exact length — no trailing bytes, no truncation.
+            assert!(NackRequest::decode(&[bytes.as_slice(), &[0]].concat()).is_err());
+            assert!(NackRequest::decode(&bytes[..bytes.len() - 1]).is_err());
+        }
+        // `count` bounds: 0 and > NACK_MAX_SHARDS are rejected (a 0-count request would be a
+        // no-op the host rate-limiter still had to count; an over-cap one lies about the cap).
+        let mut zero = one.encode();
+        zero[9] = 0;
+        assert!(NackRequest::decode(&zero).is_err());
+        let mut over = one.encode();
+        over[9] = (NACK_MAX_SHARDS + 1) as u8;
+        assert!(NackRequest::decode(&over).is_err());
+        // The type byte + exact length keep it disjoint from its neighbours: 0x0B's reserved
+        // slot means the closest live shapes are RfiRequest (13 B), PipelineGap (9 B) and
+        // SetDelivery (6 B) — none may cross-decode in either direction.
+        let bytes = one.encode();
+        assert!(NackRequest::decode(
+            &RfiRequest {
+                first_frame: 7,
+                last_frame: 42
+            }
+            .encode()
+        )
+        .is_err());
+        assert!(NackRequest::decode(&PipelineGap { gap_ms: 42 }.encode()).is_err());
+        assert!(NackRequest::decode(&SetDelivery { profile: 1 }.encode()).is_err());
+        assert!(RfiRequest::decode(&bytes).is_err());
+        assert!(PipelineGap::decode(&bytes).is_err());
+        assert!(SetDelivery::decode(&bytes).is_err());
     }
 }

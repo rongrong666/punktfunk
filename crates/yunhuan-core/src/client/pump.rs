@@ -17,7 +17,7 @@ use crate::quic::{
 };
 use crate::session::Session;
 use crate::transport::UdpTransport;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod control_task;
@@ -121,6 +121,10 @@ pub(super) async fn run_pump(args: WorkerArgs) {
     // Bumped by the control task each time a re-sync batch is APPLIED; the pump watches it to
     // reset its staleness counters and re-arm the clock-based jump-to-live detector.
     let clock_gen = Arc::new(AtomicU32::new(0));
+    // The live link-RTT estimate behind the NACK retransmit gate: seeded with the connect-time
+    // skew-handshake RTT (`None` — an old host that never answered — stays 0, which keeps the
+    // gate shut), refreshed by the control task on every applied mid-stream re-sync.
+    let link_rtt_ns = Arc::new(AtomicU64::new(clock_rtt_ns.unwrap_or(0)));
     let _ = ready_tx.send(Ok(negotiated));
 
     // Input task: embedder events → uplink datagrams, with per-transition gamepad events
@@ -206,6 +210,7 @@ pub(super) async fn run_pump(args: WorkerArgs) {
             access_grants,
             access_deadline_unix,
             access_tx,
+            link_rtt_ns: link_rtt_ns.clone(),
         }
         .run(),
     );
@@ -281,6 +286,7 @@ pub(super) async fn run_pump(args: WorkerArgs) {
         marks_repeats,
         refresh_hz,
         stream_cap_kbps,
+        link_rtt_ns,
     };
     let _ = tokio::task::spawn_blocking(move || pump.run()).await;
 

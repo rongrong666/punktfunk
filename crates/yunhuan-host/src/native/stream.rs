@@ -518,6 +518,129 @@ fn idd_adaptive_enabled() -> bool {
     *ON.get_or_init(|| std::env::var("YUNHUAN_IDD_ADAPTIVE").as_deref() != Ok("0"))
 }
 
+/// How many recent frames the send loop's retain ring holds for NACK retransmission, and the
+/// ring's total wire-byte ceiling. Four frames covers a sub-frame-period RTT with slack at any
+/// refresh the host paces at; the byte cap keeps a run of large IDRs from amplifying memory —
+/// eviction reclaims the oldest frame's wires to the seal pool. The NEWEST frame is never
+/// evicted (a single oversized AU is bounded by the negotiated `max_frame_bytes`, and it is
+/// the frame a NACK is most likely to name).
+const RETAIN_MAX_FRAMES: usize = 4;
+const RETAIN_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// One recently-sent frame kept for NACK retransmission: the sealed wire packets exactly as
+/// they left (a resend is the ORIGINAL datagram — no re-seal, so the client's replay window
+/// drops it if the "lost" shard was merely late) plus each wire's header, 1:1 in the same
+/// order, so a requested frame-wide shard maps to its wire without re-parsing ciphertext.
+struct RetainedFrame {
+    frame_index: u32,
+    headers: Vec<yunhuan_core::packet::PacketHeader>,
+    wires: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+/// Merge one sealed batch into the retain ring — a whole AU's batch, or a streamed AU's next
+/// chunk batch, which joins the AU's open entry (matched by `frame_index`). Evicts the oldest
+/// frames past [`RETAIN_MAX_FRAMES`] / [`RETAIN_MAX_BYTES`] (never the newest), reclaiming
+/// their wires to the seal pool.
+fn retain_wires(
+    session: &mut Session,
+    ring: &mut std::collections::VecDeque<RetainedFrame>,
+    frame_index: u32,
+    mut headers: Vec<yunhuan_core::packet::PacketHeader>,
+    mut wires: Vec<Vec<u8>>,
+) {
+    debug_assert_eq!(
+        headers.len(),
+        wires.len(),
+        "sealed headers are 1:1 with the wire batch"
+    );
+    let bytes = wires.iter().map(|w| w.len()).sum();
+    match ring.back_mut().filter(|b| b.frame_index == frame_index) {
+        // A streamed AU's next chunk: same frame, append (headers and wires stay 1:1).
+        Some(back) => {
+            back.headers.append(&mut headers);
+            back.bytes += bytes;
+            back.wires.append(&mut wires);
+        }
+        None => ring.push_back(RetainedFrame {
+            frame_index,
+            headers,
+            wires,
+            bytes,
+        }),
+    }
+    let mut total: usize = ring.iter().map(|f| f.bytes).sum();
+    while ring.len() > 1 && (ring.len() > RETAIN_MAX_FRAMES || total > RETAIN_MAX_BYTES) {
+        let old = ring.pop_front().expect("len > 1");
+        total = total.saturating_sub(old.bytes);
+        session.reclaim_wires(old.wires);
+    }
+}
+
+/// The pure half of [`serve_nack`]: which of a retained frame's wires carry the requested
+/// frame-wide data shards, in request order. A shard that maps to no data wire (parity, or a
+/// never-sent range) is skipped.
+fn select_nack_wires<'a>(
+    frame: &'a RetainedFrame,
+    max_data: usize,
+    req: &yunhuan_core::packet::NackRequest,
+) -> Vec<&'a [u8]> {
+    req.shards[..req.count as usize]
+        .iter()
+        .filter_map(|&shard| {
+            frame
+                .headers
+                .iter()
+                .position(|h| h.frame_wide_shard(max_data) == Some(shard))
+                .map(|i| frame.wires[i].as_slice())
+        })
+        .collect()
+}
+
+/// Serve one client NACK from the retain ring: resend the original sealed wires carrying the
+/// requested frame-wide data shards — as-is (no re-seal, no pacing; the resend rides the
+/// replay-window dedup on the far side). An unknown/evicted frame or a shard that maps to no
+/// data wire (parity, or a slice-stream gap the final block's geometry can't name) is logged
+/// at debug and dropped — NACK is best-effort, the 120 ms loss window is the backstop.
+fn serve_nack(
+    session: &Session,
+    ring: &std::collections::VecDeque<RetainedFrame>,
+    req: &yunhuan_core::packet::NackRequest,
+) {
+    let Some(frame) = ring.iter().find(|f| f.frame_index == req.frame_index) else {
+        tracing::debug!(
+            frame_index = req.frame_index,
+            "NACK for an unknown/evicted frame — dropped"
+        );
+        return;
+    };
+    let refs = select_nack_wires(frame, session.max_data_per_block(), req);
+    if refs.len() < req.count as usize {
+        tracing::debug!(
+            frame_index = req.frame_index,
+            asked = req.count,
+            matched = refs.len(),
+            "some NACK shards map to no retained data wire — skipped"
+        );
+    }
+    if refs.is_empty() {
+        return;
+    }
+    let resent = refs.len();
+    match session.send_sealed(&refs) {
+        Ok(_) => tracing::debug!(
+            frame_index = req.frame_index,
+            resent,
+            "NACK retransmitted retained shards"
+        ),
+        Err(e) => tracing::debug!(
+            frame_index = req.frame_index,
+            error = ?e,
+            "NACK retransmit failed — the loss window is the backstop"
+        ),
+    }
+}
+
 /// Seal one access unit and send it with MICROBURST pacing (the shared
 /// [`send_pacing`](crate::send_pacing) policy, native parameterization): the first `burst_cap`
 /// bytes go out immediately (one absorbed burst the NIC / socket tx-buffer can swallow), and
@@ -551,22 +674,28 @@ fn paced_submit(
     frame_index: u32,
     deadline: std::time::Instant,
     pacing: &mut crate::send_pacing::Pacing,
+    retained: &mut std::collections::VecDeque<RetainedFrame>,
 ) -> Result<PaceStat> {
     let wires = session
         .seal_frame_at(data, pts_ns, flags, frame_index)
         .map_err(|e| anyhow!("seal_frame: {e:?}"))?;
-    pace_sealed(session, wires, deadline, pacing)
+    let headers = session.take_sealed_headers();
+    let (stat, wires) = pace_sealed(session, wires, deadline, pacing)?;
+    retain_wires(session, retained, frame_index, headers, wires);
+    Ok(stat)
 }
 
 /// The pace-and-send half of [`paced_submit`], for wires that are ALREADY sealed — shared with
 /// the streamed-AU path, whose seal happens per encoder chunk ([`handle_chunk`]) under the same
-/// microburst policy and frame deadline.
+/// microburst policy and frame deadline. Returns the wires with the stat: the caller retains
+/// them for NACK retransmission instead of reclaiming them to the seal pool here (evicted
+/// frames are reclaimed then).
 fn pace_sealed(
     session: &mut Session,
     wires: Vec<Vec<u8>>,
     deadline: std::time::Instant,
     pacing: &mut crate::send_pacing::Pacing,
-) -> Result<PaceStat> {
+) -> Result<(PaceStat, Vec<Vec<u8>>)> {
     let mut refs: Vec<&[u8]> = wires.iter().map(|w| w.as_slice()).collect();
     // FEC/recovery test knob (YUNHUAN_VIDEO_DROP) — same knob the GameStream plane honors.
     crate::send_pacing::inject_video_drop(&mut refs);
@@ -598,10 +727,16 @@ fn pace_sealed(
             sock_ns += t0.elapsed().as_nanos() as u64;
             r
         });
-    drop(refs); // release the borrow of `wires` so it can return to the seal pool
-    session.reclaim_wires(wires);
+    drop(refs); // release the borrow of `wires` so it can be retained / reclaimed
     session.note_sock_ns(sock_ns);
-    result.map_err(|e| anyhow!("send_sealed: {e:?}"))
+    match result {
+        Ok(stat) => Ok((stat, wires)),
+        Err(e) => {
+            // The frame is lost either way — reclaim its wires, nothing to retain for a NACK.
+            session.reclaim_wires(wires);
+            Err(anyhow!("send_sealed: {e:?}"))
+        }
+    }
 }
 
 /// One encoded frame handed from the capture/encode thread to the send thread (the encode|send
@@ -697,6 +832,7 @@ fn handle_chunk(
     c: ChunkMsg,
     slice_wire: bool,
     pacing: &mut crate::send_pacing::Pacing,
+    retained: &mut std::collections::VecDeque<RetainedFrame>,
 ) -> Result<Option<(FrameMsg, PaceStat)>> {
     if c.first {
         if open.take().is_some() {
@@ -743,7 +879,9 @@ fn handle_chunk(
         .seal_streamed_chunk(&mut s.au, &c.data, true)
         .map_err(|e| anyhow!("seal_streamed_chunk: {e:?}"))?;
     if !wires.is_empty() {
-        let stat = pace_sealed(session, wires, c.deadline, pacing)?;
+        let headers = session.take_sealed_headers();
+        let (stat, wires) = pace_sealed(session, wires, c.deadline, pacing)?;
+        retain_wires(session, retained, c.frame_index, headers, wires);
         s.spread_us = s.spread_us.saturating_add(stat.spread_us);
         s.paced |= stat.paced;
     }
@@ -754,7 +892,9 @@ fn handle_chunk(
     let tail = session
         .seal_streamed_finish(s.au)
         .map_err(|e| anyhow!("seal_streamed_finish: {e:?}"))?;
-    let stat = pace_sealed(session, tail, c.deadline, pacing)?;
+    let headers = session.take_sealed_headers();
+    let (stat, tail) = pace_sealed(session, tail, c.deadline, pacing)?;
+    retain_wires(session, retained, c.frame_index, headers, tail);
     Ok(Some((
         FrameMsg {
             data: Vec::new(), // already on the wire — accounting only
@@ -860,6 +1000,9 @@ fn send_loop(
     // The client advertised VIDEO_CAP_PROBE_SEQ — mid-session speed-test bursts may run in the
     // probe index space (else they're declined; see `run_probe_burst`).
     probe_seq: bool,
+    // Client NACK retransmit requests (validated + rate-limited by the control task) — drained
+    // here and answered from the retain ring with the original sealed wires.
+    nack_rx: std::sync::mpsc::Receiver<yunhuan_core::packet::NackRequest>,
 ) {
     boost_thread_priority(false); // transmit thread: above-normal (Apollo's encoder-thread level)
                                   // T1.2 front-loaded pacing: the paced overflow drains at `factor ×` the live encoder
@@ -894,6 +1037,8 @@ fn send_loop(
     // The streamed AU currently open (VIDEO_CAP_STREAMED_AU chunked sends) — `Some` strictly
     // between a `ChunkMsg::first` and its `last`.
     let mut streamed: Option<StreamedOpen> = None;
+    // NACK retransmission: the last few frames' sealed wires + headers (see [`RetainedFrame`]).
+    let mut retained: std::collections::VecDeque<RetainedFrame> = std::collections::VecDeque::new();
     // Paced delivery (v0.43.0): the session's profile state. `YUNHUAN_DELIVERY` pins one for
     // every session, over whatever the client's `Start` tag asked.
     let forced = crate::send_pacing::forced_delivery();
@@ -911,6 +1056,12 @@ fn send_loop(
         }
         // Adaptive FEC: pick up any new recovery target the control task set from client LossReports.
         apply_fec_target(&mut session, &fec_target);
+        // Client NACKs: resend the requested data shards' original sealed wires from the retain
+        // ring. Unlike a probe burst or a shard re-key this is safe mid-AU — a resend touches
+        // neither the packetizer nor the nonce counter (no re-seal), just the socket.
+        while let Ok(req) = nack_rx.try_recv() {
+            serve_nack(&session, &retained, &req);
+        }
         // Mid-session shard renegotiation: apply a re-key from the wire-MTU watcher — between
         // AUs only, NEVER with a streamed AU open (its shard-aligned tiling derives from the
         // size it began with; same gate as the probe burst above). Drain to the newest; the
@@ -965,6 +1116,7 @@ fn send_loop(
                         msg.frame_index,
                         msg.deadline,
                         &mut pacing,
+                        &mut retained,
                     )
                     .map(|stat| Some((msg, stat))),
                     SendMsg::Chunk(c) => handle_chunk(
@@ -973,6 +1125,7 @@ fn send_loop(
                         c,
                         slice_wire,
                         &mut pacing,
+                        &mut retained,
                     ),
                 };
                 match outcome {
@@ -1369,6 +1522,9 @@ pub(super) struct SessionContext {
     pub(super) codec: crate::encode::Codec,
     /// Speed-test burst requests (see [`service_probes`]).
     pub(super) probe_rx: std::sync::mpsc::Receiver<ProbeRequest>,
+    /// Client NACK retransmit requests (validated + rate-limited by the control task) — the
+    /// send loop answers them from its retain ring of recently-sent frames.
+    pub(super) nack_rx: std::sync::mpsc::Receiver<yunhuan_core::packet::NackRequest>,
     /// Speed-test results back to the control task.
     pub(super) probe_result_tx: tokio::sync::mpsc::UnboundedSender<ProbeResult>,
     /// Mode-switch outcomes back to the control task (H2): a corrective
@@ -1641,6 +1797,7 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
         // Likewise the codec — `plan.codec` (resolved from `ctx.codec`) is the source of truth below.
         codec: _,
         probe_rx,
+        nack_rx,
         probe_result_tx,
         reconfig_result_tx,
         retarget_tx,
@@ -2194,6 +2351,7 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
                     timing_conn,
                     phase_send,
                     probe_seq,
+                    nack_rx,
                 )
             }
         })
@@ -5953,5 +6111,156 @@ mod tests {
         let mut composite = true;
         assert!(settle_portal_cursor(&Fake(None), &mut composite));
         assert!(composite);
+    }
+}
+
+// --- NACK retain ring + retransmit selection -----------------------------------------------
+
+#[cfg(test)]
+mod nack_retain_tests {
+    use super::*;
+    use yunhuan_core::packet::{NackRequest, PacketHeader};
+    use yunhuan_core::transport::Transport;
+
+    fn host_session() -> (yunhuan_core::transport::LoopbackTransport, Session) {
+        let (h, c) = yunhuan_core::transport::loopback_pair(0, 0);
+        let cfg = yunhuan_core::Config {
+            role: yunhuan_core::Role::Host,
+            phase: yunhuan_core::ProtocolPhase::P2Punktfunk,
+            fec: yunhuan_core::FecConfig {
+                scheme: yunhuan_core::FecScheme::Gf16,
+                fec_percent: 0,
+                max_data_per_block: 4,
+            },
+            shard_payload: 64,
+            max_frame_bytes: 1 << 20,
+            encrypt: false,
+            key: yunhuan_core::crypto::SessionKey::Aes128Gcm([7u8; 16]),
+            salt: [1, 2, 3, 4],
+            loopback_drop_period: 0,
+        };
+        (c, Session::new(cfg, Box::new(h)).unwrap())
+    }
+
+    /// Seal one small whole AU and retain it, the whole-AU path's exact sequence.
+    fn seal_and_retain(
+        session: &mut Session,
+        ring: &mut std::collections::VecDeque<RetainedFrame>,
+        frame_index: u32,
+        shards: usize,
+    ) {
+        let data = vec![0xAA; shards * 64];
+        let wires = session.seal_frame_at(&data, 1_000, 0, frame_index).unwrap();
+        let headers = session.take_sealed_headers();
+        retain_wires(session, ring, frame_index, headers, wires);
+    }
+
+    fn dummy_header() -> PacketHeader {
+        PacketHeader {
+            pts_ns: 0,
+            frame_index: 0,
+            stream_seq: 0,
+            frame_bytes: 64,
+            user_flags: 0,
+            block_index: 0,
+            block_count: 1,
+            data_shards: 1,
+            recovery_shards: 0,
+            shard_index: 0,
+            shard_bytes: 64,
+            magic: yunhuan_core::packet::YUNHUAN_MAGIC,
+            version: 1,
+            fec_scheme: 0,
+            flags: 0,
+        }
+    }
+
+    /// The ring keeps at most RETAIN_MAX_FRAMES frames; eviction drops the oldest.
+    #[test]
+    fn the_retain_ring_evicts_the_oldest_frame_past_its_cap() {
+        let (_c, mut session) = host_session();
+        let mut ring = std::collections::VecDeque::new();
+        for idx in 0..6 {
+            seal_and_retain(&mut session, &mut ring, idx, 4);
+        }
+        assert_eq!(ring.len(), RETAIN_MAX_FRAMES);
+        let kept: Vec<u32> = ring.iter().map(|f| f.frame_index).collect();
+        assert_eq!(kept, vec![2, 3, 4, 5], "the oldest frames are evicted");
+    }
+
+    /// A streamed AU's chunk batches merge into ONE ring entry (matched by frame_index),
+    /// headers and wires staying 1:1; the next frame opens a new entry.
+    #[test]
+    fn chunk_batches_of_one_frame_merge_in_the_ring() {
+        let (_c, mut session) = host_session();
+        let mut ring = std::collections::VecDeque::new();
+        seal_and_retain(&mut session, &mut ring, 5, 4);
+        seal_and_retain(&mut session, &mut ring, 5, 4); // the AU's next chunk batch
+        assert_eq!(ring.len(), 1, "same-frame batches merge");
+        assert_eq!(ring[0].wires.len(), 8);
+        assert_eq!(ring[0].headers.len(), 8);
+        assert_eq!(ring[0].bytes, ring[0].wires.iter().map(|w| w.len()).sum::<usize>());
+        seal_and_retain(&mut session, &mut ring, 6, 4);
+        assert_eq!(ring.len(), 2, "a new frame_index opens a new entry");
+    }
+
+    /// The byte ceiling evicts the oldest frames but never the newest — a single oversized
+    /// AU stays serviceable (bounded by the negotiated max_frame_bytes).
+    #[test]
+    fn the_byte_cap_evicts_oldest_but_keeps_the_newest() {
+        let (_c, mut session) = host_session();
+        let mut ring = std::collections::VecDeque::new();
+        let big = RETAIN_MAX_BYTES / 2 - 4096; // two frames fit under the cap, three never do
+        for idx in 0..3u32 {
+            let wires = vec![vec![0u8; big]];
+            let mut h = dummy_header();
+            h.frame_index = idx;
+            retain_wires(&mut session, &mut ring, idx, vec![h], wires);
+        }
+        let kept: Vec<u32> = ring.iter().map(|f| f.frame_index).collect();
+        assert_eq!(kept, vec![1, 2], "oldest evicted by the byte cap");
+        // Even a single frame bigger than the whole cap survives (newest is never evicted).
+        let wires = vec![vec![0u8; RETAIN_MAX_BYTES + 4096]];
+        retain_wires(&mut session, &mut ring, 9, vec![dummy_header()], wires);
+        assert_eq!(ring.back().unwrap().frame_index, 9);
+    }
+
+    /// Selection: a requested frame-wide shard names exactly the wire whose header carries it;
+    /// parity wires and unknown shards are skipped, an unknown frame is dropped silently.
+    #[test]
+    fn nack_selection_matches_shards_to_their_original_wires() {
+        let (client, mut session) = host_session();
+        let mut ring = std::collections::VecDeque::new();
+        // Two 4-shard blocks, no parity: frame-wide shard i rides wire i.
+        seal_and_retain(&mut session, &mut ring, 3, 8);
+        let req = NackRequest {
+            frame_index: 3,
+            count: 3,
+            shards: [5, 1, 99, 0, 0, 0, 0, 0], // 99 maps to no wire
+        };
+        let frame = &ring[0];
+        let refs = select_nack_wires(frame, session.max_data_per_block(), &req);
+        assert_eq!(refs.len(), 2, "only the existing shards select");
+        // No parity in this config, so frame-wide shard i rides wire i — and selection returns
+        // the wires in REQUEST order.
+        assert_eq!(refs[0], frame.wires[5].as_slice());
+        assert_eq!(refs[1], frame.wires[1].as_slice());
+        // End to end: serve_nack puts exactly those original datagrams on the wire.
+        serve_nack(&session, &ring, &req);
+        for refs_wire in refs {
+            let got = client.recv().unwrap().expect("a resent datagram");
+            assert_eq!(got, refs_wire, "the resend is the ORIGINAL sealed wire");
+        }
+        // An unknown frame is a safe no-op.
+        serve_nack(
+            &session,
+            &ring,
+            &NackRequest {
+                frame_index: 77,
+                count: 1,
+                shards: [0, 0, 0, 0, 0, 0, 0, 0],
+            },
+        );
+        assert!(client.recv().unwrap().is_none());
     }
 }

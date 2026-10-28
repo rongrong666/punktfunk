@@ -60,6 +60,10 @@ pub(super) async fn run(
     rfi_tx: std::sync::mpsc::Sender<(u32, u32)>,
     bitrate_tx: std::sync::mpsc::Sender<u32>,
     probe_tx: std::sync::mpsc::Sender<ProbeRequest>,
+    // Client NACK retransmit requests → the send loop's retain ring. Rate-limited below
+    // (one answer per frame + a global per-second ceiling) so a broken or hostile client
+    // can't turn resends into a bandwidth amplifier.
+    nack_tx: std::sync::mpsc::Sender<yunhuan_core::packet::NackRequest>,
     mut probe_result_rx: tokio::sync::mpsc::UnboundedReceiver<ProbeResult>,
     mut reconfig_result_rx: tokio::sync::mpsc::UnboundedReceiver<Reconfigured>,
     // Host-initiated bitrate re-target (a rebuild re-resolved an Automatic rate): forwarded to
@@ -119,6 +123,15 @@ pub(super) async fn run(
     // at session start and on a manual speed test) and makes the channel useless as an amplifier.
     const MIN_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
     let mut last_probe: Option<std::time::Instant> = None;
+    // NACK rate limit (same family as the two above, for the same reason): a well-behaved
+    // client asks at most once per frame and only for small-missing frames, so one forwarded
+    // request per frame index plus a global ceiling of 240/s covers even a 144 fps stream
+    // losing a few shards on two of every three frames — anything past it is an anomaly to
+    // shed, not serve.
+    const NACK_MAX_PER_SEC: u32 = 240;
+    let mut nack_frames: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+    let mut nack_window_start = std::time::Instant::now();
+    let mut nack_window_count: u32 = 0;
     // Resumable framing: this read is one arm of a `select!` whose siblings fire on every probe
     // result / reconfigure / clip offer, so the read future is dropped routinely. `io::read_msg`
     // would lose the partial frame and misalign the stream for the rest of the session.
@@ -195,6 +208,35 @@ pub(super) async fn run(
                     );
                     if rfi_tx.send((req.first_frame, req.last_frame)).is_err() {
                         break; // data plane gone
+                    }
+                } else if let Ok(req) = yunhuan_core::packet::NackRequest::decode(&msg) {
+                    // Client NACK retransmit (loss recovery): a frame's tail arrived at the
+                    // client but a few data shards are still missing after FEC — the send loop
+                    // resends their original sealed wires from its retain ring. Conservative
+                    // rate limit: one answer per frame index, and a global per-second ceiling,
+                    // so a broken/hostile client can't use resends as a bandwidth amplifier.
+                    let now = std::time::Instant::now();
+                    if now.duration_since(nack_window_start) >= std::time::Duration::from_secs(1)
+                    {
+                        nack_window_start = now;
+                        nack_window_count = 0;
+                    }
+                    if nack_frames.contains(&req.frame_index) {
+                        tracing::debug!(
+                            frame_index = req.frame_index,
+                            "duplicate NACK for a frame already served — dropped"
+                        );
+                    } else if nack_window_count >= NACK_MAX_PER_SEC {
+                        tracing::debug!("NACK rate limit reached — request dropped");
+                    } else {
+                        nack_frames.push_back(req.frame_index);
+                        while nack_frames.len() > 64 {
+                            nack_frames.pop_front();
+                        }
+                        nack_window_count += 1;
+                        if nack_tx.send(req).is_err() {
+                            break; // data plane gone
+                        }
                     }
                 } else if let Ok(rep) = LossReport::decode(&msg) {
                     // Adaptive FEC: size recovery to the loss the client is seeing. The data-plane

@@ -54,6 +54,11 @@ pub(super) struct ControlTask {
     /// try_send like the clipboard/cursor planes: a lagging embedder drops the oldest news,
     /// and the two live slots above already hold the latest truth it would re-derive.
     pub(super) access_tx: std::sync::mpsc::SyncSender<crate::quic::AccessUpdate>,
+    /// The live link-RTT estimate (ns) feeding the pump's NACK gate: seeded from the
+    /// connect-time skew handshake, refreshed here on every APPLIED mid-stream re-sync (the
+    /// `clock_offset` pattern — written before `clock_gen` bumps so the pump never reads a
+    /// fresh generation with a stale RTT).
+    pub(super) link_rtt_ns: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ControlTask {
@@ -78,6 +83,7 @@ impl ControlTask {
             access_grants,
             access_deadline_unix,
             access_tx,
+            link_rtt_ns,
         } = self;
         // Mid-stream clock re-sync (see [`ClockResync`]): a batch runs every
         // CLOCK_RESYNC_INTERVAL and whenever the pump asks (CtrlRequest::ClockResync after
@@ -110,6 +116,7 @@ impl ControlTask {
                             RequestKeyframe.encode()
                         }
                         CtrlRequest::Rfi(r) => r.encode(),
+                        CtrlRequest::Nack(n) => n.encode(),
                         CtrlRequest::Loss(r) => r.encode(),
                         CtrlRequest::SetBitrate(k) => SetBitrate { bitrate_kbps: k }.encode(),
                         CtrlRequest::ClockResync => {
@@ -275,6 +282,11 @@ impl ControlTask {
                                         best_of_streak,
                                         "mid-stream clock re-sync applied"
                                     );
+                                    // Refresh the NACK gate's RTT with the batch's min BEFORE
+                                    // the generation bump — the freshest estimate of what a
+                                    // resend round trip costs, and never readable behind a
+                                    // fresh `clock_gen` with a stale value.
+                                    link_rtt_ns.store(rtt_ns, Ordering::Relaxed);
                                     clock_offset.store(offset_ns, Ordering::Relaxed);
                                     clock_gen.fetch_add(1, Ordering::Relaxed);
                                 }

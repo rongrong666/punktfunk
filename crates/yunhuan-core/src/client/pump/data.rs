@@ -55,6 +55,10 @@ pub(super) struct DataPump {
     /// [`crate::abr::stream_ceiling_kbps`]) — the bound the probe-measured link ceiling is held
     /// to. Computed where the negotiated geometry lives, so this module stays codec-agnostic.
     pub(super) stream_cap_kbps: u32,
+    /// The live link-RTT estimate (ns) behind the NACK gate — seeded from the connect-time skew
+    /// handshake, refreshed by the control task on every applied re-sync. `0` = unknown (old
+    /// host): the gate stays shut and loss recovery keeps the classic path.
+    pub(super) link_rtt_ns: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl DataPump {
@@ -83,6 +87,7 @@ impl DataPump {
             marks_repeats,
             refresh_hz,
             stream_cap_kbps,
+            link_rtt_ns: pump_link_rtt,
         } = self;
         pin_thread_user_interactive(); // feeds the frame channel → the user-interactive video pump
         register_hot_tid(&pump_hot_tids); // this thread does UDP receive + FEC reassembly — hint it
@@ -264,6 +269,18 @@ impl DataPump {
             let st = session.stats();
             frames_dropped.store(st.frames_dropped, Ordering::Relaxed);
             fec_recovered.store(st.fec_recovered_shards, Ordering::Relaxed);
+            // NACK retransmits (loss recovery): the reassembler flagged frames whose tail
+            // arrived with only a few data shards missing. Forward them to the host — but only
+            // when a resend round trip lands far ahead of the 120 ms loss-window verdict (RTT
+            // known and shorter than a frame period); otherwise the classic FEC/RFI/keyframe
+            // path is at least as fast. Drained unconditionally so a gated-off session's
+            // candidate queue can't grow.
+            let nacks = session.take_nacks();
+            if nack_rtt_allows(pump_link_rtt.load(Ordering::Relaxed), refresh_hz) {
+                for nack in nacks {
+                    let _ = ctrl_tx.try_send(CtrlRequest::Nack(nack));
+                }
+            }
             let probe_active = {
                 let mut p = pump_probe.lock().unwrap();
                 if p.active && !p.done {
@@ -796,9 +813,36 @@ fn take_pipeline_gap(slot: &AtomicU32) -> Option<u32> {
     }
 }
 
+/// The NACK retransmit gate: a resend round trip must land far ahead of the reassembler's
+/// 120 ms loss-window verdict, so the client asks only when the link RTT is known (non-zero —
+/// the connect-time clock handshake succeeded, or a mid-stream re-sync applied) and shorter
+/// than one frame period.
+fn nack_rtt_allows(rtt_ns: u64, refresh_hz: u32) -> bool {
+    refresh_hz > 0 && rtt_ns > 0 && rtt_ns < 1_000_000_000 / refresh_hz as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The NACK RTT gate: a resend must beat the loss-window verdict, so it asks only when the
+    /// RTT is known and shorter than a frame period.
+    #[test]
+    fn nack_gate_allows_only_a_sub_frame_period_rtt() {
+        // Unknown RTT (no clock handshake / no applied re-sync) — the gate stays shut.
+        assert!(!nack_rtt_allows(0, 60));
+        // A LAN RTT at 60 Hz (16.7 ms period) and 120 Hz (8.3 ms): allowed.
+        assert!(nack_rtt_allows(2_000_000, 60));
+        assert!(nack_rtt_allows(2_000_000, 120));
+        // At or past a frame period the resend can't beat much — shut. 120 Hz period is
+        // 8_333_333 ns: an 8.5 ms RTT still squeezes in at 60 Hz but not at 120 Hz.
+        assert!(nack_rtt_allows(8_500_000, 60));
+        assert!(!nack_rtt_allows(8_500_000, 120));
+        assert!(!nack_rtt_allows(16_666_667, 60));
+        assert!(!nack_rtt_allows(100_000_000, 60));
+        // A zero refresh never divides — shut.
+        assert!(!nack_rtt_allows(1_000_000, 0));
+    }
 
     #[test]
     fn a_pipeline_gap_is_taken_exactly_once() {
@@ -908,6 +952,7 @@ mod tests {
                 access_grants: Arc::new(AtomicU32::new(0)),
                 access_deadline_unix: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 access_tx,
+                link_rtt_ns: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             }
             .run(),
         );
@@ -946,6 +991,7 @@ mod tests {
             marks_repeats: false,
             refresh_hz: 60,
             stream_cap_kbps: 100_000,
+            link_rtt_ns: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         let started = Instant::now();
         let pump_thread = std::thread::spawn(move || pump.run());

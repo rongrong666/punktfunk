@@ -119,3 +119,122 @@ pub struct PacketHeader {
 pub const HEADER_LEN: usize = std::mem::size_of::<PacketHeader>();
 
 const _: () = assert!(HEADER_LEN == 40, "PacketHeader must be 40 bytes / unpadded");
+
+impl PacketHeader {
+    /// This packet's DATA shard as a frame-wide index — the address space a
+    /// [`crate::packet::NackRequest`] names missing shards in, shared by the client's
+    /// missing-shard computation and the host's retransmit match so the two can never drift
+    /// into two geometry rules. `max_data_shards` is the negotiated `max_data_per_block` (the
+    /// uniform-geometry block stride). Returns `None` for a recovery shard — parity is not
+    /// NACK-addressable (the host re-sends originals; the receiver's FEC already had its chance
+    /// at the block).
+    ///
+    /// The base mirrors [`crate::packet::Reassembler`]'s placement rules exactly:
+    /// - uniform frames (and legacy sentinels): `block_index × max_data_shards`;
+    /// - slice-stream sentinels ([`USER_FLAG_SLICE_STREAM`], `block_count == 0`): the wire base,
+    ///   `frame_bytes / shard_bytes`;
+    /// - a slice-stream final block: `total_data_shards − data_shards` (it tiles the frame's tail).
+    pub fn frame_wide_shard(&self, max_data_shards: usize) -> Option<u32> {
+        if self.shard_index >= self.data_shards {
+            return None;
+        }
+        let shard_bytes = (self.shard_bytes as usize).max(1);
+        let base = if self.user_flags & USER_FLAG_SLICE_STREAM != 0 {
+            if self.block_count == 0 {
+                self.frame_bytes as usize / shard_bytes
+            } else {
+                let total = (self.frame_bytes as usize).div_ceil(shard_bytes).max(1);
+                total.saturating_sub(self.data_shards as usize)
+            }
+        } else {
+            self.block_index as usize * max_data_shards
+        };
+        Some((base + self.shard_index as usize) as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hdr() -> PacketHeader {
+        PacketHeader {
+            pts_ns: 1,
+            frame_index: 7,
+            stream_seq: 0,
+            frame_bytes: 8 * 64,
+            user_flags: 0,
+            block_index: 0,
+            block_count: 2,
+            data_shards: 4,
+            recovery_shards: 1,
+            shard_index: 0,
+            shard_bytes: 64,
+            magic: YUNHUAN_MAGIC,
+            version: 1,
+            fec_scheme: 0,
+            flags: FLAG_PIC,
+        }
+    }
+
+    #[test]
+    fn frame_wide_shard_geometry() {
+        // Uniform: block_index × max_data_shards + shard_index, for sentinels too (they are
+        // full-K uniform blocks under the legacy contract).
+        let h = PacketHeader {
+            block_index: 2,
+            shard_index: 3,
+            ..hdr()
+        };
+        assert_eq!(h.frame_wide_shard(4), Some(2 * 4 + 3));
+        let sentinel = PacketHeader {
+            block_count: 0,
+            frame_bytes: 0,
+            block_index: 1,
+            shard_index: 2,
+            ..hdr()
+        };
+        assert_eq!(sentinel.frame_wide_shard(4), Some(1 * 4 + 2));
+
+        // Slice-stream sentinel: the wire base is `frame_bytes / shard_bytes`.
+        let slice_sentinel = PacketHeader {
+            user_flags: USER_FLAG_SLICE_STREAM,
+            block_count: 0,
+            frame_bytes: 10 * 64,
+            shard_index: 1,
+            ..hdr()
+        };
+        assert_eq!(slice_sentinel.frame_wide_shard(4), Some(10 + 1));
+        // Slice-stream final block: base = total_data_shards − data_shards.
+        let slice_final = PacketHeader {
+            user_flags: USER_FLAG_SLICE_STREAM,
+            block_count: 3,
+            block_index: 2,
+            frame_bytes: 8 * 64,
+            data_shards: 3,
+            shard_index: 2,
+            ..hdr()
+        };
+        assert_eq!(slice_final.frame_wide_shard(4), Some(8 - 3 + 2));
+        // A final block under a partial tail shard: total rounds up before the subtraction.
+        let tail = PacketHeader {
+            frame_bytes: 8 * 64 + 1,
+            data_shards: 2,
+            shard_index: 1,
+            ..slice_final
+        };
+        assert_eq!(tail.frame_wide_shard(4), Some(9 - 2 + 1));
+
+        // Recovery shards are never NACK-addressable, in every geometry.
+        let parity = PacketHeader {
+            shard_index: 4, // == data_shards → the first recovery shard
+            ..hdr()
+        };
+        assert_eq!(parity.frame_wide_shard(4), None);
+        let slice_parity = PacketHeader {
+            shard_index: 3,
+            ..slice_final
+        };
+        assert_eq!(slice_parity.frame_wide_shard(4), None);
+    }
+}

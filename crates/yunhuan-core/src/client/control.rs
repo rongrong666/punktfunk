@@ -14,6 +14,10 @@ pub(crate) enum CtrlRequest {
     /// invalidation range so an RFI-capable host re-references a known-good picture instead of
     /// forcing a full IDR. See [`RfiRequest`].
     Rfi(RfiRequest),
+    /// NACK retransmit: a frame's tail arrived but 1–=8 data shards are still missing after
+    /// FEC — ask the host to resend exactly those shards from its retained wires. Sent by the
+    /// data pump, gated on the link RTT being shorter than a frame period.
+    Nack(crate::quic::NackRequest),
     Loss(LossReport),
     /// Adaptive bitrate: ask the host to re-target its encoder (kbps). Sent by the pump's
     /// [`BitrateController`] when the user's bitrate setting is Automatic.

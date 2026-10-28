@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::fec::ErasureCoder;
 use crate::session::{Frame, FramePart};
 use crate::stats::StatsCounters;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use zerocopy::FromBytes;
 
 /// How far behind the newest frame's capture pts an INCOMPLETE frame may sit before it is
@@ -40,6 +40,11 @@ const PARTIAL_WINDOW_NS: u64 = 30_000_000;
 /// emitted one. Must cover at least [`HARD_LOSS_WINDOW`]: stragglers can trickle in later than the
 /// loss verdict.
 const REORDER_WINDOW: u32 = 64;
+
+/// How many recent frames the NACK dedup remembers ([`maybe_nack`]): one retransmit request per
+/// frame, ever. Sized with [`REORDER_WINDOW`] — a frame older than that is abandoned anyway, so
+/// forgetting it can never resurrect a request for a frame the window would still accept.
+const NACK_DEDUP_WINDOW: usize = 64;
 
 // ---------------------------------------------------------------------------
 // Client side: reassembly + FEC recovery
@@ -262,6 +267,12 @@ pub struct Reassembler {
     /// Sum of in-flight `FrameBuf::buf` bytes PLUS per-block [`BlockState`] cost across both
     /// windows (see [`IN_FLIGHT_BUF_FACTOR`] and [`block_state_bytes`]).
     in_flight_bytes: usize,
+    /// NACK candidates awaiting pickup by the pump ([`Reassembler::take_nacks`]) — frames whose
+    /// totals are pinned but which still lack 1–=[`crate::packet::NACK_MAX_SHARDS`] data shards.
+    pending_nacks: Vec<crate::packet::NackRequest>,
+    /// Frame indexes already NACKed (one request per frame), FIFO-pruned to
+    /// [`NACK_DEDUP_WINDOW`].
+    nacked: VecDeque<u32>,
 }
 
 impl Reassembler {
@@ -275,6 +286,8 @@ impl Reassembler {
             probe: ReassemblyWindow::default(),
             recovery_pool: Vec::new(),
             in_flight_bytes: 0,
+            pending_nacks: Vec::new(),
+            nacked: VecDeque::new(),
         }
     }
 
@@ -294,6 +307,14 @@ impl Reassembler {
     /// Take the newest aged-out partial frame, if one is pending (see `set_deliver_partial`).
     pub fn take_partial(&mut self) -> Option<Frame> {
         self.pending_partial.take()
+    }
+
+    /// Drain the NACK candidates produced since the last call (see [`maybe_nack`]) — at most
+    /// one per frame, video window only. The pump gates them on the link RTT before putting
+    /// them on the control stream, but drains unconditionally so a gated-off session's queue
+    /// can't grow.
+    pub fn take_nacks(&mut self) -> Vec<crate::packet::NackRequest> {
+        std::mem::take(&mut self.pending_nacks)
     }
 
     /// Ingest one (already-decrypted) packet. Returns the access unit when its last
@@ -331,8 +352,13 @@ impl Reassembler {
             probe,
             recovery_pool,
             in_flight_bytes,
+            pending_nacks,
+            nacked,
         } = self;
         let deliver_parts = *deliver_parts;
+        // NACK retransmits stay off for sessions that deliver early (parts / partial): those
+        // hand the consumer a prefix of the frame, and resent shards would land behind it.
+        let nack_enabled = !deliver_parts && !*deliver_partial;
         let lim = *limits;
         let shard_bytes = hdr.shard_bytes as usize;
         let data_shards = hdr.data_shards as usize;
@@ -496,6 +522,9 @@ impl Reassembler {
             StatsCounters::add(&stats.media_bytes_received, shard_bytes as u64);
         }
         let win = if is_probe { probe } else { video };
+        // First packet of a frame this window has never seen — the signal that every OLDER
+        // frame's send burst has ended, used below to judge those frames for a NACK.
+        let new_video_frame = !is_probe && !win.frames.contains_key(&hdr.frame_index);
         win.advance_window(
             hdr.frame_index,
             hdr.pts_ns,
@@ -530,6 +559,33 @@ impl Reassembler {
         if win.is_stale(hdr.frame_index, hdr.pts_ns) {
             drop(stats);
             return Ok(None);
+        }
+
+        // NACK trigger (older frames): a NEW frame's first packet means every older frame's
+        // send burst is over — shards still missing from an older, totals-pinned frame are
+        // genuinely lost, not merely in flight. Judge each such frame once (dedup inside).
+        // Frames NEWER than this packet (reorder put their packets ahead of it) are excluded:
+        // they may still be mid-burst, and judging one now could burn its one NACK on shards
+        // the sender hasn't finished transmitting.
+        if new_video_frame {
+            for (&idx, f) in win.frames.iter() {
+                let behind = hdr.frame_index.wrapping_sub(idx);
+                if behind == 0 || behind > u32::MAX / 2 {
+                    continue; // same frame, or a newer one (wrap-aware)
+                }
+                maybe_nack(
+                    idx,
+                    &f.blocks,
+                    f.block_count,
+                    f.frame_bytes,
+                    f.shard_bytes,
+                    f.user_flags,
+                    lim.max_data_shards,
+                    nack_enabled,
+                    nacked,
+                    pending_nacks,
+                );
+            }
         }
 
         // How many shards of frame buffer THIS packet proves the frame needs. A sentinel carries
@@ -720,9 +776,17 @@ impl Reassembler {
             user_flags: frame_user_flags,
             next_part_block,
             delivered_shards,
+            shard_bytes: frame_shard_bytes,
+            frame_bytes: frame_total,
             ..
         } = frame;
         let (frame_pts_ns, frame_user_flags) = (*frame_pts_ns, *frame_user_flags);
+        // NACK trigger bookkeeping: set when THIS packet resolves the frame's LAST block —
+        // with the data-first wire order that means the frame's whole burst has had its chance
+        // (its parity tail comes after the final block's data), so a shard still missing
+        // afterwards is genuinely lost, not merely in flight. Judging mid-burst resolutions
+        // instead would NACK shards the sender hasn't even finished transmitting.
+        let mut last_block_resolved = false;
 
         // First packet of a block sizes its state; `data_shards` is already pinned by the
         // derived geometry above, but `recovery_shards` is per-block wire input (adaptive FEC
@@ -848,6 +912,8 @@ impl Reassembler {
                 }
             }
             block.done = true;
+            last_block_resolved =
+                *frame_block_count != 0 && block_idx + 1 == *frame_block_count;
             match outcome {
                 Ok(()) => {
                     // With in-order delivery `missing` is exactly the block's lost shards; under
@@ -945,10 +1011,25 @@ impl Reassembler {
                 }));
             }
         }
+        // NACK trigger (THIS frame): the final block just resolved (its FEC had its chance)
+        // and the frame is still incomplete — if only a few data shards are missing, ask the
+        // host for them now instead of waiting out the 120 ms loss window (dedup inside).
+        if !is_probe && last_block_resolved {
+            maybe_nack(
+                hdr.frame_index,
+                blocks,
+                block_count,
+                *frame_total,
+                *frame_shard_bytes,
+                frame_user_flags,
+                lim.max_data_shards,
+                nack_enabled,
+                nacked,
+                pending_nacks,
+            );
+        }
         Ok(None)
     }
-
-    /// Drop all in-flight state — every partially-assembled frame and the completed/abandoned
     /// index memory, in both index spaces — as if the session just started. Used by the client's
     /// backlog flush ([`Session::flush_backlog`](crate::session::Session::flush_backlog)): after
     /// the socket backlog is discarded wholesale, the partial frames here can never complete
@@ -964,6 +1045,11 @@ impl Reassembler {
         // it survives `flush_backlog` and gets handed up as the first "frame" after the
         // jump-to-live, exactly the stale content the flush existed to discard.
         self.pending_partial = None;
+        // Same for NACK state: pending requests name frames whose remaining shards were just
+        // thrown away (a resend would resurrect nothing useful), and the dedup memory must not
+        // suppress a request for a FRESH frame that reuses an index after the wrap.
+        self.pending_nacks.clear();
+        self.nacked.clear();
     }
 
     /// Test-only: the current in-flight frame-buffer byte commitment (see
@@ -993,6 +1079,122 @@ fn reconstructed_shards(blocks: &HashMap<u16, BlockState>, max_data_shards: usiz
         }
     }
     v
+}
+
+/// The frame-wide data shards an incomplete, totals-pinned frame is still missing — the
+/// candidate set for a NACK. Covers both wire shapes: known blocks' unreceived shards (a block
+/// FEC resolved counts COMPLETE even though its `have_data` keeps the parity-restored holes —
+/// a resend of those would only ever be a late duplicate), and ranges no block ever arrived
+/// for — whole missing blocks under uniform geometry, coverage gaps between a slice-streamed
+/// frame's variable-size blocks. `None` when a block FAILED reconstruction: the frame can never
+/// complete, so a resend is wasted — it ages out and the classic recovery path takes it.
+fn missing_data_shards(
+    blocks: &HashMap<u16, BlockState>,
+    block_count: usize,
+    frame_bytes: usize,
+    shard_bytes: usize,
+    user_flags: u32,
+    max_data_shards: usize,
+) -> Option<Vec<u32>> {
+    for b in blocks.values() {
+        if b.done && !b.reconstructed && b.data_received < b.data_shards {
+            return None;
+        }
+    }
+    let total_data = frame_bytes.div_ceil(shard_bytes).max(1);
+    let mut missing = Vec::new();
+    if user_flags & USER_FLAG_SLICE_STREAM == 0 {
+        for bi in 0..block_count {
+            match blocks.get(&(bi as u16)) {
+                // Resolved (with or without parity) — complete by definition.
+                Some(b) if b.done => {}
+                Some(b) => {
+                    for (i, have) in b.have_data.iter().enumerate() {
+                        if !have {
+                            missing.push((b.base_shard + i) as u32);
+                        }
+                    }
+                }
+                // Never seen: the whole uniform block range is missing.
+                None => {
+                    let base = bi * max_data_shards;
+                    let k = if bi + 1 == block_count {
+                        total_data.saturating_sub(base)
+                    } else {
+                        max_data_shards
+                    };
+                    missing.extend((base..base + k).map(|s| s as u32));
+                }
+            }
+        }
+    } else {
+        // Slice-streamed frames tile variable-size blocks contiguously in shard units, so the
+        // missing set is the coverage complement over [0, total_data): gaps between arrived
+        // blocks plus the unreceived shards of incomplete ones.
+        let mut by_base: Vec<&BlockState> = blocks.values().collect();
+        by_base.sort_by_key(|b| b.base_shard);
+        let mut cursor = 0usize;
+        for b in by_base {
+            missing.extend((cursor..b.base_shard.min(total_data)).map(|s| s as u32));
+            if !b.done {
+                for (i, have) in b.have_data.iter().enumerate() {
+                    if !have {
+                        missing.push((b.base_shard + i) as u32);
+                    }
+                }
+            }
+            cursor = cursor.max(b.base_shard + b.data_shards);
+        }
+        missing.extend((cursor..total_data).map(|s| s as u32));
+    }
+    Some(missing)
+}
+
+/// Judge one incomplete frame for a NACK candidate: emit a [`crate::packet::NackRequest`] when
+/// its totals are pinned, the session didn't opt into parts/partial delivery (`enabled`), it
+/// wasn't already requested, and 1–=[`crate::packet::NACK_MAX_SHARDS`] data shards are missing.
+/// One request per frame — the dedup window bounds retransmit amplification, and the host
+/// rate-limits on top.
+#[allow(clippy::too_many_arguments)]
+fn maybe_nack(
+    frame_index: u32,
+    blocks: &HashMap<u16, BlockState>,
+    block_count: usize,
+    frame_bytes: usize,
+    shard_bytes: usize,
+    user_flags: u32,
+    max_data_shards: usize,
+    enabled: bool,
+    nacked: &mut VecDeque<u32>,
+    pending: &mut Vec<crate::packet::NackRequest>,
+) {
+    if !enabled || block_count == 0 || nacked.contains(&frame_index) {
+        return;
+    }
+    let Some(missing) = missing_data_shards(
+        blocks,
+        block_count,
+        frame_bytes,
+        shard_bytes,
+        user_flags,
+        max_data_shards,
+    ) else {
+        return;
+    };
+    if missing.is_empty() || missing.len() > crate::packet::NACK_MAX_SHARDS {
+        return;
+    }
+    let mut shards = [0u32; crate::packet::NACK_MAX_SHARDS];
+    shards[..missing.len()].copy_from_slice(&missing);
+    pending.push(crate::packet::NackRequest {
+        frame_index,
+        count: missing.len() as u8,
+        shards,
+    });
+    nacked.push_back(frame_index);
+    while nacked.len() > NACK_DEDUP_WINDOW {
+        nacked.pop_front();
+    }
 }
 
 impl ReassemblyWindow {
@@ -1136,5 +1338,370 @@ mod reset_tests {
             r.take_partial().is_none(),
             "a pre-flush partial must not survive reset()"
         );
+    }
+}
+
+#[cfg(test)]
+mod nack_tests {
+    use super::*;
+    use crate::config::{FecConfig, FecScheme, ProtocolPhase, Role};
+    use crate::crypto::SessionKey;
+    use zerocopy::IntoBytes;
+
+    /// Host-side packet factory sharing one Packetizer per test (its internal counters make
+    /// the wire shape realistic); frame indexes are always explicit so a test can reuse an
+    /// index across a `reset()`.
+    struct Harness {
+        p: Packetizer,
+        coder: Box<dyn ErasureCoder>,
+    }
+
+    fn config(fec_percent: u8) -> Config {
+        Config {
+            role: Role::Host,
+            phase: ProtocolPhase::P2Punktfunk,
+            fec: FecConfig {
+                scheme: FecScheme::Gf16,
+                fec_percent,
+                max_data_per_block: 4,
+            },
+            shard_payload: 64,
+            max_frame_bytes: 4096,
+            encrypt: false,
+            key: SessionKey::Aes128Gcm([7u8; 16]),
+            salt: [1, 2, 3, 4],
+            loopback_drop_period: 0,
+        }
+    }
+
+    impl Harness {
+        fn new(fec_percent: u8) -> Harness {
+            let c = config(fec_percent);
+            Harness {
+                p: Packetizer::new(&c),
+                coder: crate::fec::coder_for(c.fec.scheme),
+            }
+        }
+
+        /// Packetize one whole AU with an explicit frame index, collecting the wire packets.
+        fn frame(&mut self, idx: u32, data: &[u8], flags: u32) -> Vec<Vec<u8>> {
+            let mut pkts = Vec::new();
+            self.p
+                .packetize_each(data, 1_000 * (idx as u64 + 1), flags, Some(idx), self.coder.as_ref(), |hdr, body| {
+                    pkts.push([hdr.as_bytes(), body].concat());
+                    Ok(())
+                })
+                .unwrap();
+            pkts
+        }
+
+        /// Stream an AU in encoder chunks, one returned batch per seal call (chunk batches,
+        /// then the final block's batch). `slice` sets USER_FLAG_SLICE_STREAM.
+        fn streamed(&mut self, idx: u32, chunks: &[&[u8]], slice: bool) -> Vec<Vec<Vec<u8>>> {
+            let flags = if slice {
+                crate::packet::USER_FLAG_SLICE_STREAM
+            } else {
+                0
+            };
+            let mut au = self
+                .p
+                .begin_streamed(1_000 * (idx as u64 + 1), flags, Some(idx));
+            let mut batches = Vec::new();
+            for c in chunks {
+                let mut pkts = Vec::new();
+                self.p
+                    .push_streamed(&mut au, c, true, self.coder.as_ref(), |hdr, body| {
+                        pkts.push([hdr.as_bytes(), body].concat());
+                        Ok(())
+                    })
+                    .unwrap();
+                batches.push(pkts);
+            }
+            let mut pkts = Vec::new();
+            self.p
+                .finish_streamed(au, self.coder.as_ref(), |hdr, body| {
+                    pkts.push([hdr.as_bytes(), body].concat());
+                    Ok(())
+                })
+                .unwrap();
+            batches.push(pkts);
+            batches
+        }
+    }
+
+    fn limits() -> ReassemblerLimits {
+        ReassemblerLimits {
+            min_shard_bytes: 64,
+            max_shard_bytes: 64,
+            max_data_shards: 4,
+            max_total_shards: 8,
+            max_frame_bytes: 4096,
+        }
+    }
+
+    fn push_all<P: AsRef<[u8]>>(r: &mut Reassembler, pkts: &[P], stats: &StatsCounters) {
+        let coder = crate::fec::coder_for(FecScheme::Gf16);
+        for p in pkts {
+            r.push(p.as_ref(), coder.as_ref(), stats).unwrap();
+        }
+    }
+
+    /// A frame's tail arrived with one data shard missing; the first packet of the next frame
+    /// (its send burst is over) produces exactly one NACK naming that shard.
+    #[test]
+    fn single_missing_shard_nacks_when_the_next_frame_arrives() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        // Frame 0: one 4-shard block, no parity — shard 3 never arrives.
+        let f0 = h.frame(0, &vec![0xAA; 4 * 64], 0);
+        assert_eq!(f0.len(), 4);
+        push_all(&mut r, &f0[..3], &stats);
+        assert!(
+            r.take_nacks().is_empty(),
+            "no verdict while the frame's own burst may still be in flight"
+        );
+        let f1 = h.frame(1, &[0xBB; 64], 0);
+        push_all(&mut r, &f1[..1], &stats);
+        let nacks = r.take_nacks();
+        assert_eq!(nacks.len(), 1);
+        assert_eq!(nacks[0].frame_index, 0);
+        assert_eq!(nacks[0].count, 1);
+        assert_eq!(nacks[0].shards[0], 3);
+    }
+
+    /// Missing shards in TWO blocks of one frame ride the same request, as frame-wide indexes.
+    #[test]
+    fn missing_shards_across_blocks_share_one_nack() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        // Frame 0: two 4-shard blocks; shard 1 (block 0) and shard 5 (block 1) lost.
+        let f0 = h.frame(0, &vec![0xAA; 8 * 64], 0);
+        assert_eq!(f0.len(), 8);
+        let keep: Vec<&Vec<u8>> = f0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (i != 1 && i != 5).then_some(p))
+            .collect();
+        push_all(&mut r, &keep[..4], &stats); // block 0 (short shard 1)
+        push_all(&mut r, &keep[4..], &stats); // block 1 (short shard 5)
+        let f1 = h.frame(1, &[0xBB; 64], 0);
+        push_all(&mut r, &f1[..1], &stats);
+        let nacks = r.take_nacks();
+        assert_eq!(nacks.len(), 1);
+        assert_eq!(nacks[0].count, 2);
+        assert_eq!(&nacks[0].shards[..2], &[1, 5]);
+    }
+
+    /// A block FEC already resolved counts COMPLETE — its parity-restored holes must not be
+    /// re-requested (a resend of them can only ever be a late duplicate).
+    #[test]
+    fn fec_resolved_shards_are_not_renacked() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(50); // 2 parity shards per 4-shard block
+        let mut r = Reassembler::new(limits());
+        // Frame 0: block 0 loses shard 2 (recovered from parity); block 1 loses shards 5,6,7 —
+        // beyond its parity, so they stay missing. Wire order: 8 data, then 4 parity.
+        let f0 = h.frame(0, &vec![0xAA; 8 * 64], 0);
+        assert_eq!(f0.len(), 12);
+        let keep = [
+            &f0[0], &f0[1], &f0[3], &f0[4], // data: block 0 minus shard 2, block 1 shard 4 only
+            &f0[8], &f0[9], &f0[10], &f0[11], // all parity
+        ];
+        push_all(&mut r, &keep, &stats);
+        let f1 = h.frame(1, &[0xBB; 64], 0);
+        push_all(&mut r, &f1[..1], &stats);
+        let nacks = r.take_nacks();
+        assert_eq!(nacks.len(), 1);
+        assert_eq!(nacks[0].count, 3);
+        assert_eq!(&nacks[0].shards[..3], &[5, 6, 7]);
+    }
+
+    /// More missing than one request can carry — the loss is beyond a resend's job; the
+    /// classic loss-window/RFI/keyframe path takes it, silently from NACK's side.
+    #[test]
+    fn more_than_eight_missing_shards_never_nacks() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        // Frame 0: three 4-shard blocks; only the last three shards arrive — 9 missing.
+        let f0 = h.frame(0, &vec![0xAA; 12 * 64], 0);
+        assert_eq!(f0.len(), 12);
+        push_all(&mut r, &f0[9..], &stats);
+        let f1 = h.frame(1, &[0xBB; 64], 0);
+        push_all(&mut r, &f1[..1], &stats);
+        assert!(r.take_nacks().is_empty());
+    }
+
+    /// A streamed AU whose final block (the totals) never arrived is UNPINNED: its missing
+    /// shards can't be named against a geometry the frame hasn't proven — no request.
+    #[test]
+    fn an_unpinned_streamed_frame_never_nacks() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        // One legacy sentinel block (full-K, block_count == 0), shard 1 dropped; no finish.
+        let mut au = h.p.begin_streamed(1_000, 0, Some(0));
+        let mut pkts = Vec::new();
+        h.p.push_streamed(&mut au, &vec![0xCC; 512], true, h.coder.as_ref(), |hdr, body| {
+            pkts.push([hdr.as_bytes(), body].concat());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pkts.len(), 4);
+        push_all(&mut r, &pkts[..1], &stats);
+        push_all(&mut r, &pkts[2..], &stats);
+        let f1 = h.frame(1, &[0xBB; 64], 0);
+        push_all(&mut r, &f1[..1], &stats);
+        assert!(r.take_nacks().is_empty());
+    }
+
+    /// Slice-streamed AU: a whole middle block never arrived. Its shard range is named from
+    /// the coverage gap between the arrived blocks — the missing computation's slice half.
+    #[test]
+    fn a_slice_stream_gap_is_named_from_coverage() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        // 16 shards in 4-shard blocks (max_data_per_block): chunk 1 flushes block 0 (base 0),
+        // chunk 2 flushes blocks 1 and 2 (bases 4, 8), the finish seals the final block (k=4,
+        // base 12, block_count 4). Flushing is the `pending > block_bytes` ceiling — with
+        // max_data below MIN_STREAM_BLOCK_SHARDS a slice boundary alone never cuts a block.
+        let chunk = vec![0xCC; 512];
+        let batches = h.streamed(0, &[&chunk, &chunk], true);
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].len(), 4); // block 0 (base 0)
+        assert_eq!(batches[1].len(), 8); // blocks 1,2 (bases 4, 8)
+        assert_eq!(batches[2].len(), 4); // final block (base 12)
+        // Block 1 (frame-wide shards 4..8) is lost wholesale.
+        push_all(&mut r, &batches[0], &stats);
+        push_all(&mut r, &batches[1][4..], &stats);
+        push_all(&mut r, &batches[2], &stats);
+        // The final block's last packet resolves it; the missing verdict then names exactly
+        // the unseen block's range — nothing more (the final block's own shards had arrived).
+        let nacks = r.take_nacks();
+        assert_eq!(nacks.len(), 1, "exactly one request for the frame");
+        assert_eq!(nacks[0].count, 4);
+        assert_eq!(&nacks[0].shards[..4], &[4, 5, 6, 7]);
+    }
+
+    /// A HEALTHY multi-block frame must never NACK mid-burst: block 0 resolving while
+    /// block 1's data is still being transmitted is not a loss verdict — only the final
+    /// block's resolution (or the next frame's arrival) is.
+    #[test]
+    fn a_healthy_in_flight_frame_never_nacks_mid_burst() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        let f0 = h.frame(0, &vec![0xAA; 8 * 64], 0);
+        assert_eq!(f0.len(), 8); // two 4-shard blocks, data-first wire order
+        push_all(&mut r, &f0[..4], &stats); // block 0 resolves here — mid-burst
+        assert!(
+            r.take_nacks().is_empty(),
+            "an early block resolving says nothing about shards still being sent"
+        );
+        push_all(&mut r, &f0[4..], &stats); // the frame completes
+        assert!(r.take_nacks().is_empty());
+    }
+
+    /// Cross-frame reorder: a packet of frame 6 arriving while frame 7 is mid-burst must
+    /// judge only frames OLDER than 6 — frame 7's remaining shards may still be transmitting,
+    /// and judging it now would burn its one NACK. A genuinely older frame's loss is still
+    /// reported.
+    #[test]
+    fn a_newer_mid_burst_frame_is_not_judged_on_an_older_packets_arrival() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        // Frame 5 (one 4-shard block): shard 3 genuinely lost (its burst is over).
+        let f5 = h.frame(5, &vec![0xAA; 4 * 64], 0);
+        push_all(&mut r, &f5[..3], &stats);
+        // Frame 7 (two 4-shard blocks): only block 0 sent so far — mid-burst.
+        let f7 = h.frame(7, &vec![0xCC; 8 * 64], 0);
+        push_all(&mut r, &f7[..4], &stats);
+        // Reorder: frame 6's first packet arrives now. The scan must skip frame 7 (newer)
+        // and judge only frame 5.
+        let f6 = h.frame(6, &vec![0xBB; 8 * 64], 0);
+        push_all(&mut r, &f6[..1], &stats);
+        let nacks = r.take_nacks();
+        assert_eq!(nacks.len(), 1, "only the genuinely-old frame is judged");
+        assert_eq!(nacks[0].frame_index, 5);
+        assert_eq!(nacks[0].count, 1);
+        assert_eq!(nacks[0].shards[0], 3);
+        // Frame 7 completes normally — its "missing" shards were merely mid-burst, and its
+        // one NACK was never burned on them.
+        push_all(&mut r, &f6[1..], &stats);
+        push_all(&mut r, &f7[4..], &stats);
+        let f8 = h.frame(8, &[0xDD; 64], 0);
+        push_all(&mut r, &f8[..1], &stats);
+        assert!(
+            r.take_nacks().is_empty(),
+            "the newer frame must never have been NACKed"
+        );
+    }
+
+    /// One request per frame, ever: re-judging the same incomplete frame on the next frame's
+    /// arrival is a dedup hit, not a second resend. `reset()` clears both the pending queue
+    /// and the dedup memory.
+    #[test]
+    fn a_frame_nacks_once_and_reset_clears_the_memory() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        let f0 = h.frame(0, &vec![0xAA; 4 * 64], 0);
+        push_all(&mut r, &f0[..3], &stats);
+        let f1 = h.frame(1, &[0xBB; 64], 0);
+        push_all(&mut r, &f1[..1], &stats);
+        assert_eq!(r.take_nacks().len(), 1);
+        // Frame 2's arrival re-judges frame 0 — deduped.
+        let f2 = h.frame(2, &[0xCC; 64], 0);
+        push_all(&mut r, &f2[..1], &stats);
+        assert!(r.take_nacks().is_empty(), "one request per frame");
+        // A backlog flush discards the past wholesale — pending candidates AND the dedup.
+        r.reset();
+        assert!(r.take_nacks().is_empty());
+        // The same loss pattern under the same (reused) indexes NACKs again.
+        push_all(&mut r, &f0[..3], &stats);
+        push_all(&mut r, &f1[..1], &stats);
+        assert_eq!(r.take_nacks().len(), 1, "reset clears the dedup memory");
+    }
+
+    /// Sessions that deliver early (slice parts / chunk-aligned partials) never NACK — resent
+    /// shards would land behind the prefix the consumer already holds.
+    #[test]
+    fn parts_and_partial_sessions_stay_silent() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        for (parts, partial) in [(true, false), (false, true)] {
+            let mut r = Reassembler::new(limits());
+            r.set_deliver_parts(parts);
+            r.set_deliver_partial(partial);
+            let f0 = h.frame(0, &vec![0xAA; 4 * 64], 0);
+            push_all(&mut r, &f0[..3], &stats);
+            let f1 = h.frame(1, &[0xBB; 64], 0);
+            push_all(&mut r, &f1[..1], &stats);
+            assert!(
+                r.take_nacks().is_empty(),
+                "parts={parts} partial={partial} must not NACK"
+            );
+        }
+    }
+
+    /// Probe filler reassembles in its own window and is measured byte-wise by the speed
+    /// test — it must never produce a video NACK.
+    #[test]
+    fn probe_frames_never_nack() {
+        let stats = StatsCounters::default();
+        let mut h = Harness::new(0);
+        let mut r = Reassembler::new(limits());
+        let p0 = h.frame(0, &vec![0xAA; 4 * 64], crate::packet::FLAG_PROBE as u32);
+        push_all(&mut r, &p0[..3], &stats);
+        let p1 = h.frame(1, &[0xBB; 64], crate::packet::FLAG_PROBE as u32);
+        push_all(&mut r, &p1[..1], &stats);
+        // …and a newer VIDEO frame's scan covers only the video window.
+        let f2 = h.frame(2, &[0xCC; 64], 0);
+        push_all(&mut r, &f2[..1], &stats);
+        assert!(r.take_nacks().is_empty());
     }
 }
