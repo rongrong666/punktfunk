@@ -461,6 +461,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'lo
         // the dial — its connect runs on a pool thread, so a parked one costs a thread, not a
         // stuck UI. Wire a flag through here if that ever stops being true.
         None,
+        // Paced delivery is not exposed to the Android settings UI in this branch.
+        None,
     ) {
         Ok(client) => {
             let handle = SessionHandle {
