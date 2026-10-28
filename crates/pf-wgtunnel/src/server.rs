@@ -616,4 +616,19 @@ mod tests {
         assert_eq!(parse_register_list(" , ,").unwrap().len(), 0);
         assert!(parse_register_list("101.132.74.90:21999, not an addr").is_err());
     }
+
+    /// parse_register_list: a `host:port` entry is resolved via DNS at startup
+    /// (`localhost` needs no network); a name that cannot resolve fails the whole
+    /// list with a clear error, exactly like a malformed IP does.
+    #[test]
+    fn register_list_resolves_dns_names() {
+        let local = parse_register_list("localhost:21999").unwrap();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].port(), 21999);
+        assert!(local[0].ip().is_loopback());
+        let mixed = parse_register_list("localhost:21999, 101.132.74.90:21998").unwrap();
+        assert_eq!(mixed.len(), 2);
+        assert!(parse_register_list("no-such-host.invalid:21999").is_err());
+        assert!(parse_register_list("localhost:not-a-port").is_err());
+    }
 }

@@ -1400,7 +1400,7 @@ mod session_main {
                     dial_addr,
                     dial_port,
                     pin,
-                    wg_mode.then_some((addr, port)),
+                    wg_mode.then_some((record_addr, record_port)),
                     identity,
                     launch,
                     gamepad,

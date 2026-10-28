@@ -29,10 +29,8 @@ const KIND_QUIC: u8 = 0;
 const KIND_DATA: u8 = 1;
 
 /// A live handle that moves a running client relay's upstream. Read by the
-/// relay's 250 ms timer tick; a change re-`connect`s the WG socket (UDP connect
-/// swaps the default peer — in-flight packets of that instant may land on
-/// either side, both being the same WG host end, once directly and once via the
-/// relay, so the race is benign).
+/// relay's 250 ms timer tick; a change re-`connect`s the WG socket and starts a
+/// fresh handshake so a stateful relay can bind the new path.
 #[derive(Clone)]
 pub struct RetargetHandle {
     inner: Arc<Mutex<SocketAddr>>,
@@ -59,9 +57,8 @@ pub struct ClientConfig {
     /// Public server address (host gate).
     pub server: SocketAddr,
     /// Live upstream-retarget handle (the relay-fallback switch): the timer
-    /// thread applies a changed value with a plain re-`connect` of the WG
-    /// socket — WG roams by key, not by address, so the established tunnel
-    /// survives the move (the same host gate answers through the relay).
+    /// thread applies a changed value by re-`connect`ing the WG socket and
+    /// initiating a fresh handshake through the new path.
     /// `None` = fixed upstream.
     pub retarget: Option<RetargetHandle>,
     /// This client's static private key.
@@ -305,9 +302,9 @@ fn run_client_impl(cfg: ClientConfig, stop: Option<Arc<AtomicBool>>) -> io::Resu
         if shared.stopped() {
             return Ok(());
         }
-        // Relay-fallback switch: the owner pointed the tunnel elsewhere (a
-        // relay host). Re-connect the WG socket; the tunnel's keys carry the
-        // session across, so no re-handshake is owed.
+        // Relay-fallback switch: the owner pointed the tunnel elsewhere. A relay opens a
+        // flow only for a handshake initiation, so moving the UDP peer alone strands the
+        // session: always introduce the tunnel to its host again through the new path.
         if let Some(h) = &shared.retarget {
             let want = h.get();
             if want != applied_server {
@@ -317,6 +314,13 @@ fn run_client_impl(cfg: ClientConfig, stop: Option<Arc<AtomicBool>>) -> io::Resu
                             "[wgtunnel-client] upstream {applied_server} → {want} (retargeted)"
                         );
                         applied_server = want;
+                        let mut dst = [0u8; 2048];
+                        if let TunnResult::WriteToNetwork(pkt) =
+                            shared.tunn.format_handshake_initiation(&mut dst, true)
+                        {
+                            let v = pkt.to_vec();
+                            let _ = send_wg(&shared, &v);
+                        }
                     }
                     Err(e) => eprintln!("[wgtunnel-client] retarget to {want}: {e}"),
                 }
@@ -344,5 +348,52 @@ mod tests {
         assert_eq!(h.get(), b);
         // A clone sees the same value (the relay and the session hold copies).
         assert_eq!(h.clone().get(), b);
+    }
+
+    #[test]
+    fn retarget_starts_a_fresh_handshake_on_new_upstream() {
+        let direct = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        direct
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        relay
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let direct_addr = direct.local_addr().unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        let retarget = RetargetHandle::new(direct_addr);
+        let server_secret = X25519SecretKey::new();
+        let cfg = ClientConfig {
+            server: direct_addr,
+            retarget: Some(retarget.clone()),
+            private_key: X25519SecretKey::new(),
+            server_public: server_secret.public_key(),
+            listen_quic: (Ipv4Addr::LOCALHOST, 0).into(),
+            listen_data: (Ipv4Addr::LOCALHOST, 0).into(),
+            quic_target_port: 9777,
+            data_target_port: 9778,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker = thread::spawn(move || run_client_stoppable(cfg, worker_stop).unwrap());
+
+        let mut buf = [0u8; 2048];
+        let (n, _) = direct.recv_from(&mut buf).unwrap();
+        assert!(crate::relay::is_wg_handshake_initiation(&buf[..n]));
+
+        retarget.set(relay_addr);
+        let (n, _) = relay
+            .recv_from(&mut buf)
+            .expect("retarget must send a fresh WG handshake to the relay");
+        assert!(crate::relay::is_wg_handshake_initiation(&buf[..n]));
+
+        retarget.set(direct_addr);
+        let returned = direct.recv_from(&mut buf);
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+
+        let (n, _) = returned.expect("switching back must re-handshake with the direct host");
+        assert!(crate::relay::is_wg_handshake_initiation(&buf[..n]));
     }
 }
