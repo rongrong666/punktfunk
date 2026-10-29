@@ -99,6 +99,10 @@ pub(crate) struct WorkerArgs {
     /// The live clock offset (see [`NativeClient::clock_offset`]): the worker seeds it with the
     /// connect-time estimate; the control task's mid-stream re-syncs update it.
     pub(crate) clock_offset: Arc<AtomicI64>,
+    /// The live link-RTT estimate (ns) — seeded from the connect-time skew handshake,
+    /// refreshed by the control task's mid-stream re-syncs. Shared with the stats path
+    /// ([`NativeClient::link_rtt_ns`]); 0 = no estimate yet (an old host).
+    pub(crate) link_rtt_ns: Arc<AtomicU64>,
     /// Decode-stage latency samples from the embedder (see [`NativeClient::decode_lat`]): the pump
     /// drains a window mean into the adaptive-bitrate controller's decode signal.
     pub(crate) decode_lat: Arc<Mutex<DecodeLatAcc>>,

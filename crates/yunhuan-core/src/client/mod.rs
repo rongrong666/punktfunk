@@ -363,6 +363,10 @@ pub struct NativeClient {
     /// the pump's first no-op clock flush). Shared with the pump and, via
     /// [`clock_offset_shared`](Self::clock_offset_shared), with embedder latency-math threads.
     clock_offset: Arc<AtomicI64>,
+    /// The live link-RTT estimate (ns) — the pump seeds it from the connect-time skew
+    /// handshake, the control task refreshes it on every applied re-sync. Read by the
+    /// stats path via [`link_rtt_ns`](Self::link_rtt_ns); 0 = no estimate yet.
+    link_rtt_ns: Arc<AtomicU64>,
     /// The video plane's live end-to-end latency in ns — `displayed + clock_offset − pts`, the
     /// figure the presenter already computes per frame (with a TRUE on-glass stamp where
     /// `VK_KHR_present_wait` is available, and the submit instant otherwise). `0` = nothing
@@ -895,6 +899,7 @@ impl NativeClient {
         let mic_stats = Arc::new(MicUplinkCounters::default());
         let hot_tids = Arc::new(Mutex::new(Vec::new()));
         let clock_offset = Arc::new(AtomicI64::new(0));
+        let link_rtt_ns = Arc::new(AtomicU64::new(0));
         let video_e2e_ns = Arc::new(AtomicU64::new(0));
         let audio_av_offset_ms = Arc::new(AtomicI64::new(0));
         let audio_buffer_ms = Arc::new(AtomicU32::new(0));
@@ -920,6 +925,7 @@ impl NativeClient {
         let mic_stats_w = mic_stats.clone();
         let hot_tids_w = hot_tids.clone();
         let clock_offset_w = clock_offset.clone();
+        let link_rtt_ns_w = link_rtt_ns.clone();
         let decode_lat_w = decode_lat.clone();
         let live_bitrate_w = live_bitrate.clone();
         let pad_audio_caps_w = pad_audio_caps.clone();
@@ -1006,6 +1012,7 @@ impl NativeClient {
                     mic_stats: mic_stats_w,
                     hot_tids: hot_tids_w,
                     clock_offset: clock_offset_w,
+                    link_rtt_ns: link_rtt_ns_w,
                     decode_lat: decode_lat_w,
                     live_bitrate: live_bitrate_w,
                     access_grants: access_grants_w,
@@ -1090,6 +1097,7 @@ impl NativeClient {
             rfi: Mutex::new(RfiRecovery::default()),
             hot_tids,
             clock_offset,
+            link_rtt_ns,
             video_e2e_ns,
             audio_av_offset_ms,
             audio_buffer_ms,
@@ -1294,6 +1302,14 @@ impl NativeClient {
     /// trigger would rarely fire). Monotonic for the session; compare against the last observed value.
     pub fn frames_dropped(&self) -> u64 {
         self.frames_dropped.load(Ordering::Relaxed)
+    }
+
+    /// The live link-RTT estimate in ns (connect-time skew handshake, refreshed by every
+    /// mid-stream re-sync) — the "is the network itself slow" figure for stats surfaces,
+    /// unaffected by frame holds and re-anchors the way capture→glass e2e is. `0` = no
+    /// estimate yet (an old host that never answers the skew handshake).
+    pub fn link_rtt_ns(&self) -> u64 {
+        self.link_rtt_ns.load(Ordering::Relaxed)
     }
 
     /// Cumulative FEC shards the host→client reassembler recovered (a parity shard repaired a lost

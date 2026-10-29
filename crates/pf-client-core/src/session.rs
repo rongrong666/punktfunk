@@ -264,6 +264,10 @@ pub struct Stats {
     /// decoder's submission returning in ~0.1 ms is not "decoded"); software measures
     /// the synchronous CPU decode.
     pub decode_ms: f32,
+    /// The live link-RTT estimate (ms), from the connect-time skew handshake + mid-stream
+    /// re-syncs — the pure-network figure, unaffected by the frame holds/re-anchors that
+    /// inflate capture→glass e2e during a loss storm. `0` = no estimate yet.
+    pub rtt_ms: f32,
     /// Whether `decode_ms` OVERLAPS the presenter's `display` stage instead of tiling
     /// with it — true on the asynchronous native-Vulkan rung, false everywhere else.
     ///
@@ -1002,6 +1006,31 @@ fn pump(
     let connector = match dial() {
         Ok(c) => Arc::new(c),
         Err(e) => {
+            // A redial right after a transport switch races the OLD session's teardown on
+            // the host: when the close frame died in the loss storm that CAUSED the switch,
+            // the host holds the zombie session until its idle timeout and the fresh dial
+            // burns its whole budget. `relay.active` latches on any switch (probe or
+            // manual), so space out a few retries here before giving up — the zombie
+            // clears in seconds and the retry lands.
+            let mut last_err = e;
+            let mut retried: Option<Arc<NativeClient>> = None;
+            if params.relay.active.load(std::sync::atomic::Ordering::Relaxed) {
+                for attempt in 1..=2u8 {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    tracing::info!(attempt, "post-switch dial failed — retrying (the host's old session may still be tearing down)");
+                    match dial() {
+                        Ok(c) => {
+                            retried = Some(Arc::new(c));
+                            break;
+                        }
+                        Err(e2) => last_err = e2,
+                    }
+                }
+            }
+            let e = last_err;
+            if let Some(c) = retried {
+                c
+            } else {
             // Direct-dial failure fallback (relay_via known): move the WG tunnel's upstream
             // to the relay and try ONCE more per entry, IN LIST ORDER — the relays carry the
             // same host gate, so the handshake, keys and params are all reused verbatim.
@@ -1069,6 +1098,7 @@ fn pump(
                     fail(&last_err);
                     return;
                 }
+            }
             }
         }
     };
@@ -2048,6 +2078,7 @@ fn pump(
                 staged,
                 decode_ms: dec_p50 as f32 / 1000.0,
                 decode_overlaps_display: decode_overlaps,
+                rtt_ms: connector.link_rtt_ns() as f32 / 1e6,
                 lost,
                 lost_pct: if lost > 0 {
                     lost as f32 * 100.0 / (frames_n + lost) as f32
