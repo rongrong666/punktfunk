@@ -453,33 +453,35 @@ fn relay_probe_verdict(lost: u64, frames: u64, threshold_ppm: u32) -> bool {
             >= (frames + lost).saturating_mul(u64::from(threshold_ppm))
 }
 
-/// Rolling re-evaluation (B): after the connect-time probe, the link is judged
-/// again every ~30 s — a link that degrades mid-session (time-of-day congestion)
-/// must still switch. K consecutive bad windows trip it (anti-flap); a window
-/// with too few AUs is NEUTRAL (neither counts nor breaks the streak — a still
-/// desktop's repeat-only trickle must not shield a link that loses every burst,
-/// nor judge one that carries nothing).
-const REEVAL_WINDOW: Duration = Duration::from_secs(30);
+/// Rolling re-evaluation (B): after the connect-time probe, the link is judged over a
+/// sliding aggregate of recent 10 s windows — a link that degrades mid-session (or one
+/// whose loss arrives in bursts that never string K consecutive 30 s windows together)
+/// must still switch. Sparse windows (too few AUs — a still desktop's repeat-only
+/// trickle) are skipped so they neither dilute nor fabricate evidence.
+const REEVAL_WINDOW: Duration = Duration::from_secs(10);
 const REEVAL_K: u32 = 3;
 
-/// The re-eval verdict over a window sequence (oldest → newest): true when the
-/// TAIL holds `k` consecutive over-threshold windows; sparse windows are
-/// neutral (skipped, streak kept). Mirrors the probe's share math.
+/// The re-eval verdict over a window sequence (oldest → newest): true when the LAST
+/// `k` non-sparse windows' AGGREGATE loss share reaches the threshold. Aggregate, not
+/// consecutive: a link that loses 20 % in every other window is exactly the one that
+/// must switch, and a per-window streak rule never fires on it.
 fn reeval_verdict(windows: &[(u64, u64)], threshold_ppm: u32, min_frames: u64, k: u32) -> bool {
-    let mut streak = 0u32;
-    for &(frames, lost) in windows {
-        if frames < min_frames {
+    let mut frames = 0u64;
+    let mut lost = 0u64;
+    let mut counted = 0u32;
+    for &(f, l) in windows.iter().rev() {
+        if f < min_frames {
             continue;
         }
-        if lost.saturating_mul(1_000_000)
-            >= (frames + lost).saturating_mul(u64::from(threshold_ppm))
-        {
-            streak += 1;
-        } else {
-            streak = 0;
+        frames += f;
+        lost += l;
+        counted += 1;
+        if counted == k {
+            break;
         }
     }
-    streak >= k
+    counted == k
+        && lost.saturating_mul(1_000_000) >= (frames + lost).saturating_mul(u64::from(threshold_ppm))
 }
 
 /// One open re-eval window plus the last K closed ones (the verdict reads them
@@ -4015,6 +4017,12 @@ fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>, via_r
     if p.e2e_p50_ms > 0.0 {
         lines.push(format!("延迟 {:.1} ms", p.e2e_p50_ms));
     }
+    // The pure-network figure beside the glass-to-glass one: during a loss storm e2e
+    // explodes on held/re-anchored frames while the link itself may be fine — the RTT
+    // line keeps "网络卡" and "链路慢" distinguishable.
+    if s.rtt_ms > 0.0 {
+        lines.push(format!("网络 {:.0} ms", s.rtt_ms));
+    }
     lines.push(format!("码率 {:.0} Mbps", s.mbps));
     // The transport route (relay fallback): 直连 normally, 中继 after the loss
     // probe switched the session's transport.
@@ -4113,6 +4121,12 @@ fn stats_text(
         "\ne2e {:.1}/{:.1} ms (p50/p95)",
         p.e2e_p50_ms, p.e2e_p95_ms
     ));
+    // The link RTT (skew-handshake measured, loss-hold-free): the machine interface
+    // (k3 parses this line) reads network health from `rtt`, not from an e2e figure a
+    // loss storm inflates with held frames.
+    if s.rtt_ms > 0.0 {
+        text.push_str(&format!(" · rtt {:.1} ms", s.rtt_ms));
+    }
     if detailed {
         if s.split {
             text.push_str(&format!(" · host {:.1} · net {:.1}", s.host_ms, s.net_ms));
@@ -4661,6 +4675,7 @@ mod tests {
                 host_pace_ms: 0.3,
                 staged: true,
                 decode_ms: 1.8,
+                rtt_ms: 0.0,
                 // The fixture is the SYNCHRONOUS shape, so `decode` stays on the partition
                 // line and the existing assertions keep their meaning; the async rung's
                 // split-out rendering is exercised separately below.
@@ -4728,9 +4743,9 @@ mod tests {
         );
     }
 
-    /// The rolling re-eval verdict: K consecutive over-threshold windows trip;
-    /// a single blip resets the streak; sparse windows are neutral on it; a clean
-    /// link never trips.
+    /// The rolling re-eval verdict: the aggregate loss share over the last K non-sparse
+    /// windows decides — bursty loss that never strings consecutive bad windows together
+    /// still trips; sparse windows neither count nor dilute; a clean link never trips.
     #[test]
     fn reeval_verdict_needs_a_sustained_run() {
         let bad = (970u64, 30u64); // 3 % loss, well-sampled
@@ -4739,12 +4754,15 @@ mod tests {
         let k = REEVAL_K;
         // Three bad in a row: switch.
         assert!(reeval_verdict(&[bad, bad, bad], 30_000, 60, k));
-        // One blip in the tail: no.
-        assert!(!reeval_verdict(&[bad, bad, good], 30_000, 60, k));
-        assert!(!reeval_verdict(&[bad, good, bad, bad], 30_000, 60, k));
+        // Bursty: every OTHER window is a loss storm — consecutive-streak rules never
+        // fire here, the aggregate (two storms in three windows ≈ 13 %) must.
+        let storm = (800u64, 200u64); // 20 %
+        assert!(reeval_verdict(&[storm, good, storm], 30_000, 60, k));
+        // One blip against two good windows: ~1 %, no.
+        assert!(!reeval_verdict(&[bad, good, good], 30_000, 60, k));
         // Clean link: never.
         assert!(!reeval_verdict(&[good, good, good, good], 30_000, 60, k));
-        // Sparse windows neither count nor break the streak.
+        // Sparse windows neither count nor dilute.
         assert!(reeval_verdict(&[bad, sparse, bad, sparse, bad], 30_000, 60, k));
         assert!(!reeval_verdict(&[sparse, sparse, sparse], 30_000, 60, k));
         // Only the TAIL counts: an old bad run followed by a clean one stays put.
