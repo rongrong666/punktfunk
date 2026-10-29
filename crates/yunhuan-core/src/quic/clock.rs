@@ -50,14 +50,22 @@ pub async fn clock_sync(
         if io::write_msg(send, &probe).await.is_err() {
             break;
         }
-        let read = tokio::time::timeout(read_timeout, recv.read_msg()).await;
-        let echo = match read {
-            Ok(Ok(b)) => match ClockEcho::decode(&b) {
-                Ok(e) => e,
-                Err(_) => break,
-            },
-            _ => break, // timeout or stream error -> old host / no skew support
+        // Read until this round's echo arrives or its budget expires. Interleaved
+        // control traffic (the host's DeliveryChanged ack for a paced-delivery ask
+        // lands here before the first echo) is skipped, NOT fatal — breaking the whole
+        // handshake on a non-echo message leaves the session with NO clock offset, and
+        // every clock-derived stat (e2e, RTT) reads garbage for its whole life.
+        let deadline = tokio::time::Instant::now() + read_timeout;
+        let echo = loop {
+            match tokio::time::timeout_at(deadline, recv.read_msg()).await {
+                Ok(Ok(b)) => match ClockEcho::decode(&b) {
+                    Ok(e) => break Some(e),
+                    Err(_) => continue, // interleaved control message — keep waiting
+                },
+                _ => break None, // round expired or stream error -> old host / no skew support
+            }
         };
+        let Some(echo) = echo else { break };
         samples.push((echo.t1_ns, echo.t2_ns, echo.t3_ns, wall_clock_ns()));
     }
     clock_offset_ns(&samples).map(|(offset_ns, rtt_ns)| ClockSkew {

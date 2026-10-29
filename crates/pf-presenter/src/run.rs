@@ -445,10 +445,13 @@ fn relay_loss_threshold_ppm() -> u32 {
         .unwrap_or(30_000)
 }
 
-/// The probe verdict: enough counted frames, and the loss share at/over the
-/// threshold. `lost`/`frames` are AU counts over the probe coverage.
+/// The probe verdict: enough samples ON THE WIRE, and the loss share at/over the
+/// threshold. `lost`/`frames` are AU counts over the probe coverage. The sample gate
+/// counts frames+lost — a catastrophic link delivers almost nothing, so gating on
+/// received frames alone would read exactly the worst links as "no evidence, stay
+/// direct" (271 lost / 35 received really happened in the field).
 fn relay_probe_verdict(lost: u64, frames: u64, threshold_ppm: u32) -> bool {
-    frames >= RELAY_PROBE_MIN_FRAMES
+    frames + lost >= RELAY_PROBE_MIN_FRAMES
         && lost.saturating_mul(1_000_000)
             >= (frames + lost).saturating_mul(u64::from(threshold_ppm))
 }
@@ -470,7 +473,7 @@ fn reeval_verdict(windows: &[(u64, u64)], threshold_ppm: u32, min_frames: u64, k
     let mut lost = 0u64;
     let mut counted = 0u32;
     for &(f, l) in windows.iter().rev() {
-        if f < min_frames {
+        if f + l < min_frames {
             continue;
         }
         frames += f;
@@ -2204,7 +2207,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                             if re.win_start.elapsed() >= REEVAL_WINDOW {
                                 let threshold = relay_loss_threshold_ppm();
                                 let (frames, lost) = (re.win_frames, re.win_lost);
-                                let sparse = frames < RELAY_PROBE_MIN_FRAMES;
+                                let sparse = frames + lost < RELAY_PROBE_MIN_FRAMES;
                                 let tripped = re.close(threshold);
                                 if tripped || !sparse {
                                     tracing::debug!(
@@ -4776,9 +4779,11 @@ mod tests {
     /// share math (lost is counted in the denominator, as the OSD's lost_pct does).
     #[test]
     fn relay_probe_verdict_math() {
-        // Too few AUs: any loss rate stays a non-verdict (below the 60 minimum).
-        assert!(!relay_probe_verdict(50, 10, 30_000));
+        // Too few AUs on the wire (received+lost below the 60 minimum): no verdict.
         assert!(!relay_probe_verdict(2, 55, 30_000));
+        // A catastrophe — 83 % loss, only 10 received — IS a full sample (the lost ones
+        // were on the wire too) and must trip, not read as "no evidence".
+        assert!(relay_probe_verdict(50, 10, 30_000));
         // Clean link.
         assert!(!relay_probe_verdict(0, 1_000, 30_000));
         // 3 % exactly trips (at/over); just under does not.
@@ -4834,6 +4839,15 @@ mod tests {
         assert!(
             !detailed.contains("pace 1.1"),
             "no glass stamps in this sample — the display stage stays unsplit"
+        );
+        // The link-RTT term renders when measured and stays out when it is not
+        // (0 = no estimate — an old host or a pre-handshake window).
+        assert!(!detailed.contains("rtt"));
+        let mut s_rtt = s;
+        s_rtt.rtt_ms = 45.2;
+        assert!(
+            stats_text(StatsVerbosity::Detailed, "1920×1080@120", &s_rtt, &p, true, false, false, None)
+                .contains("rtt 45.2 ms")
         );
     }
 
