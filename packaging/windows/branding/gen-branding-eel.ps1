@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Generate the 电鳗云电脑 branding assets from the eel logo PNG.
 
