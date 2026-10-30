@@ -138,7 +138,7 @@ internal fun ConnectGrid(
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.height(8.dp))
-                    Text("云环云电脑", style = MaterialTheme.typography.headlineLarge)
+                    Text("电鳗云电脑", style = MaterialTheme.typography.headlineLarge)
                     Text(
                         "串流远程桌面",
                         style = MaterialTheme.typography.bodyMedium,

@@ -176,13 +176,13 @@ private fun LicensesBody(
         heading()
         if (version != null) {
             Text(
-                "云环云电脑 $version",
+                "电鳗云电脑 $version",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Text(
-            "云环云电脑以 MIT OR Apache-2.0 许可发布，可任选其一。它使用了下列开源组件，" +
+            "电鳗云电脑以 MIT OR Apache-2.0 许可发布，可任选其一。它使用了下列开源组件，" +
                 "各自遵循其自身许可。",
             style = MaterialTheme.typography.bodyMedium,
         )

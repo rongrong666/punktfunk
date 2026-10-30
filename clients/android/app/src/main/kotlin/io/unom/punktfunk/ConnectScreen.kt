@@ -346,7 +346,7 @@ fun ConnectScreen(
         if (link.route != LinkRoute.CONNECT) {
             // `wake` and `browse` are reserved in the grammar and parse today; a front-end that
             // hasn't implemented them refuses with a notice rather than silently connecting.
-            status = "安卓版云环云电脑暂不支持“${link.route.word}”链接。"
+            status = "安卓版电鳗云电脑暂不支持“${link.route.word}”链接。"
             return@LaunchedEffect
         }
         // A profile reference that can't be honoured refuses: a "Work" shortcut streaming with the

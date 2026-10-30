@@ -980,7 +980,7 @@ private fun AboutSettings(context: android.content.Context, onOpenLicenses: () -
     }
     SettingsGroup {
         Column {
-            Text("云环云电脑", style = MaterialTheme.typography.titleLarge)
+            Text("电鳗云电脑", style = MaterialTheme.typography.titleLarge)
             if (version.isNotEmpty()) {
                 Text(
                     "版本 $version",

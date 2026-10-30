@@ -262,7 +262,7 @@ internal fun ControllersScreen(
             dsUsb?.let { DsRow(it) }
             if (pads.isEmpty() && !sc2Present) {
                 Text(
-                    "未检测到控制器。云环云电脑只能转发安卓识别为游戏手柄或摇杆的设备——" +
+                    "未检测到控制器。电鳗云电脑只能转发安卓识别为游戏手柄或摇杆的设备——" +
                         "通过转接器或 Hub 连接的手柄可能会以转接器的身份显示在下方的" +
                         "“其他输入设备”中，或完全不显示。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -407,7 +407,7 @@ private fun Sc2BluetoothRow(
                     !settingOn ->
                         "直通已在设置中停用——请启用“Steam Controller 2 直通”以捕获它。"
                     attached ->
-                        "已通过蓝牙配对。云环云电脑需要蓝牙权限才能捕获它——在此之前它保持" +
+                        "已通过蓝牙配对。电鳗云电脑需要蓝牙权限才能捕获它——在此之前它保持" +
                             "内置的键盘/鼠标模式，任何游戏都看不到手柄。"
                     else ->
                         "未授予蓝牙权限时，无法检测到通过蓝牙配对的 Steam Controller 2。" +
