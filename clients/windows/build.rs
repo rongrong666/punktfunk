@@ -16,6 +16,8 @@ fn main() {
         winresource::WindowsResource::new()
             // Ordinal 1 — app/mod.rs loads it by this id for WM_SETICON.
             .set_icon_with_id(icon, "1")
+            .set("FileDescription", "电鳗云电脑")
+            .set("ProductName", "电鳗云电脑")
             .compile()
             .expect("embed windows icon resource");
     }

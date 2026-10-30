@@ -22,9 +22,9 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
             res.set_icon_with_id(path, id);
         }
-        // Task Manager / Explorer identity (matches the host's "Punktfunk Host").
-        res.set("FileDescription", "Punktfunk Tray");
-        res.set("ProductName", "Punktfunk");
+        // Task Manager / Explorer identity (matches the host's "电鳗云电脑 Host").
+        res.set("FileDescription", "电鳗云电脑 Tray");
+        res.set("ProductName", "电鳗云电脑");
         // PerMonitorV2: without a DPI manifest the process is virtualized and its menu
         // GDI-stretched — visibly blurry on any scaled display (most Windows 11 laptops).
         res.set_manifest(
