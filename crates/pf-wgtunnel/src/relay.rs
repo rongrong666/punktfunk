@@ -347,6 +347,11 @@ pub struct RelayConfig {
     pub hub_allowed_url: Option<String>,
     /// Poll cadence for `--hub-allowed-url` (default 60 s).
     pub hub_allowed_interval: Duration,
+    /// Admin HTTP endpoint (`--hub-admin`): GET /state serves the hub's live
+    /// registration/flow tables as JSON (中台 dashboard). `None` = off.
+    pub hub_admin: Option<SocketAddr>,
+    /// Bearer/query token the admin endpoint requires (`--hub-admin-token`).
+    pub hub_admin_token: Option<String>,
 }
 
 /// Parse a PoP roster: one base64 WG public key (32 bytes decoded) per line,
@@ -502,6 +507,8 @@ pub fn run(config: RelayConfig) -> io::Result<()> {
             allowed,
             rate: config.hub_rate,
             max_hosts: config.hub_max_hosts,
+            admin: config.hub_admin,
+            admin_token: config.hub_admin_token,
         };
         joins.push(thread::spawn(move || crate::hub::serve_hub(sock, opts)));
     }

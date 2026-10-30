@@ -272,6 +272,15 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("--hub-allowed-interval: {e}"))?
                 .filter(|s| *s > 0)
                 .unwrap_or(60);
+            // Admin HTTP (`--hub-admin 0.0.0.0:PORT`): GET /state for the 中台 dashboard.
+            let hub_admin = args
+                .take("--hub-admin")
+                .map(|s| {
+                    s.parse::<SocketAddr>()
+                        .map_err(|e| format!("--hub-admin: invalid address: {e}"))
+                })
+                .transpose()?;
+            let hub_admin_token = args.take("--hub-admin-token");
             let mut mappings = Vec::new();
             for m in args.take_all("--map") {
                 let (port, target) = m
@@ -316,6 +325,8 @@ fn run() -> Result<(), String> {
                 hub_allowed_file,
                 hub_allowed_url,
                 hub_allowed_interval: Duration::from_secs(hub_allowed_interval),
+                hub_admin,
+                hub_admin_token,
             })
             .map_err(|e| format!("relay: {e}"))
         }

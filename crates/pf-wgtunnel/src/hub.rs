@@ -363,6 +363,106 @@ impl HubFlows {
     }
 }
 
+/// A point-in-time view of the hub for the `--hub-admin` endpoint (中台 relay
+/// dashboard): rebuilt from the live tables on registration/flow events, on every
+/// reaper sweep, and every 4096 packets (byte counters), so the hot path never locks.
+#[derive(Default, Clone, serde::Serialize)]
+pub struct AdminState {
+    /// unix seconds when the hub process started.
+    pub started_unix: u64,
+    pub hosts: Vec<AdminHost>,
+    pub flows: Vec<AdminFlow>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct AdminHost {
+    pub endpoint: String,
+    pub pubkey: String,
+    /// Seconds until the registration expires without renewal (TTL 180, renew 60).
+    pub expires_in_s: u64,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct AdminFlow {
+    pub client: String,
+    pub host: String,
+    pub up_bytes: u64,
+    pub down_bytes: u64,
+    pub idle_s: u64,
+}
+
+/// Rebuild the snapshot from the live tables. Cheap (≤ max_hosts + a few flows) and
+/// called on events/sweeps only.
+fn admin_refresh(
+    state: &std::sync::Mutex<AdminState>,
+    hosts: &RegisteredHosts,
+    flows: &HubFlows,
+    now_ms: u64,
+) {
+    use base64::Engine as _;
+    let mut s = state.lock().unwrap();
+    s.hosts = hosts
+        .hosts
+        .iter()
+        .map(|(addr, h)| AdminHost {
+            endpoint: addr.to_string(),
+            pubkey: base64::engine::general_purpose::STANDARD.encode(h.pubkey),
+            expires_in_s: h.expires_ms.saturating_sub(now_ms) / 1000,
+        })
+        .collect();
+    s.flows = flows
+        .flows
+        .iter()
+        .map(|(client, f)| AdminFlow {
+            client: client.to_string(),
+            host: f.host.to_string(),
+            up_bytes: f.up_bytes,
+            down_bytes: f.down_bytes,
+            idle_s: now_ms.saturating_sub(f.last_active_ms) / 1000,
+        })
+        .collect();
+}
+
+/// The admin HTTP listener (`--hub-admin`): `GET /state` → the AdminState JSON.
+/// Hand-rolled HTTP/1.0 — the relay's musl build stays tokio-free; polling clients
+/// are infrequent enough for a one-at-a-time accept loop.
+fn serve_admin(
+    addr: SocketAddr,
+    token: Option<String>,
+    state: std::sync::Arc<std::sync::Mutex<AdminState>>,
+) {
+    use std::io::{Read, Write};
+    let listener = match std::net::TcpListener::bind(addr) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[wgtunnel-relay] hub admin bind {addr}: {e}");
+            return;
+        }
+    };
+    eprintln!("[wgtunnel-relay] hub admin on http://{addr}/state");
+    for conn in listener.incoming() {
+        let Ok(mut c) = conn else { continue };
+        let mut buf = [0u8; 8192];
+        let Ok(n) = c.read(&mut buf) else { continue };
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let (code, status, body) = if !req.starts_with("GET /state") {
+            (404, "Not Found", "{}".to_string())
+        } else if token.as_ref().is_some_and(|t| {
+            !req.contains(&format!("Bearer {t}")) && !req.contains(&format!("token={t}"))
+        }) {
+            (401, "Unauthorized", "{\"error\":\"bad token\"}".to_string())
+        } else {
+            let body = serde_json::to_string(&*state.lock().unwrap()).unwrap_or_default();
+            (200, "OK", body)
+        };
+        let resp = format!(
+            "HTTP/1.1 {code} {status}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = c.write_all(resp.as_bytes());
+    }
+}
+
 /// The hub listener's knobs.
 pub struct HubOpts {
     /// Registration token (`--hub-token`); `None` = registration-open. LEGACY
@@ -376,6 +476,11 @@ pub struct HubOpts {
     pub rate: u32,
     /// Registered-host ceiling (`--hub-max-hosts`).
     pub max_hosts: usize,
+    /// Admin HTTP endpoint (`--hub-admin`): `GET /state` serves the AdminState JSON
+    /// for the platform's relay dashboard. `None` = off.
+    pub admin: Option<SocketAddr>,
+    /// Bearer/query token the admin endpoint requires (`--hub-admin-token`).
+    pub admin_token: Option<String>,
 }
 
 /// Serve one hub port forever: registrations, broadcast initiations, promoted
@@ -386,8 +491,23 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
         allowed,
         rate,
         max_hosts,
+        admin,
+        admin_token,
     } = opts;
     let listen_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+    // The admin snapshot: refreshed on events/sweeps, never in the per-packet path.
+    let admin_state = admin.map(|addr| {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(AdminState {
+            started_unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            ..Default::default()
+        }));
+        let st = std::sync::Arc::clone(&state);
+        std::thread::spawn(move || serve_admin(addr, admin_token, st));
+        state
+    });
     if token.is_none() && allowed.is_none() {
         eprintln!("[wgtunnel-relay] hub :{listen_port} is registration-OPEN (no --hub-token, no --hub-allowed)");
     } else if allowed.is_some() {
@@ -407,6 +527,7 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
     let mut challenges = ChallengeTable::default();
     let mut flows = HubFlows::default();
     let mut buf = vec![0u8; MAX_DATAGRAM];
+    let mut pkts: u64 = 0;
     loop {
         let (n, src) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
@@ -426,6 +547,9 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
                         "[wgtunnel-relay] hub :{listen_port} flow {c} idle — up {up_b} B, down {down_b} B"
                     );
                 }
+                if let Some(st) = &admin_state {
+                    admin_refresh(st, &hosts, &flows, now_ms());
+                }
                 continue;
             }
             Err(e) => {
@@ -435,6 +559,14 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
             }
         };
         let pkt = &buf[..n];
+        pkts += 1;
+        // Byte-counter freshness for the admin view without a lock in the hot path:
+        // refresh every 4096 packets (a busy hub sweeps counters a few times a second).
+        if pkts % 4096 == 0 {
+            if let Some(st) = &admin_state {
+                admin_refresh(st, &hosts, &flows, now_ms());
+            }
+        }
         // 0) PoP mode (a roster is configured): YHR1 draws a challenge, YHR2 answers it.
         if let Some(allowed) = &allowed {
             if let Some(pubkey) = parse_registration(pkt, None) {
@@ -478,6 +610,9 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
                             "[wgtunnel-relay] hub :{listen_port} host registered (PoP): {src}"
                         );
                     }
+                    if let Some(st) = &admin_state {
+                        admin_refresh(st, &hosts, &flows, now_ms());
+                    }
                 } else {
                     eprintln!(
                         "[wgtunnel-relay] hub :{listen_port} bad YHR2 from {src} — not registered"
@@ -511,6 +646,9 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
                     )
                 );
             }
+            if let Some(st) = &admin_state {
+                admin_refresh(st, &hosts, &flows, now_ms());
+            }
             continue;
             }
         }
@@ -528,6 +666,9 @@ pub fn serve_hub(sock: UdpSocket, opts: HubOpts) {
                         continue;
                     }
                     flows.note_client(&client, 0, now_ms());
+                    if let Some(st) = &admin_state {
+                        admin_refresh(st, &hosts, &flows, now_ms());
+                    }
                     continue;
                 }
             }
