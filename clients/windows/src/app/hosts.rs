@@ -1093,6 +1093,31 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                         })
                         .into(),
                 );
+                // 省流模式（低性能机）：H.264 + 每路解码限 2 线程。写回全局设置；运行中
+                // 改动立即重启整墙生效（start_wall 会先停掉旧批次）。
+                let low_power = ctx.settings.lock().unwrap().wall_low_power;
+                actions.push(
+                    button(if low_power { "✓ 省流模式" } else { "省流模式" })
+                        .tooltip("低性能电脑用：预览改走 H.264 + 每路解码限 2 线程，CPU 占用大幅下降；运行中改动会重启屏幕墙生效")
+                        .automation_name("屏幕墙省流模式")
+                        .on_click({
+                            let (c, st, swr) = (ctx.clone(), set_status.clone(), props.set_wall_rev.clone());
+                            let (shr, rev) = (props.set_hosts_rev.clone(), props.hosts_rev);
+                            move || {
+                                let now = !c.settings.lock().unwrap().wall_low_power;
+                                crate::trust::Settings::update(|s| {
+                                    s.wall_low_power = now;
+                                    true
+                                });
+                                *c.settings.lock().unwrap() = crate::trust::Settings::load();
+                                if c.shared.wall.lock().unwrap().is_some() {
+                                    super::wall::start_wall(&c, &st, &swr);
+                                }
+                                shr.call(rev + 1);
+                            }
+                        })
+                        .into(),
+                );
                 // 群控 controls: 全选 ticks every saved host, 群控 switches the enlarged
                 // view's input between "only this machine" and "every ticked machine". Both
                 // mutate Shared::group and bump hosts_rev — their handlers are wired in the

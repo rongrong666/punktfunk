@@ -77,6 +77,11 @@ pub(crate) struct WallSpec {
     /// must not produce a nonsense mode request.
     #[serde(default = "default_fps")]
     pub(crate) fps: u32,
+    /// Low-power mode (the performance preset): preview tiles ask for H.264 (single-threaded
+    /// openh264 is far cheaper than AV1 at wall frame rates) and each rav1d instance is
+    /// capped at 2 worker threads instead of claiming the whole machine.
+    #[serde(default)]
+    pub(crate) low_power: bool,
     /// Input routing: "off" (preview only, the default) | "single" (left-click picks one
     /// control target) | "broadcast" (every gesture lands on every live tile). Unknown
     /// values degrade to off — a typo must not turn a wall into an unintended broadcast.
@@ -256,7 +261,12 @@ pub(crate) fn spawn_tile(
     bitrate_kbps: u32,
     fps: u32,
     identity: &(String, String),
+    low_power: bool,
 ) -> Result<Tile, String> {
+    // Every wall tile caps rav1d at 2 workers — N tiles never claim N×cores (the
+    // n_fc ≥ 2 correctness floor is preserved). Low power additionally swaps the codec
+    // preference to cheap single-threaded H.264.
+    pf_client_core::set_wall_decode_threads(2);
     // Spin up the tile's relay first, THEN its session: the handshake's data-plane
     // target derives from the dial port, so only the relay has to exist before connect.
     let (dial_addr, dial_port, relay) = match &host.wg {
@@ -297,7 +307,7 @@ pub(crate) fn spawn_tile(
         bitrate_kbps,
         audio_channels: 2,
         audio_format: "opus".into(),
-        preferred_codec: 0,
+        preferred_codec: if low_power { yunhuan_core::quic::CODEC_H264 } else { 0 },
         exclude_codecs: 0,
         // 8-bit SDR only — a wall tile is small, and 10-bit/HDR would buy nothing.
         video_caps: 0,
@@ -351,7 +361,7 @@ pub(crate) fn spawn_tile(
 fn spawn_tiles(spec: &WallSpec, identity: &(String, String)) -> Vec<Tile> {
     let mut tiles: Vec<Tile> = Vec::new();
     for (i, host) in spec.hosts.iter().enumerate() {
-        match spawn_tile(host, spec.bitrate_kbps, validated_fps(spec.fps), identity) {
+        match spawn_tile(host, spec.bitrate_kbps, validated_fps(spec.fps), identity, spec.low_power) {
             Ok(tile) => tiles.push(tile),
             Err(e) => println!("{{\"tile\":{i},\"error\":{}}}", json_string(&e)),
         }

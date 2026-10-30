@@ -1802,6 +1802,10 @@ pub struct Settings {
     /// shells ignore it. Default 15; the pre-field behaviour was a hardcoded 30 Hz, which
     /// several software-decoded tiles turned into a CPU hog.
     pub wall_fps: u32,
+    /// 屏幕墙省流模式：预览瓦片改走 H.264（单线程 openh264，比 AV1 便宜得多）；
+    /// 墙启动时每路 rav1d 限 2 线程（不再吃满全机核心）。默认 false（AV1 优先）。
+    #[serde(default)]
+    pub wall_low_power: bool,
     /// Settings keys this build doesn't model (a newer client's field), carried through a
     /// load→save round-trip untouched — [`crate::profiles::SettingsOverlay`]'s `extra`
     /// pattern extended to the globals. Without it, every whole-file writer of this store
@@ -1972,6 +1976,7 @@ impl Default for Settings {
             last_window_w: 0,
             last_window_h: 0,
             wall_fps: 15,
+            wall_low_power: false,
             extra: BTreeMap::new(),
         }
     }

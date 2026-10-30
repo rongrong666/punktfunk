@@ -117,6 +117,8 @@ pub mod video;
 mod video_color;
 #[cfg(any(target_os = "linux", windows))]
 mod video_software;
+#[cfg(any(target_os = "linux", windows))]
+pub use video_software::set_wall_decode_threads;
 // Native VAAPI decode (M6 of the native-decode program): pf-vaadec's plans driven
 // straight into libva, dlopen'd at runtime, exporting DRM-PRIME dmabufs the presenter
 // imports. Since M10 it is the ONLY VAAPI rung there is — the libavcodec one it

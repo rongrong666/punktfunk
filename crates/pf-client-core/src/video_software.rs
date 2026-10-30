@@ -521,6 +521,18 @@ impl Av1Software {
     }
 }
 
+/// Wall-mode cap on rav1d's per-decoder worker threads: N preview tiles must not each
+/// claim the whole machine. Set once at wall start; 0 = the default full-core policy.
+/// Values are clamped to the correctness floor (n_fc = min(max_frame_delay, n_threads)
+/// must stay ≥ 2 — see [`av1_settings`]).
+static WALL_DECODE_THREADS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Arm (or clear, with 0) the wall decode-thread cap. Call it when a preview wall
+/// starts; a process that also runs full sessions should leave it at 0.
+pub fn set_wall_decode_threads(n: i32) {
+    WALL_DECODE_THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The settings the AV1 CPU leg opens rav1d with. Its own function so the invariant the
 /// rung's life depends on — `n_fc >= AV1_MIN_FRAME_CONTEXTS` — is testable without opening
 /// a decoder.
@@ -585,6 +597,12 @@ fn av1_settings() -> Dav1dSettings {
     settings.n_threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(AV1_MIN_FRAME_CONTEXTS as usize, 8))
         .unwrap_or(AV1_MIN_FRAME_CONTEXTS as usize) as i32;
+    // A preview wall overrides the machine-wide claim: N tiles get N×cap workers total,
+    // never N×cores. The floor keeps n_fc ≥ 2 (the abort-on-decode-error path stays out).
+    let wall_cap = WALL_DECODE_THREADS.load(std::sync::atomic::Ordering::Relaxed);
+    if wall_cap > 0 {
+        settings.n_threads = settings.n_threads.clamp(AV1_MIN_FRAME_CONTEXTS, wall_cap.max(AV1_MIN_FRAME_CONTEXTS));
+    }
     // Film grain synthesis is a post-process the hosts never signal and nobody can
     // afford on the rung that exists because the GPU already failed.
     settings.apply_grain = 0;

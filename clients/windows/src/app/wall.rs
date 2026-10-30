@@ -82,11 +82,12 @@ pub(crate) fn start_wall(
 
     // Per-tile bitrate: the user's setting, clamped — N tiles share the link. Frame rate:
     // the operator's 5/10/15 wall pick (the hosts-page selector), validated.
-    let (bitrate, fps) = {
+    let (bitrate, fps, low_power) = {
         let s = ctx.settings.lock().unwrap();
         (
             s.bitrate_kbps.clamp(800, 3_000),
             live::validated_wall_fps(&s),
+            s.wall_low_power,
         )
     };
 
@@ -114,7 +115,7 @@ pub(crate) fn start_wall(
             let (shared, set) = (ctx.shared.clone(), set_wall_rev.clone());
             Arc::new(move || bump(&shared.wall_rev, &set))
         };
-        match live::start_tile(host, relay, bitrate, live::PREVIEW_WIDTH, fps, ctx.identity.clone(), notify) {
+        match live::start_tile(host, relay, bitrate, live::PREVIEW_WIDTH, fps, ctx.identity.clone(), notify, low_power) {
             Ok(tile) => tiles.push(tile),
             Err(e) => failures.push(format!("{}：{e}", host.name)),
         }
@@ -124,10 +125,16 @@ pub(crate) fn start_wall(
         return;
     }
 
+    let tile_count = tiles.len();
     *ctx.shared.wall.lock().unwrap() = Some(WallState { tiles });
     bump(&ctx.shared.wall_rev, set_wall_rev);
     if failures.is_empty() {
-        set_status.call(String::new());
+        // 多路预览的资源提示：低端机上 AV1 多路软解最容易顶满 CPU/内存，指路省流模式。
+        if tile_count >= 4 && !low_power {
+            set_status.call(format!("已启用 {tile_count} 路预览；低性能电脑建议开「省流模式」（H.264 + 限线程），帧率选 5。"));
+        } else {
+            set_status.call(String::new());
+        }
     } else {
         set_status.call(format!("部分主机未加入屏幕墙：{}", failures.join("；")));
     }
@@ -186,11 +193,12 @@ pub(crate) fn restart_tile(ctx: &Arc<AppCtx>, host_id: &str, set_wall_rev: &Asyn
                 let (shared, set) = (ctx.shared.clone(), set_wall_rev.clone());
                 Arc::new(move || bump(&shared.wall_rev, &set))
             };
-            let (bitrate, fps) = {
+            let (bitrate, fps, low_power) = {
                 let s = ctx.settings.lock().unwrap();
                 (
                     s.bitrate_kbps.clamp(800, 3_000),
                     live::validated_wall_fps(&s),
+                    s.wall_low_power,
                 )
             };
             match live::start_tile(
@@ -201,6 +209,7 @@ pub(crate) fn restart_tile(ctx: &Arc<AppCtx>, host_id: &str, set_wall_rev: &Asyn
                 fps,
                 ctx.identity.clone(),
                 notify,
+                low_power,
             ) {
                 Ok(tile) => {
                     if let Some(w) = ctx.shared.wall.lock().unwrap().as_mut() {

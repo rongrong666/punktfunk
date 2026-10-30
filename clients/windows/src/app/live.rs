@@ -190,7 +190,11 @@ pub(crate) fn start_tile(
     fps: u32,
     identity: (String, String),
     notify: Arc<dyn Fn() + Send + Sync>,
+    low_power: bool,
 ) -> std::result::Result<Arc<LiveTile>, String> {
+    // Every wall tile caps rav1d at 2 workers (the n_fc floor holds); the 省流 preset
+    // swaps AV1 for cheap single-threaded H.264.
+    pf_client_core::set_wall_decode_threads(2);
     let stop = Arc::new(AtomicBool::new(false));
     let (dial_addr, dial_port) = match (&host.wg, relay) {
         (Some(w), Some((lq, ld))) => {
@@ -277,7 +281,12 @@ pub(crate) fn start_tile(
         audio_format: "opus".into(),
         // Prefer AV1 (rav1d is multi-threaded; single-threaded openh264 could not hold
         // 1440p30 — the backlog lag). Hosts without AV1 fall back to H.264 as before.
-        preferred_codec: yunhuan_core::quic::CODEC_AV1,
+        // 省流模式反转这个选择：5fps 下 openh264 便宜得多。
+        preferred_codec: if low_power {
+            yunhuan_core::quic::CODEC_H264
+        } else {
+            yunhuan_core::quic::CODEC_AV1
+        },
         exclude_codecs: 0,
         // 8-bit SDR only — a preview tile is small, and 10-bit/HDR would buy nothing.
         video_caps: 0,
