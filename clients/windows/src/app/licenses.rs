@@ -35,7 +35,7 @@ pub(crate) fn licenses_page(ctx: &Arc<AppCtx>, set_screen: &AsyncSetState<Screen
 
     let app_card = card(
         vstack((
-            text_block("云环云电脑").font_size(15.0).semibold(),
+            text_block("电鳗云电脑").font_size(15.0).semibold(),
             text_block("按 MIT 或 Apache-2.0 许可授权，由你选择。")
                 .font_size(12.0)
                 .wrap()

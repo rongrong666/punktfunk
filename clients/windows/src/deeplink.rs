@@ -102,7 +102,7 @@ pub(crate) fn forward_to_primary(url: &str) -> bool {
         // local that outlives the call because `SendMessage` is synchronous — the receiver has
         // finished with the buffer before it returns, which is precisely why this is not `Post`.
         unsafe {
-            let hwnd = FindWindowW(None, windows::core::w!("云环云电脑"));
+            let hwnd = FindWindowW(None, windows::core::w!("电鳗云电脑"));
             if !hwnd.0.is_null() {
                 let data = COPYDATASTRUCT {
                     dwData: COPYDATA_URL,
@@ -137,7 +137,7 @@ pub(crate) fn install_receiver() {
                 // SAFETY: `FindWindowW` takes static literals, and `SetWindowSubclass` is given
                 // our own `wnd_proc` plus a plain id; the window handle is one the OS just returned.
                 unsafe {
-                    let hwnd = FindWindowW(None, windows::core::w!("云环云电脑"));
+                    let hwnd = FindWindowW(None, windows::core::w!("电鳗云电脑"));
                     if !hwnd.0.is_null() {
                         // Subclassing (rather than replacing the window proc) is what lets the
                         // WinUI window keep behaving as itself; the same mechanism the stream
@@ -292,7 +292,7 @@ fn file_name(label: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_end_matches('.').to_string();
     if trimmed.is_empty() {
-        "云环云电脑".to_string()
+        "电鳗云电脑".to_string()
     } else {
         trimmed
     }
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(file_name("Desk: Work/Play"), "Desk- Work-Play");
         assert_eq!(file_name("Desk\u{1}"), "Desk-");
         assert_eq!(file_name("Trailing."), "Trailing");
-        assert_eq!(file_name("   "), "云环云电脑");
+        assert_eq!(file_name("   "), "电鳗云电脑");
         assert!(file_name(&"x".repeat(300)).len() <= 64);
     }
 }

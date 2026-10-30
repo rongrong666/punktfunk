@@ -63,7 +63,7 @@ use windows::Win32::System::Threading::{
 pub(crate) const SERVICE_NAME: &str = "YunhuanHost";
 /// The pre-rename service's SCM name, removed by `install` before the new one is created.
 const LEGACY_SERVICE_NAME: &str = "PunktfunkHost";
-const SERVICE_DISPLAY: &str = "云环云电脑 Host";
+const SERVICE_DISPLAY: &str = "电鳗云电脑 Host";
 const SERVICE_DESCRIPTION: &str =
     "Low-latency desktop/game streaming host. Launches the yunhuan host into the active session.";
 

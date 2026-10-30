@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=云环云电脑 host status
+Name=电鳗云电脑 host status
 Comment=Tray icon showing the punktfunk host service status
 # --autostart exits silently unless this user actually runs a host (~/.config/punktfunk exists or
 # the yunhuan-host user unit is enabled) — the package installs this for every desktop user.

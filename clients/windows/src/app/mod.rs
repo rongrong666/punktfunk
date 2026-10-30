@@ -212,7 +212,7 @@ pub fn run(identity: (String, String), gamepad: GamepadService) -> windows_react
     // enlarged overlay being open — cheap no-ops otherwise).
     group_input::install(&ctx.shared);
     App::new()
-        .title("云环云电脑")
+        .title("电鳗云电脑")
         .inner_size(1000.0, 720.0)
         // A floor under every layout: below this the header/cards would clip rather than
         // reflow (the pages adapt down to it — see the hosts page's responsive grid).
@@ -245,7 +245,7 @@ fn apply_window_icon_when_ready() {
         // dereference caller memory, and the loop gives up after 100 tries.
         .spawn(|| unsafe {
             for _ in 0..100 {
-                let hwnd = FindWindowW(None, windows::core::w!("云环云电脑"));
+                let hwnd = FindWindowW(None, windows::core::w!("电鳗云电脑"));
                 if !hwnd.0.is_null() {
                     tracing::info!("startup: shell window exists");
                     let module = GetModuleHandleW(None);
@@ -424,7 +424,7 @@ fn root(cx: &mut RenderCx, ctx: &Arc<AppCtx>) -> Element {
                     ));
                 }
                 Ok(PlanOutcome::Unsupported(route)) => refuse(format!(
-                    "云环云电脑 暂时无法打开 \u{201c}{}\u{201d} 链接。",
+                    "电鳗云电脑 暂时无法打开 \u{201c}{}\u{201d} 链接。",
                     route.as_str()
                 )),
                 Err(e) => refuse(e.message()),

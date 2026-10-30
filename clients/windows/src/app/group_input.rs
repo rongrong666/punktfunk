@@ -302,7 +302,7 @@ pub(crate) fn mirror_targets(shared: &Shared) -> Vec<Arc<live::LiveTile>> {
 #[cfg(windows)]
 #[derive(PartialEq)]
 enum Foreground {
-    /// The shell (title "云环云电脑") — grid tiles control via their own reactor handlers.
+    /// The shell (title "电鳗云电脑") — grid tiles control via their own reactor handlers.
     Shell,
     /// The 主控 control session window (identified by its "YunhuanSession" window property).
     Control,
@@ -334,7 +334,7 @@ fn foreground() -> Foreground {
         return Foreground::Other;
     }
     let title = foreground_title();
-    if title == "云环云电脑" {
+    if title == "电鳗云电脑" {
         return Foreground::Shell;
     }
     // Session windows are tagged with the "YunhuanSession" window property (stamped by the

@@ -381,7 +381,7 @@ fn render_loop(mut tiles: Vec<Tile>, mode: InputMode) -> u8 {
             return session_main::EXIT_PRESENTER_FAILED;
         }
     };
-    let mut builder = video.window("云环云电脑 屏幕墙", 1280, 720);
+    let mut builder = video.window("电鳗云电脑 屏幕墙", 1280, 720);
     builder.resizable().maximized();
     if let Some((x, y)) = session_main::window_pos() {
         builder.position(x, y);

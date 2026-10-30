@@ -8,8 +8,8 @@ fn main() {
         println!("cargo:rerun-if-changed={icon}");
         winresource::WindowsResource::new()
             .set_icon_with_id(icon, "1")
-            .set("FileDescription", "云环云电脑 WireGuard Tunnel")
-            .set("ProductName", "云环云电脑")
+            .set("FileDescription", "电鳗云电脑 WireGuard Tunnel")
+            .set("ProductName", "电鳗云电脑")
             .compile()
             .expect("embed windows icon/version resources");
     }

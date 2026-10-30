@@ -83,10 +83,10 @@
 AppId={{7C9E6A52-1F4B-4E8D-A3C7-2B5D8F1E0A93}
 AppName=Yunhuan Host
 AppVersion={#MyAppVersion}
-AppPublisher=云环云电脑
+AppPublisher=电鳗云电脑
 AppPublisherURL=https://git.unom.io/unom/punktfunk
 DefaultDirName={autopf}\yunhuan
-DefaultGroupName=云环云电脑
+DefaultGroupName=电鳗云电脑
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
 PrivilegesRequired=admin
@@ -173,7 +173,7 @@ Name: "startservice"; Description: "立即启动 Yunhuan Host 服务（每次开
 ; in to this host box gets one (each session keeps exactly one via a Local\ mutex).
 ; (NoTray — the WG public variant — ships no tray at all: cloud hosts need no status icon, and a
 ; previous tray install is swept by `yunhuan-host.exe setup`.)
-Name: "trayicon"; Description: "登录时在通知区域显示云环云电脑状态图标"
+Name: "trayicon"; Description: "登录时在通知区域显示电鳗云电脑状态图标"
 #endif
 
 [Files]
@@ -262,7 +262,7 @@ Root: HKLM64; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType
 ; menu shortcut needed. Installed unconditionally (like the tray exe itself): the keys are inert
 ; without the tray running.
 Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.yunhuan.tray"; ValueType: string; \
-  ValueName: "DisplayName"; ValueData: "云环云电脑"; Flags: uninsdeletekey
+  ValueName: "DisplayName"; ValueData: "电鳗云电脑"; Flags: uninsdeletekey
 Root: HKLM64; Subkey: "SOFTWARE\Classes\AppUserModelId\unom.yunhuan.tray"; ValueType: string; \
   ValueName: "IconUri"; ValueData: "{app}\punktfunk.ico"
 #endif
@@ -297,7 +297,7 @@ Filename: "{app}\yunhuan-host.exe"; Parameters: "driver install --gamepad --dir 
 ; service install records current_exe() as the SCM binPath, so it must run from {app}, not {tmp}.
 ; --gamestream=on|off carries the wizard's GameStream task choice into host.env's YUNHUAN_HOST_CMD.
 Filename: "{app}\yunhuan-host.exe"; Parameters: "service install {code:GamestreamParam}{code:PublicFwParam}"; WorkingDir: "{app}"; \
-  StatusMsg: "正在注册云环云电脑主机服务..."; Flags: runhidden waituntilterminated
+  StatusMsg: "正在注册电鳗云电脑主机服务..."; Flags: runhidden waituntilterminated
 #ifdef WithWgSetup
 ; WG 公发变体专用(编译期开关: pack-host-installer.ps1 -WgSetup; 零售包不带此入口——setup 会把
 ; host.env 收敛为 WG serve 命令,与零售向导的 GameStream 选择互斥)。
@@ -308,10 +308,10 @@ Filename: "{app}\yunhuan-host.exe"; Parameters: "service install {code:Gamestrea
 ; persisted, deleted). Replaces the retired plaintext init-and-start-host.cmd. Idempotent — an
 ; upgrade re-runs it harmlessly; a step failure lands in the install log, never a dialog.
 Filename: "{app}\yunhuan-host.exe"; Parameters: "setup --env-dir ""{src}"""; WorkingDir: "{app}"; \
-  StatusMsg: "正在初始化云环云电脑主机 (WG)..."; Flags: runhidden waituntilterminated
+  StatusMsg: "正在初始化电鳗云电脑主机 (WG)..."; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\yunhuan-host.exe"; Parameters: "service start"; WorkingDir: "{app}"; \
-  StatusMsg: "正在启动云环云电脑主机服务..."; Flags: runhidden waituntilterminated; Tasks: startservice
+  StatusMsg: "正在启动电鳗云电脑主机服务..."; Flags: runhidden waituntilterminated; Tasks: startservice
 #ifdef WithWeb
 ; Provision the console: write the ACL'd login password, open TCP 47992, and delete the legacy
 ; YunhuanWeb scheduled task (the console runs as a supervised child of the host service now — the
@@ -320,7 +320,7 @@ Filename: "{app}\yunhuan-host.exe"; Parameters: "service start"; WorkingDir: "{a
 ; on a fresh install. Order note: StopBunRuntimes DISABLED any legacy task before the copy, so it
 ; cannot respawn between the service start above and this delete.
 Filename: "{app}\yunhuan-host.exe"; Parameters: "web setup {code:WebSetupParams}{code:PublicFwParam}"; WorkingDir: "{app}"; \
-  StatusMsg: "正在配置云环云电脑 Web 控制台..."; Flags: runhidden waituntilterminated
+  StatusMsg: "正在配置电鳗云电脑 Web 控制台..."; Flags: runhidden waituntilterminated
 #endif
 #ifdef WithScripting
 ; Register the plugin/script runner's scheduled task (boot, restart-on-failure) but leave it
@@ -333,7 +333,7 @@ Filename: "{app}\yunhuan-host.exe"; Parameters: "web setup {code:WebSetupParams}
 ; Best-effort (-ErrorAction SilentlyContinue): a task hiccup never fails the whole install. No braces
 ; in the command, so no Inno {{ }} escaping needed.
 Filename: "powershell.exe"; Parameters: "{code:ScriptingRegisterParams}"; \
-  StatusMsg: "正在注册云环云电脑脚本运行器..."; Flags: runhidden waituntilterminated
+  StatusMsg: "正在注册电鳗云电脑脚本运行器..."; Flags: runhidden waituntilterminated
 #endif
 #if defined(WithWeb) || defined(WithScripting)
 ; Put back what StopBunRuntimes disabled to unlock bun.exe. Deliberately the LAST [Run] entry that

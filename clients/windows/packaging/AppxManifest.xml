@@ -36,7 +36,7 @@
     ProcessorArchitecture="{ARCH}" />
 
   <Properties>
-    <DisplayName>云环云电脑</DisplayName>
+    <DisplayName>电鳗云电脑</DisplayName>
     <PublisherDisplayName>unom</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -56,7 +56,7 @@
   <Applications>
     <Application Id="Yunhuan" Executable="yunhuan-client.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="云环云电脑"
+        DisplayName="电鳗云电脑"
         Description="Low-latency desktop and game streaming client"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -75,7 +75,7 @@
         -->
         <uap:Extension Category="windows.protocol">
           <uap:Protocol Name="yunhuan">
-            <uap:DisplayName>云环云电脑 stream link</uap:DisplayName>
+            <uap:DisplayName>电鳗云电脑 stream link</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
         <!--
@@ -104,7 +104,7 @@
     <Application Id="YunhuanConsole" Executable="yunhuan-console.exe"
                  EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="云环云电脑 Console"
+        DisplayName="电鳗云电脑 Console"
         Description="Controller-driven couch interface for TVs and HTPCs"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -120,7 +120,7 @@
     <Application Id="YunhuanCli" Executable="yunhuan.exe"
                  EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements AppListEntry="none"
-        DisplayName="云环云电脑 CLI"
+        DisplayName="电鳗云电脑 CLI"
         Description="Headless yunhuan client commands"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"

@@ -995,7 +995,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     body.push(
         grid((
             vstack((
-                text_block("云环云电脑").font_size(30.0).bold(),
+                text_block("电鳗云电脑").font_size(30.0).bold(),
                 text_block("从网络中的主机串流。")
                     .wrap()
                     .foreground(ThemeRef::SecondaryText),

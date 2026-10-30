@@ -62,7 +62,7 @@ pub(crate) fn stamp_window_icon(window: &sdl3::video::Window) {
         }
         let module = GetModuleHandleW(std::ptr::null());
         // Marker for the WinUI shell's group-input mirror hooks: they used to match the old
-        // "云环云电脑 · …" title prefix, but the visible title is now just "主机名 · 分辨率" —
+        // "电鳗云电脑 · …" title prefix, but the visible title is now just "主机名 · 分辨率" —
         // an invisible window property identifies a session window instead.
         SetPropW(hwnd, w!("YunhuanSession"), 1 as _);
         for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {

@@ -167,8 +167,8 @@ pub fn run(target: Option<&str>) -> u8 {
 
     let opts = pf_presenter::SessionOpts {
         window_title: window_label.map_or_else(
-            || "云环云电脑".to_string(),
-            |label| format!("云环云电脑 · {label}"),
+            || "电鳗云电脑".to_string(),
+            |label| format!("电鳗云电脑 · {label}"),
         ),
         title_slot: None,
         fullscreen: fullscreen_mode(),

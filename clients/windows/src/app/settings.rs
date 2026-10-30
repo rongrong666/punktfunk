@@ -1127,7 +1127,7 @@ pub(crate) fn settings_page(
     // screen previously showed no version at all). CARGO_PKG_VERSION is the workspace version, baked
     // in at compile time.
     let about_identity = vstack((
-        text_block("云环云电脑").font_size(20.0).semibold(),
+        text_block("电鳗云电脑").font_size(20.0).semibold(),
         text_block(concat!("版本 ", env!("CARGO_PKG_VERSION")))
             .font_size(12.0)
             .foreground(ThemeRef::SecondaryText),
@@ -1921,7 +1921,7 @@ pub(crate) fn settings_page(
         Some(err) => border(
             InfoBar::new("你的更改不会被保存")
                 .message(format!(
-                    "云环云电脑 无法写入其设置文件夹，此页面上的任何更改在重启后\
+                    "电鳗云电脑 无法写入其设置文件夹，此页面上的任何更改在重启后\
                      都会丢失。{err}"
                 ))
                 .error()

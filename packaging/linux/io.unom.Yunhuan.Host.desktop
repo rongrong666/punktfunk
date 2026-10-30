@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=云环云电脑 Host
+Name=电鳗云电脑 Host
 Comment=punktfunk streaming host — KWin virtual-output / input authorization
 Exec=/usr/bin/yunhuan-host
 Terminal=false

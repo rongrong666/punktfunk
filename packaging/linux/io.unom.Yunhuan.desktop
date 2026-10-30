@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=云环云电脑
+Name=电鳗云电脑
 Comment=Stream a remote yunhuan host
 Exec=yunhuan-client %u
 Icon=io.unom.Yunhuan
