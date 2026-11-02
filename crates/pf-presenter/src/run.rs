@@ -1261,11 +1261,12 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         }
                         continue;
                     }
-                    // F11 or Alt+Enter (some keyboards' Fn layer sends a media key for
-                    // plain F11 — the Moonlight-standard alias always exists).
+                    // Alt+Enter only — plain F11 is deliberately NOT a fullscreen toggle
+                    // (operator request; some keyboards' Fn layer sends a media key for
+                    // plain F11, which made the toggle fire on an unrelated keypress).
                     let alt_enter =
                         sc == Scancode::Return && keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-                    if sc == Scancode::F11 || alt_enter {
+                    if alt_enter {
                         fullscreen = !fullscreen;
                         tracing::debug!(fullscreen, "fullscreen toggle");
                         if let Err(e) = window.set_fullscreen(fullscreen) {
