@@ -10,6 +10,14 @@ use yunhuan_core::quic::filestream as fs;
 
 /// Files currently in the host's outgoing directory (`<桌面>\dianman-outgoing`).
 pub async fn list_outgoing(conn: &quinn::Connection) -> io::Result<Vec<(String, u64)>> {
+    // 10 s ceiling: a host that never answers (old build / backend not live) must not
+    // hang the menu action silently.
+    tokio::time::timeout(std::time::Duration::from_secs(10), list_outgoing_inner(conn))
+        .await
+        .map_err(|_| io::Error::other("list outgoing timed out"))?
+}
+
+async fn list_outgoing_inner(conn: &quinn::Connection) -> io::Result<Vec<(String, u64)>> {
     let (mut send, mut recv) = fs::open_op(conn, fs::OP_LIST).await?;
     let _ = send.finish();
     let mut count = [0u8; 4];

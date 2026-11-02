@@ -1907,6 +1907,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     action @ (OverlayAction::SetStatsOverlay(_)
                     | OverlayAction::SetCodec(_)
                     | OverlayAction::SetTransport { .. }
+                    | OverlayAction::UploadFiles
+                    | OverlayAction::FetchFiles
                     | OverlayAction::ToggleFullscreen) => {
                         menu_action(
                             action,
