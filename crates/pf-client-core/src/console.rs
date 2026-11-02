@@ -63,7 +63,7 @@ pub enum OverlayAction {
     /// 文件 row: pick local files and upload them to the host's desktop.
     UploadFiles,
     /// 文件 row: download every file in the host's outgoing directory
-    /// (`<桌面>\yunhuan-outgoing`) into `<本机桌面>\yunhuan-incoming`.
+    /// (`<桌面>\dianman-outgoing`) into `<本机桌面>\dianman-incoming`.
     FetchFiles,
 }
 

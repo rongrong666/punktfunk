@@ -23,11 +23,11 @@ pub fn take_notice() -> Option<String> {
     PENDING.lock().unwrap().take()
 }
 
-/// The client's incoming directory: `%USERPROFILE%\Desktop\yunhuan-incoming`.
+/// The client's incoming directory: `%USERPROFILE%\Desktop\dianman-incoming`.
 fn incoming_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_else(|| "C:\\".into()))
         .join("Desktop")
-        .join("yunhuan-incoming")
+        .join("dianman-incoming")
 }
 
 /// Upload every picked file (each a fresh stream). Oversized files are skipped with a
@@ -68,7 +68,7 @@ pub fn spawn_upload(conn: quinn::Connection, files: Vec<PathBuf>, events: EventS
     });
 }
 
-/// Pull everything in the host's outgoing dir into `<桌面>\yunhuan-incoming`.
+/// Pull everything in the host's outgoing dir into `<桌面>\dianman-incoming`.
 pub fn spawn_fetch(conn: quinn::Connection, events: EventSender) {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -88,7 +88,7 @@ pub fn spawn_fetch(conn: quinn::Connection, events: EventSender) {
         if rows.is_empty() {
             notice(
                 &events,
-                "云电脑共享目录为空——把要取回的文件放进 桌面\\yunhuan-outgoing".to_string(),
+                "云电脑共享目录为空——把要取回的文件放进 桌面\\dianman-outgoing".to_string(),
             );
             std::thread::sleep(std::time::Duration::from_secs(4));
             notice(&events, String::new());
@@ -104,7 +104,7 @@ pub fn spawn_fetch(conn: quinn::Connection, events: EventSender) {
                 Err(e) => tracing::warn!(file = %name, error = %e, "download failed"),
             }
         }
-        notice(&events, format!("已取回 {got}/{total} 个文件到 桌面\\yunhuan-incoming"));
+        notice(&events, format!("已取回 {got}/{total} 个文件到 桌面\\dianman-incoming"));
         std::thread::sleep(std::time::Duration::from_secs(3));
         notice(&events, String::new());
     });

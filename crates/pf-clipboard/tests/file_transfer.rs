@@ -11,7 +11,7 @@ async fn upload_list_download_roundtrip() {
     #[allow(unsafe_code)]
     unsafe { std::env::set_var("YUNHUAN_TRANSFER_HOME", &home) };
     // Seed the outgoing dir with a known file to download.
-    let out = home.join("yunhuan-outgoing");
+    let out = home.join("dianman-outgoing");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("seed.txt"), b"seed-body").unwrap();
 

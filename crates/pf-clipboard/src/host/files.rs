@@ -1,6 +1,6 @@
 //! Host-side bulk file transfer: the accept loop routes kind-0x02 streams here
 //! (`pf-clipboard::host::session`). Uploads land on the interactive user's Desktop;
-//! downloads/listings are served only from `<Desktop>\yunhuan-outgoing` (never the
+//! downloads/listings are served only from `<Desktop>\dianman-outgoing` (never the
 //! wider filesystem — no traversal, no symlinks, bare basenames only).
 
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ pub(crate) fn desktop_dir() -> PathBuf {
 
 /// The only directory downloads/listings may touch.
 fn outgoing_dir() -> PathBuf {
-    desktop_dir().join("yunhuan-outgoing")
+    desktop_dir().join("dianman-outgoing")
 }
 
 /// The one place uploads may land. `dir` is computed per call — a session user who

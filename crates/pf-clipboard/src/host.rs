@@ -31,7 +31,7 @@ mod windows;
 mod winfmt;
 
 pub mod session;
-/// Bulk file transfer (upload to the desktop, download/list from `yunhuan-outgoing`).
+/// Bulk file transfer (upload to the desktop, download/list from `dianman-outgoing`).
 pub mod files;
 
 #[cfg(target_os = "linux")]

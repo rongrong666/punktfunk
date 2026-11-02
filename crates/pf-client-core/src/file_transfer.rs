@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use yunhuan_core::quic::filestream as fs;
 
-/// Files currently in the host's outgoing directory (`<桌面>\yunhuan-outgoing`).
+/// Files currently in the host's outgoing directory (`<桌面>\dianman-outgoing`).
 pub async fn list_outgoing(conn: &quinn::Connection) -> io::Result<Vec<(String, u64)>> {
     let (mut send, mut recv) = fs::open_op(conn, fs::OP_LIST).await?;
     let _ = send.finish();
