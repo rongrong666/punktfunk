@@ -55,6 +55,8 @@ pub mod overlay;
 #[cfg(any(target_os = "linux", windows))]
 mod present_pace;
 #[cfg(any(target_os = "linux", windows))]
+mod file_picker;
+mod transfer;
 mod run;
 #[cfg(any(target_os = "linux", windows))]
 pub mod touch;

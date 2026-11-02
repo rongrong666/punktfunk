@@ -31,6 +31,8 @@ mod windows;
 mod winfmt;
 
 pub mod session;
+/// Bulk file transfer (upload to the desktop, download/list from `yunhuan-outgoing`).
+pub mod files;
 
 #[cfg(target_os = "linux")]
 use std::io::Write as _;

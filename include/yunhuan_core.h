@@ -1890,6 +1890,58 @@
 #define PUNKTFUNK_CLIP_CHUNK (64 * 1024)
 #endif
 
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Stream-kind byte for file transfer (clipboard fetch is 0x01).
+#define FILE_STREAM_KIND 2
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define OP_LIST 1
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define OP_UPLOAD 2
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define OP_DOWNLOAD 3
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define STATUS_OK 0
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define STATUS_NO_SUCH_FILE 1
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define STATUS_FORBIDDEN 2
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define STATUS_IO 3
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define STATUS_TOO_LARGE 4
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// A bare file name is at most this many UTF-8 bytes (also the wire cap).
+#define MAX_NAME_BYTES 255
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Per-file transfer cap (2 GiB) — a bounded stream the receiver can always plan for.
+#define MAX_FILE_BYTES (((2 * 1024) * 1024) * 1024)
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// I/O chunk for the content body.
+#define CHUNK (64 * 1024)
+#endif
+
 // Consecutive no-output AUs that force a keyframe request. ~50 ms at 60 Hz — long enough not to fire
 // on a one-frame decoder hiccup, short enough that a lost initial IDR (or a mid-GOP join) unfreezes
 // almost immediately instead of never.

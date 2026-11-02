@@ -62,6 +62,7 @@ pub mod io;
 /// Per-transfer clipboard fetch bi-streams (`PKFs` magic + kind byte, then request/response). The
 /// transport half of the shared clipboard; wire codecs are in [`control`], state lives per side.
 pub mod clipstream;
+pub mod filestream;
 
 /// SPAKE2 over Ed25519 for the pairing ceremony. The two roles use the asymmetric flow so
 /// the identities are ordered; each side binds **both** certificate fingerprints as the

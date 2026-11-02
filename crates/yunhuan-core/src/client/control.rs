@@ -46,8 +46,11 @@ pub(crate) enum CtrlRequest {
 /// [`Welcome`]-resolved session parameters (mode, backends, encode/colour/audio geometry) plus the
 /// host certificate fingerprint and the connect-time clock offset. Mirrored one-to-one onto the
 /// public `NativeClient` fields of the same names.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Negotiated {
+    /// The live session connection — clipboard fetches and bulk file-transfer streams
+    /// open on it (the embedder reaches it through [`NativeClient::connection`]).
+    pub(crate) conn: quinn::Connection,
     pub(crate) mode: Mode,
     /// Wire shard payload — the chunk-aligned parse window (plan §4.4).
     pub(crate) shard_payload: u16,

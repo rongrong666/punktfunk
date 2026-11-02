@@ -793,6 +793,9 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     events
         .register_custom_event::<FrameWake>()
         .map_err(|e| anyhow::anyhow!("register FrameWake event: {e}"))?;
+    events
+        .register_custom_event::<crate::transfer::TransferNotice>()
+        .map_err(|e| anyhow::anyhow!("register TransferNotice event: {e}"))?;
     let mut window = {
         // Match-window (D1): open at the persisted last size, so the first connect's
         // mode already matches the glass. 1280×720 stays the fallback/default.
@@ -1506,8 +1509,20 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     }
                 }
                 // The wake forwarder's FrameWake (and any other user event): pure
-                // wake-up — the frame drain below runs this iteration either way.
-                Event::User { .. } => {}
+                // wake-up — the frame drain below runs this iteration either way. A
+                // TransferNotice additionally updates the session phase (file transfer
+                // progress/completion).
+                Event::User { .. } => {
+                    if let Some(text) = crate::transfer::take_notice() {
+                        if let Some(o) = overlay.as_mut() {
+                            if text.is_empty() {
+                                o.session_phase(SessionPhase::Streaming);
+                            } else {
+                                o.session_phase(SessionPhase::Reconnecting(&text));
+                            }
+                        }
+                    }
+                }
                 // Everything else (gamepad add/remove/button/axis/touchpad/sensor…) is
                 // the pumped gamepad worker's — it ignores what it doesn't know.
                 other => pump.handle_event(other),
@@ -3870,6 +3885,19 @@ fn menu_action(
                 present_priority,
                 native_refresh_hz,
             );
+        }
+        OverlayAction::UploadFiles => {
+            let Some(st) = stream.as_ref() else { return true };
+            let Some(c) = &st.connector else { return true };
+            let conn = c.connection();
+            let files = crate::file_picker::pick_files();
+            crate::transfer::spawn_upload(conn, files, events.event_sender());
+        }
+        OverlayAction::FetchFiles => {
+            let Some(st) = stream.as_ref() else { return true };
+            let Some(c) = &st.connector else { return true };
+            let conn = c.connection();
+            crate::transfer::spawn_fetch(conn, events.event_sender());
         }
         _ => return false,
     }

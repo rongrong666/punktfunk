@@ -443,6 +443,16 @@ impl Overlay for SkiaOverlay {
                                 MenuChip::StatsOn(on) => OverlayAction::SetStatsOverlay(on),
                                 // Fullscreen toggles in place — the panel stays open.
                                 MenuChip::Fullscreen => OverlayAction::ToggleFullscreen,
+                                // A file transfer opens the OS picker / runs in the
+                                // background — close the panel with it.
+                                MenuChip::UploadFiles => {
+                                    self.menu_open = false;
+                                    OverlayAction::UploadFiles
+                                }
+                                MenuChip::FetchFiles => {
+                                    self.menu_open = false;
+                                    OverlayAction::FetchFiles
+                                }
                             };
                             self.pending.push_back(action);
                         }
@@ -1131,6 +1141,10 @@ enum MenuChip {
     /// 全屏 row: toggle the session window's fullscreen state — the F11 / Alt+Enter
     /// chord's menu equivalent.
     Fullscreen,
+    /// 文件 row: upload local files to the host's desktop.
+    UploadFiles,
+    /// 文件 row: pull everything in the host's outgoing dir to this machine.
+    FetchFiles,
 }
 
 /// The 编码 row's chips: label + the codec bit a click prefers (`0` = 自动 — the re-dial
@@ -1234,11 +1248,17 @@ fn menu_layout(
         MenuChip::Fullscreen,
         true,
     )];
+    // The 文件 row: upload to the host desktop / pull its outgoing dir back.
+    let file_chips = [
+        ("发送到桌面", MenuChip::UploadFiles, true),
+        ("取回文件", MenuChip::FetchFiles, true),
+    ];
     let rows: &[(&'static str, &[(&'static str, MenuChip, bool)])] = &[
         ("编码", CODEC_CHIPS_ENABLED),
         ("线路", &tp_chips),
         ("统计浮层", STATS_CHIPS_ENABLED),
         ("全屏", &fs_chips),
+        ("文件", &file_chips),
     ];
     let chip_h = line_h + 2.0 * base::MENU_CHIP_PAD_Y * s;
     let chip_pad_x = base::MENU_CHIP_PAD_X * s;
@@ -1413,6 +1433,8 @@ fn draw_menu(
             // Highlighted while fullscreen IS on — the chip's label already reads as
             // the action ("退出全屏"), the highlight carries the state.
             MenuChip::Fullscreen => menu.fullscreen,
+            // The file-transfer chips are actions, not state — never highlighted.
+            MenuChip::UploadFiles | MenuChip::FetchFiles => false,
         };
         let (bg, fg) = if !enabled {
             // Disabled (中继 without a known relay): drawn dim, never selected, and the

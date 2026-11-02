@@ -33,6 +33,9 @@ rand = "0.9"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 yunhuan-core = { path = "../yunhuan-core", features = ["quic", "ureq-tls"] }
+# Bulk file transfer (file_transfer.rs): the session's live quinn connection.
+quinn = { version = "0.11", default-features = false }
+tokio = { version = "1", features = ["io-util", "fs"] }
 # Native Vulkan Video decode (WP-C of the native-decode program, HEVC added by M3
 # WP-2, AV1 by M7): auto's TOP rung on both desktop OSes since M9 — for every codec it
 # speaks, AV1 included — also pinnable via `PUNKTFUNK_DECODER=native-vulkan` —

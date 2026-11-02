@@ -60,6 +60,11 @@ pub enum OverlayAction {
     /// Stream control menu: toggle the session window's fullscreen state — the F11 /
     /// Alt+Enter chord's panel equivalent.
     ToggleFullscreen,
+    /// 文件 row: pick local files and upload them to the host's desktop.
+    UploadFiles,
+    /// 文件 row: download every file in the host's outgoing directory
+    /// (`<桌面>\yunhuan-outgoing`) into `<本机桌面>\yunhuan-incoming`.
+    FetchFiles,
 }
 
 /// Which button a [`PointerInput`] press/release carries. A touchscreen contact always

@@ -301,6 +301,8 @@ pub fn run(target: Option<&str>) -> u8 {
                 OverlayAction::SetStatsOverlay(_)
                 | OverlayAction::SetCodec(_)
                 | OverlayAction::SetTransport { .. }
+                | OverlayAction::UploadFiles
+                | OverlayAction::FetchFiles
                 | OverlayAction::ToggleFullscreen => ActionOutcome::Handled,
                 OverlayAction::Quit => ActionOutcome::Quit,
             }

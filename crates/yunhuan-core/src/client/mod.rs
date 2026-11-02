@@ -229,6 +229,9 @@ impl From<&quinn::ConnectionError> for PunktfunkEndReason {
 }
 
 pub struct NativeClient {
+    /// The live session connection — bulk file-transfer streams open on it
+    /// ([`NativeClient::connection`]).
+    conn: quinn::Connection,
     // Each plane's receiver sits behind its own mutex so `NativeClient` is `Sync` and Rust
     // embedders can share one `Arc<NativeClient>` across their plane threads (the same
     // one-thread-per-plane contract the C ABI documents — the lock is uncontended there,
@@ -1055,6 +1058,7 @@ impl NativeClient {
         };
         *mode_slot.lock().unwrap() = negotiated.mode;
         Ok(NativeClient {
+            conn: negotiated.conn.clone(),
             frames: frame_chan,
             audio: Mutex::new(audio_rx),
             rumble: Mutex::new(rumble_rx),
@@ -1302,6 +1306,12 @@ impl NativeClient {
     /// trigger would rarely fire). Monotonic for the session; compare against the last observed value.
     pub fn frames_dropped(&self) -> u64 {
         self.frames_dropped.load(Ordering::Relaxed)
+    }
+
+    /// The live session connection (cheap clone) — bulk file-transfer streams open on
+    /// it (`pf_client_core::file_transfer`).
+    pub fn connection(&self) -> quinn::Connection {
+        self.conn.clone()
     }
 
     /// The live link-RTT estimate in ns (connect-time skew handshake, refreshed by every

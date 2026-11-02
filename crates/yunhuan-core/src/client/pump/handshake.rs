@@ -275,6 +275,7 @@ pub(super) async fn connect_and_handshake(args: &WorkerArgs) -> Result<Handshake
             send,
             recv,
             Negotiated {
+                conn: conn.clone(),
                 mode: welcome.mode,
                 compositor: welcome.compositor,
                 gamepad: welcome.gamepad,

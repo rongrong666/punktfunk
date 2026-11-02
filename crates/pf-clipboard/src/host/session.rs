@@ -134,16 +134,25 @@ async fn run(
                 }
             }
             accepted = conn.accept_bi() => {
-                let Ok((send, recv)) = accepted else { break }; // connection gone
-                // The control stream is already accepted at the handshake, so every stream here is a
-                // clipboard fetch. Serve it off-task (the read blocks on the source app's pipe).
-                tokio::spawn(serve_fetch(
-                    send,
-                    recv,
-                    Arc::clone(&backend),
-                    Arc::clone(&host_seq),
-                    clip_enabled.load(Ordering::SeqCst),
-                ));
+                let Ok((mut send, mut recv)) = accepted else { break }; // connection gone
+                // The control stream is already accepted at the handshake, so every stream
+                // here is a clipboard fetch OR a bulk file transfer — route by kind, off-task.
+                let backend = Arc::clone(&backend);
+                let host_seq = Arc::clone(&host_seq);
+                let enabled = clip_enabled.load(Ordering::SeqCst);
+                tokio::spawn(async move {
+                    match clipstream::read_stream_header(&mut recv).await {
+                        Ok(k) if k == clipstream::CLIP_STREAM_KIND_FETCH => {
+                            serve_fetch(send, recv, backend, host_seq, enabled).await;
+                        }
+                        Ok(k) if k == yunhuan_core::quic::filestream::FILE_STREAM_KIND => {
+                            crate::host::files::handle_stream(send, recv).await;
+                        }
+                        _ => {
+                            let _ = send.reset(clipstream::cancelled_code());
+                        }
+                    }
+                });
             }
         }
     }
@@ -167,8 +176,9 @@ fn build_offer(next_seq: &mut u32, host_seq: &AtomicU32, mimes: Vec<String>) -> 
     ClipOffer { seq, kinds }
 }
 
-/// Serve one inbound fetch stream (a client pulling the host clipboard): validate the header +
-/// request, then answer with the current host selection's bytes for the requested wire MIME.
+/// Serve one inbound fetch stream (a client pulling the host clipboard): validate the
+/// request, then answer with the current host selection's bytes for the requested wire
+/// MIME. The stream header was already read by the accept loop's kind router.
 async fn serve_fetch(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
@@ -177,13 +187,6 @@ async fn serve_fetch(
     enabled: bool,
 ) {
     let _ = send.set_priority(-1);
-    match clipstream::read_stream_header(&mut recv).await {
-        Ok(k) if k == clipstream::CLIP_STREAM_KIND_FETCH => {}
-        _ => {
-            let _ = send.reset(clipstream::cancelled_code());
-            return;
-        }
-    }
     let req = match clipstream::read_fetch(&mut recv).await {
         Ok(r) => r,
         Err(_) => return,
