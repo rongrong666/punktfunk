@@ -211,7 +211,7 @@ impl Drop for ScHandle {
 /// One presented transaction's real feedback, posted from the completion callback (a binder thread)
 /// into the decode loop's event channel. The loop matches `seq` to the buffer it retired and frees
 /// it once `prev_release_fence` signals.
-pub(super) struct PresentComplete {
+pub(crate) struct PresentComplete {
     /// The presenter's monotonically increasing submit sequence for this transaction.
     pub seq: u64,
     /// SurfaceFlinger's latch instant for this frame (`CLOCK_MONOTONIC` ns) — the truthful present
@@ -328,6 +328,14 @@ impl Layer {
             dest_h,
             configured: false,
         })
+    }
+
+    pub(super) fn resize(&mut self, width: i32, height: i32) {
+        if width > 0 && height > 0 && (width != self.dest_w || height != self.dest_h) {
+            log::info!("asc: destination resized to {width}x{height}");
+            self.dest_w = width;
+            self.dest_h = height;
+        }
     }
 
     /// Present one decoded buffer at `desired_present_ns` (`CLOCK_MONOTONIC`; `0` = ASAP). Consumes

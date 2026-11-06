@@ -24,6 +24,7 @@ mod sync_loop;
 mod vsync;
 
 use async_loop::run_async;
+pub(crate) use async_loop::DecodeEvent;
 pub(crate) use setup::{codec_label, codec_mime};
 use sync_loop::run_sync;
 
@@ -149,9 +150,14 @@ pub fn run(
     shutdown: Arc<AtomicBool>,
     stats: Arc<crate::stats::VideoStats>,
     opts: DecodeOptions,
+    events: (
+        std::sync::mpsc::Sender<async_loop::DecodeEvent>,
+        std::sync::mpsc::Receiver<async_loop::DecodeEvent>,
+    ),
 ) {
     if opts.low_latency_mode && USE_ASYNC_DECODE {
-        run_async(client, window, shutdown, stats, opts);
+        let (ev_tx, ev_rx) = events;
+        run_async(client, window, shutdown, stats, opts, ev_tx, ev_rx);
     } else {
         run_sync(client, window, shutdown, stats, opts);
     }

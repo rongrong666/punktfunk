@@ -39,6 +39,8 @@
 // find yourself writing "as above", it probably belongs in one of them.
 
 #[cfg(any(target_os = "linux", windows))]
+pub mod command;
+#[cfg(any(target_os = "linux", windows))]
 pub mod csc;
 #[cfg(any(target_os = "linux", windows))]
 pub mod cursor;

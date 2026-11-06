@@ -103,6 +103,7 @@ pub mod pad_audio;
 pub mod profiles;
 #[cfg(any(target_os = "linux", windows))]
 pub mod session;
+#[cfg(any(target_os = "linux", windows))]
 pub mod file_transfer;
 #[cfg(any(target_os = "linux", windows, target_os = "android"))]
 pub mod trust;

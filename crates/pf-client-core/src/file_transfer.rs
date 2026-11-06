@@ -12,16 +12,21 @@ use yunhuan_core::quic::filestream as fs;
 pub async fn list_outgoing(conn: &quinn::Connection) -> io::Result<Vec<(String, u64)>> {
     // 10 s ceiling: a host that never answers (old build / backend not live) must not
     // hang the menu action silently.
-    tokio::time::timeout(std::time::Duration::from_secs(10), list_outgoing_inner(conn))
-        .await
-        .map_err(|_| io::Error::other("list outgoing timed out"))?
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        list_outgoing_inner(conn),
+    )
+    .await
+    .map_err(|_| io::Error::other("list outgoing timed out"))?
 }
 
 async fn list_outgoing_inner(conn: &quinn::Connection) -> io::Result<Vec<(String, u64)>> {
     let (mut send, mut recv) = fs::open_op(conn, fs::OP_LIST).await?;
     let _ = send.finish();
     let mut count = [0u8; 4];
-    recv.read_exact(&mut count).await.map_err(io::Error::other)?;
+    recv.read_exact(&mut count)
+        .await
+        .map_err(io::Error::other)?;
     let count = u32::from_le_bytes(count) as usize;
     let mut rows = Vec::with_capacity(count);
     for _ in 0..count {
@@ -32,9 +37,13 @@ async fn list_outgoing_inner(conn: &quinn::Connection) -> io::Result<Vec<(String
     Ok(rows)
 }
 
-/// Upload one local file to the host's desktop (deduped there by the host). Returns
-/// the host's status byte on completion — [`fs::STATUS_OK`] on success.
-pub async fn upload_file(conn: &quinn::Connection, path: &Path) -> io::Result<u8> {
+/// Upload one local file to the host's desktop (deduped there by the host). Reports
+/// bytes written to the stream and total file size. Returns the host's status byte.
+pub async fn upload_file(
+    conn: &quinn::Connection,
+    path: &Path,
+    mut progress: impl FnMut(u64, u64),
+) -> io::Result<u8> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -50,6 +59,8 @@ pub async fn upload_file(conn: &quinn::Connection, path: &Path) -> io::Result<u8
     let (mut send, mut recv) = fs::open_op(conn, fs::OP_UPLOAD).await?;
     fs::write_name(&mut send, &name).await?;
     fs::write_u64(&mut send, size).await?;
+    progress(0, size);
+    let mut written = 0u64;
     let mut buf = vec![0u8; fs::CHUNK];
     loop {
         let n = file.read(&mut buf).await?;
@@ -57,6 +68,8 @@ pub async fn upload_file(conn: &quinn::Connection, path: &Path) -> io::Result<u8
             break;
         }
         send.write_all(&buf[..n]).await.map_err(io::Error::other)?;
+        written += n as u64;
+        progress(written, size);
     }
     let _ = send.finish();
     fs::read_status(&mut recv).await
@@ -69,6 +82,7 @@ pub async fn download_file(
     conn: &quinn::Connection,
     name: &str,
     dest_dir: &Path,
+    mut progress: impl FnMut(u64, u64),
 ) -> io::Result<PathBuf> {
     let Some(clean) = fs::sanitize_name(name) else {
         return Err(io::Error::other("bad file name"));
@@ -84,11 +98,16 @@ pub async fn download_file(
     tokio::fs::create_dir_all(dest_dir).await?;
     let dest = dedup(dest_dir, &clean);
     let mut file = tokio::fs::File::create(&dest).await?;
+    progress(0, size);
+    let mut received = 0u64;
     let mut left = size;
     let mut buf = vec![0u8; fs::CHUNK];
     while left > 0 {
         let want = left.min(buf.len() as u64) as usize;
-        let n = recv.read(&mut buf[..want]).await.map_err(io::Error::other)?;
+        let n = recv
+            .read(&mut buf[..want])
+            .await
+            .map_err(io::Error::other)?;
         let Some(n) = n else {
             return Err(io::Error::other("short body"));
         };
@@ -96,7 +115,9 @@ pub async fn download_file(
             return Err(io::Error::other("short body"));
         }
         file.write_all(&buf[..n]).await?;
+        received += n as u64;
         left -= n as u64;
+        progress(received, size);
     }
     Ok(dest)
 }

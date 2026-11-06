@@ -76,6 +76,11 @@ fun App(forceGamepadUi: Boolean = false) {
     // The active session (null = not streaming). It carries the settings the connect resolved,
     // so the stream screen never re-reads the store behind its own connect's back.
     var session by remember { mutableStateOf<ActiveSession?>(null) }
+    val launchConfig = remember { activity?.streamLaunchConfig() }
+    if (launchConfig != null) {
+        IntegratedStream(launchConfig)
+        return
+    }
     var tab by remember { mutableStateOf(Tab.Connect) }
     // Set when a session ends because its game exited and it began as a library launch: the host
     // whose library the console shell should come back to. Held HERE because the shell's own

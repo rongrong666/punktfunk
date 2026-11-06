@@ -92,9 +92,18 @@ pub(crate) struct SessionHandle {
 struct VideoThread {
     shutdown: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
+    #[cfg(target_os = "android")]
+    events: std::sync::mpsc::Sender<crate::decode::DecodeEvent>,
 }
 
 impl SessionHandle {
+    #[cfg(target_os = "android")]
+    fn resize_video(&self, width: i32, height: i32) {
+        if let Some(vt) = lock_recover(&self.video).as_ref() {
+            let _ = vt.events.send(crate::decode::DecodeEvent::Resize(width, height));
+        }
+    }
+
     /// Signal the decode thread to stop and join it. Idempotent.
     fn stop_video(&self) {
         if let Some(mut vt) = self.video.lock().unwrap().take() {

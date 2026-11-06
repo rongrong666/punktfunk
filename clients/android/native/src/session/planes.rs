@@ -83,11 +83,17 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartVideo(
             surface_w,
             surface_h,
         };
+        let events = std::sync::mpsc::channel();
+        let resize_events = events.0.clone();
         let join = std::thread::Builder::new()
             .name("pf-decode".into())
-            .spawn(move || crate::decode::run(client, window, sd, st, opts))
+            .spawn(move || crate::decode::run(client, window, sd, st, opts, events))
             .ok();
-        *guard = Some(VideoThread { shutdown, join });
+        *guard = Some(VideoThread {
+            shutdown,
+            join,
+            events: resize_events,
+        });
         Ok(())
     })
     .resolve::<LogErrorAndDefault>()
@@ -158,6 +164,24 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoDecode
         env.new_string(h.stats.decoder_label())
     })
     .resolve::<LogErrorAndDefault>()
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeResizeVideo(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+) {
+    jni_guard((), || {
+        if handle != 0 {
+            // SAFETY: live handle per the nativeConnect/nativeClose contract.
+            let h = unsafe { &*(handle as *const SessionHandle) };
+            h.resize_video(width, height);
+        }
+    })
 }
 
 /// `NativeBridge.nativeStopVideo(handle)` — stop + join the decode thread (without closing the

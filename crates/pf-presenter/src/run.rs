@@ -796,6 +796,10 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     events
         .register_custom_event::<crate::transfer::TransferNotice>()
         .map_err(|e| anyhow::anyhow!("register TransferNotice event: {e}"))?;
+    let command_connection = crate::command::shared_connection();
+    if let Err(e) = crate::command::spawn_stdin(command_connection.clone()) {
+        tracing::warn!(error = %e, "command stdin thread did not spawn");
+    }
     let mut window = {
         // Match-window (D1): open at the persisted last size, so the first connect's
         // mode already matches the glass. 1280×720 stays the fallback/default.
@@ -978,6 +982,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     // host-hint still outranks it after a rebuild (its edge re-fires off the fresh
     // `last_hint`; the menu's auto-flip never writes here — it is temporary by design.
     let mut user_mouse_desktop: Option<bool> = None;
+    let mut transfer_notice = String::new();
     let mut overlay_frame: Option<OverlayFrame> = None;
     // SDL text input tracks the overlay's editing state (started = IME/`TextInput`
     // events on desktop, and the door Steam's on-screen keyboard types through under
@@ -1510,17 +1515,10 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 }
                 // The wake forwarder's FrameWake (and any other user event): pure
                 // wake-up — the frame drain below runs this iteration either way. A
-                // TransferNotice additionally updates the session phase (file transfer
-                // progress/completion).
+                // TransferNotice updates independent stream chrome; it is not a reconnect.
                 Event::User { .. } => {
                     if let Some(text) = crate::transfer::take_notice() {
-                        if let Some(o) = overlay.as_mut() {
-                            if text.is_empty() {
-                                o.session_phase(SessionPhase::Streaming);
-                            } else {
-                                o.session_phase(SessionPhase::Reconnecting(&text));
-                            }
-                        }
+                        transfer_notice = text;
                     }
                 }
                 // Everything else (gamepad add/remove/button/axis/touchpad/sensor…) is
@@ -2144,6 +2142,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                             st.relay_reeval = Some(ReEvalState::new());
                         }
                     }
+                    crate::command::set_connection(&command_connection, c.connection());
                     st.connector = Some(c);
                     if let Some(f) = opts.on_connected.as_mut() {
                         f(fingerprint, mgmt_port, host_name, (m.width, m.height, m.refresh_hz));
@@ -2549,6 +2548,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 hint,
                 access: access_chip.as_deref(),
                 notice: access_notice,
+                transfer: (!transfer_notice.is_empty()).then_some(transfer_notice.as_str()),
                 mic_muted,
                 resizing,
                 pad: pad.as_ref().map(|p| p.name.as_str()),

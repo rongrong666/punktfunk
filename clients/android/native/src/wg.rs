@@ -62,16 +62,24 @@ fn key_path(files_dir: &str) -> std::path::PathBuf {
 /// Start the relay. Everything that can fail synchronously (unresolvable server, unreadable or
 /// malformed key material) fails BEFORE the spawn and comes back in the return string; the
 /// relay's own runtime errors are logged from its thread. Returns `"ok"` or `"err: …"`.
-fn start_tunnel(files_dir: &str, server: &str, server_pub: &str) -> String {
+fn start_tunnel(
+    files_dir: &str,
+    server: &str,
+    server_pub: &str,
+    supplied_client_key: Option<&str>,
+) -> String {
     use std::net::ToSocketAddrs;
     let server_addr: SocketAddr = match server.to_socket_addrs().map(|mut it| it.next()) {
         Ok(Some(a)) => a,
         Ok(None) => return format!("err: no address for {server}"),
         Err(e) => return format!("err: resolve {server}: {e}"),
     };
-    let (priv_b64, _pub) = match pf_wgtunnel::keys::load_or_create_keypair(&key_path(files_dir)) {
-        Ok(kp) => kp,
-        Err(e) => return format!("err: client key: {e}"),
+    let priv_b64 = match supplied_client_key {
+        Some(key) => key.to_string(),
+        None => match pf_wgtunnel::keys::load_or_create_keypair(&key_path(files_dir)) {
+            Ok((key, _)) => key,
+            Err(e) => return format!("err: client key: {e}"),
+        },
     };
     let private_key = match pf_wgtunnel::keys::parse_private_key(&priv_b64) {
         Ok(k) => k,
@@ -162,12 +170,45 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeWgStart<'lo
         .resolve::<LogErrorAndDefault>();
     let out = match strings {
         Some((server, server_pub, dir)) => jni_guard("err: panic".to_string(), || {
-            start_tunnel(&dir, &server, &server_pub)
+            start_tunnel(&dir, &server, &server_pub, None)
         }),
         None => "err: bad string args".to_string(),
     };
     if out != "ok" {
         log::error!("nativeWgStart: {out}");
+        crate::session::connect::note_token("wg");
+    }
+    env.with_env(|env| env.new_string(out))
+        .resolve::<LogErrorAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeWgStartWithKey<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    server: JString<'local>,
+    server_pub: JString<'local>,
+    files_dir: JString<'local>,
+    client_key: JString<'local>,
+) -> JString<'local> {
+    let strings: Option<(String, String, String, String)> = env
+        .with_env(|env| -> jni::errors::Result<Option<(String, String, String, String)>> {
+            Ok(Some((
+                server.try_to_string(env)?,
+                server_pub.try_to_string(env)?,
+                files_dir.try_to_string(env)?,
+                client_key.try_to_string(env)?,
+            )))
+        })
+        .resolve::<LogErrorAndDefault>();
+    let out = match strings {
+        Some((server, server_pub, dir, key)) => jni_guard("err: panic".to_string(), || {
+            start_tunnel(&dir, &server, &server_pub, Some(&key))
+        }),
+        None => "err: bad string args".to_string(),
+    };
+    if out != "ok" {
+        log::error!("nativeWgStartWithKey: {out}");
         crate::session::connect::note_token("wg");
     }
     env.with_env(|env| env.new_string(out))

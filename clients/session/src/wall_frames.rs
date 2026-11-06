@@ -15,8 +15,10 @@
 //!
 //! Stdin contract (one JSON object per line, see [`proto::parse_stdin_line`]): `move` /
 //! `button` / `wheel` / `key` at `tile` N, or `tile:-1` broadcasting to every live tile;
-//! plus the control verbs `close` / `open` at a CONCRETE tile N for k3's master-session
-//! takeover — `close` stops the tile's session AND its WG relay (both joined, so the
+//! `exec` runs a client command at tile N or broadcasts with tile:-1, returning
+//! `command_result`/`command_error` JSON on stdout. The control verbs `close` / `open` use a
+//! CONCRETE tile N for k3's master-session takeover — `close` stops the tile's session AND
+//! its WG relay (both joined, so the
 //! host-side session slot and the loopback port pair are verifiably free when the
 //! `{"tile":N,"ended":"closed by operator"}` line lands), `open` respawns the tile from
 //! its spec entry into the SAME mapping/event names. A closed tile takes no input and is
@@ -140,7 +142,7 @@ pub(crate) mod proto {
     }
 
     /// One parsed stdin line. `tile` is the target index or -1 for the broadcast group.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
     pub(crate) enum StdinCmd {
         /// Frame-pixel coordinates. `basis` is the sender's reference frame size (fw, fh):
         /// when present, each tile rescales x/y into its OWN frame; without it x/y pass
@@ -168,6 +170,10 @@ pub(crate) mod proto {
         /// Operator reopen: respawn the tile from its spec entry. Same control-only
         /// treatment as [`StdinCmd::Close`].
         Open { tile: i32 },
+        Exec {
+            tile: i32,
+            request: yunhuan_core::quic::commandstream::CommandRequest,
+        },
     }
 
     impl StdinCmd {
@@ -178,7 +184,8 @@ pub(crate) mod proto {
                 | Self::Wheel { tile, .. }
                 | Self::Key { tile, .. }
                 | Self::Close { tile }
-                | Self::Open { tile } => *tile,
+                | Self::Open { tile }
+                | Self::Exec { tile, .. } => *tile,
             }
         }
     }
@@ -267,6 +274,10 @@ pub(crate) mod proto {
                     down: down_field()?,
                 })
             }
+            Some("exec") => {
+                let request = serde_json::from_value(v).map_err(|e| format!("exec: {e}"))?;
+                Ok(StdinCmd::Exec { tile, request })
+            }
             Some("close") => {
                 // Close/open steer ONE tile's lifecycle; broadcasting them makes no sense.
                 if tile == -1 {
@@ -349,47 +360,47 @@ pub(crate) mod proto {
         };
         let mut out = Vec::with_capacity(targets.len());
         for i in targets {
-            let event = match *cmd {
+            let event = match cmd {
                 StdinCmd::Move { x, y, basis, .. } => {
                     let Some((fw, fh)) = sinks[i].frame else {
                         continue;
                     };
                     let (mx, my) = match basis {
                         Some((bw, bh)) => (
-                            (x as f64 * fw as f64 / bw as f64).round() as i32,
-                            (y as f64 * fh as f64 / bh as f64).round() as i32,
+                            (*x as f64 * fw as f64 / *bw as f64).round() as i32,
+                            (*y as f64 * fh as f64 / *bh as f64).round() as i32,
                         ),
-                        None => (x, y),
+                        None => (*x, *y),
                     };
                     ev(InputKind::MouseMoveAbs, 0, mx, my, move_flags(fw, fh))
                 }
                 StdinCmd::Button { code, down, .. } => ev(
-                    if down {
+                    if *down {
                         InputKind::MouseButtonDown
                     } else {
                         InputKind::MouseButtonUp
                     },
-                    code,
+                    *code,
                     0,
                     0,
                     0,
                 ),
                 StdinCmd::Wheel {
                     delta, horizontal, ..
-                } => ev(InputKind::MouseScroll, u32::from(horizontal), delta, 0, 0),
+                } => ev(InputKind::MouseScroll, u32::from(*horizontal), *delta, 0, 0),
                 StdinCmd::Key { vk, down, .. } => ev(
-                    if down {
+                    if *down {
                         InputKind::KeyDown
                     } else {
                         InputKind::KeyUp
                     },
-                    vk,
+                    *vk,
                     0,
                     0,
                     0,
                 ),
                 // Control verbs carry no input event — the loop acts on them directly.
-                StdinCmd::Close { .. } | StdinCmd::Open { .. } => continue,
+                StdinCmd::Close { .. } | StdinCmd::Open { .. } | StdinCmd::Exec { .. } => continue,
             };
             out.push((i, event));
         }
@@ -596,6 +607,41 @@ pub(crate) fn run(spec: crate::wall::WallSpec, identity: (String, String), prefi
         }
     }
 
+    fn exec_command(
+        tile: i32,
+        request: &yunhuan_core::quic::commandstream::CommandRequest,
+        slots: &[Option<Tile>],
+    ) {
+        let targets: Vec<usize> = if tile == -1 {
+            (0..slots.len()).collect()
+        } else if tile >= 0 {
+            vec![tile as usize]
+        } else {
+            Vec::new()
+        };
+        for i in targets {
+            let conn = slots
+                .get(i)
+                .and_then(Option::as_ref)
+                .filter(|tile| !tile.dead)
+                .and_then(|tile| tile.connector.as_ref())
+                .map(|connector| connector.connection());
+            if let Some(conn) = conn {
+                pf_presenter::command::execute_wall(i, conn, request.clone());
+            } else {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "command_error",
+                        "tile": i,
+                        "id": request.id,
+                        "error": "no active host connection",
+                    })
+                );
+            }
+        }
+    }
+
     /// One stdin command: the control verbs mutate the slot set, input verbs dispatch.
     fn handle_stdin(
         cmd: &StdinCmd,
@@ -607,6 +653,7 @@ pub(crate) fn run(spec: crate::wall::WallSpec, identity: (String, String), prefi
         parked: &mut usize,
     ) {
         match cmd {
+            StdinCmd::Exec { tile, request } => exec_command(*tile, request, slots),
             StdinCmd::Close { tile } => {
                 let i = *tile as usize;
                 let Some(slot) = slots.get_mut(i) else {
@@ -1141,6 +1188,21 @@ mod tests {
             down: true,
         };
         assert!(resolve(&cmd, &s).is_empty());
+    }
+
+    #[test]
+    fn stdin_parses_exec_for_one_tile_or_broadcast() {
+        let parsed = parse_stdin_line(
+            r#"{"tile":-1,"type":"exec","id":"cmd-1","command":"hostname","shell":"cmd"}"#,
+        )
+        .unwrap();
+        let StdinCmd::Exec { tile, request } = parsed else {
+            panic!("exec request");
+        };
+        assert_eq!(tile, -1);
+        assert_eq!(request.id, "cmd-1");
+        assert_eq!(request.command, "hostname");
+        assert_eq!(request.timeout_sec, 30);
     }
 
     #[test]

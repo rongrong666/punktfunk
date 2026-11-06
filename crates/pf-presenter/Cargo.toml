@@ -47,15 +47,17 @@ sdl3 = { version = "0.18", features = ["hidapi", "ash", "build-from-source"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Bulk file transfer: the transfer threads run a small current_thread runtime.
+# Bulk file transfer and client-initiated command tasks use background runtimes/JSON.
 tokio = { version = "1", features = ["rt", "time", "io-util", "fs", "net"] }
 quinn = { version = "0.11", default-features = false }
+serde_json = "1"
 
 [features]
 # PyroWave planar present path (the wired-LAN wavelet codec) — forwards to the decode

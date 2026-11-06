@@ -21,6 +21,8 @@
 mod audio;
 mod bringup;
 mod capture;
+#[forbid(unsafe_code)]
+mod command_agent;
 mod detect;
 mod devtest;
 /// Host health verdicts as one structured channel (design/web-console-diagnostics.md).

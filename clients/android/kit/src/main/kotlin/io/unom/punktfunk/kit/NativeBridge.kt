@@ -194,6 +194,14 @@ object NativeBridge {
      */
     external fun nativeWgStart(server: String, serverPub: String, filesDir: String): String
 
+    /** Same relay, but uses the caller-issued WG private key instead of the device's saved key. */
+    external fun nativeWgStartWithKey(
+        server: String,
+        serverPub: String,
+        filesDir: String,
+        clientKey: String,
+    ): String
+
     /**
      * Tear the relay down (idempotent). [nativeClose] does the same, so this is only for the legs
      * that never produce a session handle — a failed dial, a finished PIN ceremony.
@@ -322,6 +330,9 @@ object NativeBridge {
         surfaceW: Int,
         surfaceH: Int,
     )
+
+    /** Update the on-screen video footprint after a SurfaceView layout change. */
+    external fun nativeResizeVideo(handle: Long, width: Int, height: Int)
 
     /** Stop + join the decode thread without closing the session. No-op on `0`. */
     external fun nativeStopVideo(handle: Long)

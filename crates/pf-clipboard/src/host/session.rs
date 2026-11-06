@@ -46,6 +46,7 @@ pub async fn start(
     clip_enabled: Arc<AtomicBool>,
     cmd_rx: UnboundedReceiver<ClipCoordCmd>,
     offer_tx: UnboundedSender<ClipOffer>,
+    command_handler: crate::CommandHandler,
 ) -> bool {
     match HostClipboard::open().await {
         Ok((backend, clip_rx)) => {
@@ -56,6 +57,7 @@ pub async fn start(
                 clip_enabled,
                 cmd_rx,
                 offer_tx,
+                command_handler,
             ));
             true
         }
@@ -75,6 +77,7 @@ async fn run(
     clip_enabled: Arc<AtomicBool>,
     mut cmd_rx: UnboundedReceiver<ClipCoordCmd>,
     offer_tx: UnboundedSender<ClipOffer>,
+    command_handler: crate::CommandHandler,
 ) {
     // Seq of the offer the host most recently announced; a client fetch naming a different seq is
     // stale (the host clipboard moved on) and is declined.
@@ -135,8 +138,8 @@ async fn run(
             }
             accepted = conn.accept_bi() => {
                 let Ok((mut send, mut recv)) = accepted else { break }; // connection gone
-                // The control stream is already accepted at the handshake, so every stream
-                // here is a clipboard fetch OR a bulk file transfer — route by kind, off-task.
+                // The control stream is already accepted at the handshake; clipboard, file
+                // and command streams are routed by kind off-task.
                 let backend = Arc::clone(&backend);
                 let host_seq = Arc::clone(&host_seq);
                 let enabled = clip_enabled.load(Ordering::SeqCst);
@@ -147,6 +150,9 @@ async fn run(
                         }
                         Ok(k) if k == yunhuan_core::quic::filestream::FILE_STREAM_KIND => {
                             crate::host::files::handle_stream(send, recv).await;
+                        }
+                        Ok(k) if k == yunhuan_core::quic::commandstream::COMMAND_STREAM_KIND => {
+                            command_handler(send, recv).await;
                         }
                         _ => {
                             let _ = send.reset(clipstream::cancelled_code());

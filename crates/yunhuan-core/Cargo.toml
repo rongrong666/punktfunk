@@ -23,7 +23,7 @@ default = []
 tls = ["dep:rustls", "dep:sha2", "dep:rustls-pki-types"]
 # Control-plane QUIC (pairing, config, reverse audio). tokio is permitted ONLY here,
 # never on the per-frame hot path. Off by default so the core stays runtime-free.
-quic = ["tls", "dep:quinn", "dep:tokio", "dep:rcgen", "dep:hmac", "dep:spake2", "dep:opus"]
+quic = ["tls", "dep:quinn", "dep:tokio", "dep:rcgen", "dep:hmac", "dep:spake2", "dep:opus", "dep:serde", "dep:serde_json"]
 # Blocking-HTTP clients that must speak the SAME pinned TLS as the QUIC plane: `tls::ureq_agent`
 # hands ureq a caller-built `rustls::ClientConfig` (which is how `PinVerify` gets installed —
 # ureq's own `TlsConfig` has no hook for a custom verifier). Separate from `tls` because the
@@ -95,7 +95,9 @@ ureq = { version = "3", optional = true, default-features = false, features = [
 sha2 = { version = "0.11", optional = true }
 hmac = { version = "0.13", optional = true }
 spake2 = { version = "0.4", optional = true }
-tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "sync", "macros"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "sync", "macros", "io-util"] }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_json = { version = "1", optional = true }
 # In-core Opus (multistream) DECODE for the C-ABI `punktfunk_connection_next_audio_pcm` path —
 # used by embedders without a multistream-capable Opus decoder (Apple's AudioToolbox is
 # stereo-only). The Rust clients link `opus` themselves and decode the raw `next_audio` frames,

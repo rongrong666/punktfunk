@@ -46,7 +46,7 @@ struct OutputReady {
 /// Events the async decode loop reacts to. The codec's async-notify callbacks (which run on its
 /// internal looper thread) push the codec ones; the feeder thread pushes `Au`. Each carries only
 /// owned/`Copy` data so the callback closures satisfy the `Send` bound and never touch the codec.
-pub(super) enum DecodeEvent {
+pub(crate) enum DecodeEvent {
     /// A received access unit from the feeder, ready to queue into the decoder. The `u32` is the
     /// feeder's [`NativeClient::note_frame_index`] verdict — the forward frame-index gap's WIDTH
     /// (0 = none), so the loop arms the freeze gate with the same signal and pre-credits the
@@ -70,6 +70,8 @@ pub(super) enum DecodeEvent {
     /// time + the previous buffer's release fence, forwarded from the completion callback (a binder
     /// thread) so the decode loop applies it on its own thread.
     PresentComplete(super::surface_control::PresentComplete),
+    /// The SurfaceView's on-screen size changed; update the ASC destination on the next present.
+    Resize(i32, i32),
     /// The codec reported an error; `fatal` when neither recoverable nor transient.
     Error { fatal: bool },
 }
@@ -87,6 +89,8 @@ pub(super) fn run_async(
     shutdown: Arc<AtomicBool>,
     stats: Arc<crate::stats::VideoStats>,
     opts: DecodeOptions,
+    ev_tx: mpsc::Sender<DecodeEvent>,
+    ev_rx: mpsc::Receiver<DecodeEvent>,
 ) {
     let DecodeOptions {
         decoder_name,
@@ -115,9 +119,7 @@ pub(super) fn run_async(
         "decode: codec mime = {mime}, decoder = {codec_name} (async, low-latency feature: {ll_feature})"
     );
 
-    // The event channel: the callbacks + feeder push, this loop pulls. `Sender` is `Send`, so the
-    // callback closures (each capturing a clone) satisfy the async-notify `Send` bound.
-    let (ev_tx, ev_rx) = mpsc::channel::<DecodeEvent>();
+    // The shared channel also carries Kotlin's surface-resize events. Codec callbacks only push.
     // Install the callbacks BEFORE configure()/start() so we're in async mode from the first buffer.
     // Each just forwards an index/flag — no codec access here (the codec owns these closures).
     {
@@ -397,6 +399,10 @@ pub(super) fn run_async(
         if let Some(ev) = ev0 {
             if let DecodeEvent::PresentComplete(pc) = ev {
                 present_completes.push(pc);
+            } else if let DecodeEvent::Resize(w, h) = ev {
+                if let Some(a) = asc.as_mut() {
+                    a.resize(w, h);
+                }
             } else {
                 aus_dropped += u64::from(dispatch_event(
                     ev,
@@ -417,6 +423,10 @@ pub(super) fn run_async(
         while let Ok(ev) = ev_rx.try_recv() {
             if let DecodeEvent::PresentComplete(pc) = ev {
                 present_completes.push(pc);
+            } else if let DecodeEvent::Resize(w, h) = ev {
+                if let Some(a) = asc.as_mut() {
+                    a.resize(w, h);
+                }
             } else {
                 aus_dropped += u64::from(dispatch_event(
                     ev,
@@ -901,7 +911,7 @@ fn dispatch_event(
         }
         // Intercepted by the caller before it ever reaches here (routed to the ASC backend on the
         // decode thread); this arm keeps the match exhaustive.
-        DecodeEvent::PresentComplete(_) => {}
+        DecodeEvent::PresentComplete(_) | DecodeEvent::Resize(_, _) => {}
     }
     false
 }

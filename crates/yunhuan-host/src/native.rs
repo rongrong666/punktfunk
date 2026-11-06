@@ -1657,7 +1657,13 @@ async fn serve_session(
     // uniform; `ClipControl` then resolves NOT_PERMITTED, and the decline loop below still
     // answers stray fetch streams, exactly the disabled-policy behavior.
     let clip = if initial_grants & GRANT_CLIPBOARD != 0 {
-        pf_clipboard::start(conn.clone(), clip_enabled.clone(), compositor.is_some()).await
+        pf_clipboard::start(
+            conn.clone(),
+            clip_enabled.clone(),
+            compositor.is_some(),
+            crate::command_agent::handle_stream,
+        )
+        .await
     } else {
         let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let (_offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1742,10 +1748,10 @@ async fn serve_session(
         }
         _ => drop(access_tx),
     }
-    // Fetch streams with no backend behind them are answered `CLIP_FETCH_UNAVAILABLE` instead of
-    // hanging (the coordinator owns `accept_bi` when a backend is live — exactly one consumer).
-    if !clip_available && pf_clipboard::enabled() {
-        pf_clipboard::spawn_decline_loop(conn.clone());
+    // With no clipboard backend this loop declines fetches and still routes command streams;
+    // the coordinator owns `accept_bi` when a backend is live — exactly one consumer.
+    if !clip_available {
+        pf_clipboard::spawn_decline_loop(conn.clone(), crate::command_agent::handle_stream);
     }
 
     // Input plane: QUIC datagrams → channel → a native per-session thread. Pointer/keyboard

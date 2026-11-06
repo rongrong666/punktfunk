@@ -28,10 +28,22 @@ internal data class WgDial(val host: String, val port: Int, val tunnelUp: Boolea
  * return means the host needs the tunnel and it failed to start — the "wg" last-error token is
  * already set for the UI. Call off the main thread.
  */
-internal fun wgDialTarget(context: Context, host: String, port: Int, wgServerPub: String?): WgDial? {
+internal fun wgDialTarget(
+    context: Context,
+    host: String,
+    port: Int,
+    wgServerPub: String?,
+    wgClientKey: String? = null,
+): WgDial? {
     val pub = wgServerPub ?: KnownHostStore(context).get(host, port)?.wgServerPub.orEmpty()
     if (pub.isEmpty()) return WgDial(host, port, tunnelUp = false)
-    val res = NativeBridge.nativeWgStart("$host:$port", pub, context.filesDir.absolutePath)
+    val res = if (wgClientKey.isNullOrEmpty()) {
+        NativeBridge.nativeWgStart("$host:$port", pub, context.filesDir.absolutePath)
+    } else {
+        NativeBridge.nativeWgStartWithKey(
+            "$host:$port", pub, context.filesDir.absolutePath, wgClientKey,
+        )
+    }
     if (res != "ok") {
         Log.e("pf.wg", "tunnel start failed for $host:$port — $res")
         return null
@@ -60,6 +72,7 @@ suspend fun connectToHost(
      * resolves from the record; the trust-detour legs pass theirs explicitly.
      */
     wgServerPub: String? = null,
+    wgClientKey: String? = null,
 ): Long {
     // Advertise HDR only when the user enabled it AND this device's display can present it (else the
     // host sends a proper SDR stream rather than PQ the panel would mis-tone-map).
@@ -113,7 +126,7 @@ suspend fun connectToHost(
         // WG-only host: the tunnel comes up FIRST and the dial then aims at the relay's loopback
         // listener — nativeConnect itself runs unchanged, and a failed dial brings the tunnel
         // straight back down (a live session's teardown stops it via nativeClose).
-        val dial = wgDialTarget(context, host, port, wgServerPub) ?: return@withContext 0L
+        val dial = wgDialTarget(context, host, port, wgServerPub, wgClientKey) ?: return@withContext 0L
         val handle = NativeBridge.nativeConnect(
             dial.host, dial.port, w, h, hz,
             identity.certPem, identity.privateKeyPem, pinHex,

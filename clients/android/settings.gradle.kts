@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "punktfunk-android"
-include(":app", ":kit")
+include(":app", ":kit", ":streamkit")

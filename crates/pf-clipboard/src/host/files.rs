@@ -3,10 +3,10 @@
 //! downloads/listings are served only from `<Desktop>\dianman-outgoing` (never the
 //! wider filesystem — no traversal, no symlinks, bare basenames only).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use yunhuan_core::quic::filestream as fs;
 use yunhuan_core::quic::clipstream;
+use yunhuan_core::quic::filestream as fs;
 
 /// The interactive user's desktop. The host runs as LocalSystem, so this is resolved
 /// through the active console session's username; Public\Desktop is the fallback for
@@ -18,8 +18,8 @@ pub(crate) fn desktop_dir() -> PathBuf {
         return PathBuf::from(home);
     }
     use windows::Win32::System::RemoteDesktop::{
-        WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW,
-        WTSUserName, WTS_CURRENT_SERVER_HANDLE,
+        WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSUserName,
+        WTS_CURRENT_SERVER_HANDLE,
     };
     let session = unsafe { WTSGetActiveConsoleSessionId() };
     if session != 0xFFFF_FFFF {
@@ -69,6 +69,11 @@ fn outgoing_dir() -> PathBuf {
 fn upload_dest(name: &str) -> Option<PathBuf> {
     let clean = fs::sanitize_name(name)?;
     let dir = desktop_dir();
+    // 目录可能不存在（云电脑首次登录/还没进过桌面）：先建，别 File::create 失败。
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(dir = %dir.display(), error = %e, "upload: cannot create the desktop dir");
+        return None;
+    }
     let path = dir.join(&clean);
     // Never overwrite: `name (1).ext`, `name (2).ext`, …
     if !path.exists() {
@@ -145,7 +150,9 @@ async fn upload(mut send: quinn::SendStream, mut recv: quinn::RecvStream) {
 
 async fn upload_inner(recv: &mut quinn::RecvStream) -> Result<(), u8> {
     use std::io::Write as _;
-    let name = fs::read_name(recv).await.map_err(|_| fs::STATUS_FORBIDDEN)?;
+    let name = fs::read_name(recv)
+        .await
+        .map_err(|_| fs::STATUS_FORBIDDEN)?;
     let size = fs::read_u64(recv).await.map_err(|_| fs::STATUS_IO)?;
     if size > fs::MAX_FILE_BYTES {
         return Err(fs::STATUS_TOO_LARGE);
@@ -153,14 +160,28 @@ async fn upload_inner(recv: &mut quinn::RecvStream) -> Result<(), u8> {
     let Some(dest) = upload_dest(&name) else {
         return Err(fs::STATUS_FORBIDDEN);
     };
-    let mut file = std::fs::File::create(&dest).map_err(|_| fs::STATUS_IO)?;
+    let mut file = match std::fs::File::create(&dest) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(path = %dest.display(), error = %e, "upload: create failed");
+            return Err(fs::STATUS_IO);
+        }
+    };
     let mut left = size;
     let mut buf = vec![0u8; fs::CHUNK];
     while left > 0 {
         let want = left.min(buf.len() as u64) as usize;
-        let n = recv.read(&mut buf[..want]).await.map_err(|_| fs::STATUS_IO)?;
+        let n = match recv.read(&mut buf[..want]).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!(path = %dest.display(), error = %e, "upload: read body failed (connection dropped)");
+                let _ = std::fs::remove_file(&dest);
+                return Err(fs::STATUS_IO);
+            }
+        };
         let Some(n) = n else {
             // Requester went away mid-body: drop the partial file, never leave it behind.
+            tracing::warn!(path = %dest.display(), left, "upload: stream ended before the body was complete");
             let _ = std::fs::remove_file(&dest);
             return Err(fs::STATUS_IO);
         };
@@ -195,7 +216,9 @@ async fn download(mut send: quinn::SendStream, mut recv: quinn::RecvStream) {
     let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
     let md = std::fs::symlink_metadata(&path).ok();
     let servable = canon.starts_with(&canon_base)
-        && md.as_ref().is_some_and(|m| m.file_type().is_file() && !m.file_type().is_symlink());
+        && md
+            .as_ref()
+            .is_some_and(|m| m.file_type().is_file() && !m.file_type().is_symlink());
     if !servable {
         let _ = fs::write_status(&mut send, fs::STATUS_NO_SUCH_FILE).await;
         return;

@@ -83,7 +83,7 @@ private fun HoldWindowInsetsListeners() {
     remember(WindowInsets.systemBars) {}
 }
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
     /**
      * The active stream session handle (0 = not streaming). Set by [StreamScreen] while it's shown.
      * `dispatchKeyEvent` is the earliest, most reliable key hook — above Compose's focus system —
@@ -229,6 +229,8 @@ class MainActivity : ComponentActivity() {
      * entirely). `FocusManager.moveFocus` is the public API for exactly this.
      */
     private var sc2MoveFocus: ((androidx.compose.ui.focus.FocusDirection) -> Boolean)? = null
+
+    open fun streamLaunchConfig(): io.unom.punktfunk.kit.StreamLaunchConfig? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

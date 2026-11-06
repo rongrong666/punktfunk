@@ -81,6 +81,11 @@ pub enum ClipCoordCmd {
     RemoteOffer { seq: u32, mimes: Vec<String> },
 }
 
+pub type CommandHandlerFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = ()> + Send + 'static>,
+>;
+pub type CommandHandler = fn(quinn::SendStream, quinn::RecvStream) -> CommandHandlerFuture;
+
 /// Handle to the host clipboard coordinator, held by the session control loop.
 pub struct ClipCoord {
     /// Whether a real backend is live. `false` on gamescope / older GNOME / an unsupported
@@ -101,19 +106,20 @@ pub async fn start(
     conn: quinn::Connection,
     clip_enabled: Arc<AtomicBool>,
     has_compositor: bool,
+    command_handler: CommandHandler,
 ) -> ClipCoord {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let available = if has_compositor && enabled() {
-        host::session::start(conn, clip_enabled, cmd_rx, offer_tx).await
+        host::session::start(conn, clip_enabled, cmd_rx, offer_tx, command_handler).await
     } else {
-        drop((conn, clip_enabled, cmd_rx, offer_tx));
+        drop((conn, clip_enabled, cmd_rx, offer_tx, command_handler));
         false
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let available = {
-        let _ = (conn, clip_enabled, cmd_rx, offer_tx, has_compositor);
+        let _ = (conn, clip_enabled, cmd_rx, offer_tx, has_compositor, command_handler);
         false
     };
     ClipCoord {
@@ -129,16 +135,20 @@ pub async fn start(
 /// no backend bound (gamescope / older GNOME / a not-yet-implemented platform), so a stray or
 /// hostile fetch stream is answered `CLIP_FETCH_UNAVAILABLE` instead of hanging. Exactly one
 /// `accept_bi` consumer runs (this OR the coordinator). The control stream is the FIRST bi-stream
-/// (already accepted at the handshake), so this loop only ever sees clipboard fetch streams; it
-/// dies with the connection.
-pub fn spawn_decline_loop(conn: quinn::Connection) {
+/// (already accepted at the handshake); later streams are clipboard fetches or command tasks.
+/// The loop dies with the connection.
+pub fn spawn_decline_loop(conn: quinn::Connection, command_handler: CommandHandler) {
     tokio::spawn(async move {
-        use yunhuan_core::quic::{clipstream, ClipFetchHdr, CLIP_FETCH_UNAVAILABLE};
+        use yunhuan_core::quic::{clipstream, commandstream, ClipFetchHdr, CLIP_FETCH_UNAVAILABLE};
         while let Ok((mut send, mut recv)) = conn.accept_bi().await {
             tokio::spawn(async move {
                 // Validate the stream header + request; a malformed/unknown stream is dropped.
                 match clipstream::read_stream_header(&mut recv).await {
                     Ok(k) if k == clipstream::CLIP_STREAM_KIND_FETCH => {}
+                    Ok(k) if k == commandstream::COMMAND_STREAM_KIND => {
+                        command_handler(send, recv).await;
+                        return;
+                    }
                     _ => {
                         let _ = send.reset(clipstream::cancelled_code());
                         return;

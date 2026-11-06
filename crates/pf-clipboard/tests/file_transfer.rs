@@ -9,12 +9,9 @@ async fn upload_list_download_roundtrip() {
     let home = std::env::temp_dir().join(format!("yh-xfer-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     #[allow(unsafe_code)]
-    unsafe { std::env::set_var("YUNHUAN_TRANSFER_HOME", &home) };
-    // Seed the outgoing dir with a known file to download.
-    let out = home.join("dianman-outgoing");
-    std::fs::create_dir_all(&out).unwrap();
-    std::fs::write(out.join("seed.txt"), b"seed-body").unwrap();
-
+    unsafe {
+        std::env::set_var("YUNHUAN_TRANSFER_HOME", &home)
+    };
     // Host endpoint: accept file streams on one connection, route by kind like the
     // clipboard session does.
     let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -23,7 +20,9 @@ async fn upload_list_download_roundtrip() {
         let incoming = server.accept().await.expect("incoming");
         let conn = incoming.await.expect("host connect");
         loop {
-            let Ok((mut send, mut recv)) = conn.accept_bi().await else { break };
+            let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+                break;
+            };
             tokio::spawn(async move {
                 match yunhuan_core::quic::clipstream::read_stream_header(&mut recv).await {
                     Ok(k) if k == fs::FILE_STREAM_KIND => {
@@ -61,6 +60,32 @@ async fn upload_list_download_roundtrip() {
         assert_eq!(fs::read_status(&mut recv).await.unwrap(), fs::STATUS_OK);
         assert_eq!(std::fs::read(home.join("hello (1).txt")).unwrap(), b"hi");
     }
+    // Exercise the same body size as the installer that exposed the remote failure.
+    {
+        let (mut send, mut recv) = fs::open_op(&conn, fs::OP_UPLOAD).await.unwrap();
+        fs::write_name(&mut send, "large-installer.exe").await.unwrap();
+        let size = 43_643_496u64;
+        fs::write_u64(&mut send, size).await.unwrap();
+        let buf = vec![0x5au8; fs::CHUNK];
+        let mut left = size;
+        while left > 0 {
+            let want = left.min(buf.len() as u64) as usize;
+            send.write_all(&buf[..want]).await.unwrap();
+            left -= want as u64;
+        }
+        let _ = send.finish();
+        assert_eq!(fs::read_status(&mut recv).await.unwrap(), fs::STATUS_OK);
+        assert_eq!(
+            std::fs::metadata(home.join("large-installer.exe")).unwrap().len(),
+            size
+        );
+    }
+    // Seed the outgoing dir only after the uploads: the first upload must create a
+    // previously missing desktop directory itself.
+    let out = home.join("dianman-outgoing");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("seed.txt"), b"seed-body").unwrap();
+
     // 3) List: the uploaded files are NOT in the outgoing dir; only the seed is.
     {
         let (mut send, mut recv) = fs::open_op(&conn, fs::OP_LIST).await.unwrap();
@@ -90,7 +115,10 @@ async fn upload_list_download_roundtrip() {
         let (mut send, mut recv) = fs::open_op(&conn, fs::OP_DOWNLOAD).await.unwrap();
         fs::write_name(&mut send, "../hello.txt").await.unwrap();
         let _ = send.finish();
-        assert_eq!(fs::read_status(&mut recv).await.unwrap(), fs::STATUS_FORBIDDEN);
+        assert_eq!(
+            fs::read_status(&mut recv).await.unwrap(),
+            fs::STATUS_FORBIDDEN
+        );
     }
 
     drop(conn);

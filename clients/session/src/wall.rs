@@ -11,7 +11,8 @@
 //!
 //! Stdout contract (the shell parses these): `{"tile":N,"ready":true}` per tile,
 //! `{"ready":true}` once when the first tile connects, `{"tile":N,"error"|"ended": …}`
-//! per tile outcome, and one `{"ended": …}` when the wall itself closes. With the spec's
+//! per tile outcome, `command_result`/`command_error` per exec request, and one
+//! `{"ended": …}` when the wall itself closes. With the spec's
 //! `input` routing on: `{"control":"broadcast"}` once at startup in broadcast mode, and in
 //! single mode `{"tile":N,"control":true}` when a tile becomes the control target plus
 //! `{"control":"off"}` when Esc drops the selection. Exit codes are the session binary's:

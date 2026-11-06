@@ -1891,6 +1891,18 @@
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+#define COMMAND_STREAM_KIND 3
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define MAX_COMMAND_BYTES (16 * 1024)
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+#define MAX_RESPONSE_BYTES (256 * 1024)
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Stream-kind byte for file transfer (clipboard fetch is 0x01).
 #define FILE_STREAM_KIND 2
 #endif

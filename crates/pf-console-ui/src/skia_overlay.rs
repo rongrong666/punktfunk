@@ -50,6 +50,8 @@ struct Drawn {
     access: Option<String>,
     /// The transient access toast (holds the hint pill's slot while up).
     notice: Option<String>,
+    /// File-transfer progress/completion pill over the live stream.
+    transfer: Option<String>,
     /// The mic-mute badge is up. Part of the damage key like everything else here — the badge
     /// is static once drawn, so a muted stream still re-renders nothing per frame.
     mic_muted: bool,
@@ -70,6 +72,8 @@ struct Drawn {
     /// The menu's panel is open. Part of the damage key: opening/closing must redraw even
     /// though nothing the run loop feeds us changed (the flag is the overlay's own state).
     menu_open: bool,
+    /// The menu chip whose hover instructions are currently drawn.
+    menu_tooltip: Option<MenuChip>,
 }
 
 /// The stream chrome's base metrics, in pixels at 100 % scale (96 dpi). Everything here is
@@ -138,6 +142,7 @@ pub struct SkiaOverlay {
     /// The stream control menu's panel is open (the top-center 功能 button toggles it).
     /// The overlay owns this flag — the run loop only feeds the model (`FrameCtx::menu`).
     menu_open: bool,
+    menu_tooltip: Option<MenuChip>,
     /// The rects the last menu draw produced (button + panel + chips). The hit-test reads
     /// exactly these — per the `PointerInput` contract a click is tested against what was
     /// drawn, never against a re-derived layout. `None` while the menu isn't drawn.
@@ -185,6 +190,7 @@ impl SkiaOverlay {
             banner_text: None,
             resizing_since: None,
             menu_open: false,
+            menu_tooltip: None,
             menu_geom: None,
             pending: std::collections::VecDeque::new(),
             menu_font: None,
@@ -402,6 +408,7 @@ impl Overlay for SkiaOverlay {
         };
         match input {
             PointerInput::Down { x, y, .. } => {
+                self.menu_tooltip = None;
                 if !self.menu_diag_click {
                     self.menu_diag_click = true;
                     tracing::debug!(
@@ -468,9 +475,25 @@ impl Overlay for SkiaOverlay {
                 tracing::info!("menu: panel closed by outside click");
                 true
             }
-            // Hover/scroll over the open panel is the menu's — a wheel tick must not leak
-            // to the host under it. Anything else belongs to capture/forwarding.
-            PointerInput::Move { x, y } | PointerInput::Wheel { x, y, .. } => {
+            PointerInput::Move { x, y } => {
+                self.menu_tooltip = if self.menu_open {
+                    match menu_chip_at(geom, x, y) {
+                        Some(MenuChip::FetchFiles) => Some(MenuChip::FetchFiles),
+                        Some(MenuChip::Codec(bit))
+                            if bit == yunhuan_core::quic::CODEC_H264
+                                || bit == yunhuan_core::quic::CODEC_AV1 =>
+                        {
+                            Some(MenuChip::Codec(bit))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                self.menu_open && geom.panel.is_some_and(|p| p.contains(Point::new(x, y)))
+            }
+            // A wheel tick over the open panel must not leak to the host under it.
+            PointerInput::Wheel { x, y, .. } => {
                 self.menu_open && geom.panel.is_some_and(|p| p.contains(Point::new(x, y)))
             }
             _ => false,
@@ -575,6 +598,7 @@ impl Overlay for SkiaOverlay {
             && ctx.hint.is_none()
             && ctx.access.is_none()
             && ctx.notice.is_none()
+            && ctx.transfer.is_none()
             && !ctx.mic_muted
             && ctx.menu.is_none()
             && banner_step == 0
@@ -594,12 +618,14 @@ impl Overlay for SkiaOverlay {
             hint: ctx.hint.map(str::to_owned),
             access: ctx.access.map(str::to_owned),
             notice: ctx.notice.map(str::to_owned),
+            transfer: ctx.transfer.map(str::to_owned),
             mic_muted: ctx.mic_muted,
             scale_pct: (scale * 100.0).round() as u16,
             banner_step,
             resize_step,
             menu: ctx.menu,
             menu_open: self.menu_open,
+            menu_tooltip: self.menu_tooltip,
         };
         if want == self.drawn {
             // Unchanged — hand the presenter the already-rendered image.
@@ -619,7 +645,7 @@ impl Overlay for SkiaOverlay {
         // below pin `self` to disjoint fields.
         // The stats OSD's labels are Chinese — the monospace face is Latin-only in
         // practice, so the panel draws in the menu's CJK-capable face.
-        if want.stats.is_some() || ctx.menu.is_some() {
+        if want.stats.is_some() || want.transfer.is_some() || ctx.menu.is_some() {
             self.ensure_menu_font();
         }
         let gpu = self.gpu.as_mut().expect("init ran");
@@ -651,9 +677,13 @@ impl Overlay for SkiaOverlay {
         if let Some(access) = &want.access {
             draw_access_chip(canvas, font, access, ctx.width, right_top, scale);
         }
+        // Transfer state remains visible in direct-connect mode (where there is no shell).
+        if let Some(transfer) = &want.transfer {
+            let transfer_font = self.menu_font.as_ref().expect("ensured above");
+            draw_transfer_pill(canvas, transfer_font, transfer, ctx.width, ctx.height, scale);
         // The access toast outranks the capture hint for its few seconds — an "Access
         // ends in 1 m" must not lose the slot to "click to capture".
-        if let Some(notice) = &want.notice {
+        } else if let Some(notice) = &want.notice {
             draw_hint_pill(canvas, font, notice, ctx.width, ctx.height, 1.0, scale);
         } else if let Some(hint) = &want.hint {
             draw_hint_pill(canvas, font, hint, ctx.width, ctx.height, 1.0, scale);
@@ -707,6 +737,11 @@ impl Overlay for SkiaOverlay {
                     chips = ?g.chips.iter().map(|(l, _, r, _)| (*l, *r)).collect::<Vec<_>>(),
                     "menu: panel geometry"
                 );
+            }
+            if let Some(text) = want.menu_tooltip.and_then(menu_tooltip_text) {
+                if let Some(panel) = self.menu_geom.as_ref().and_then(|g| g.panel) {
+                    draw_menu_tooltip(canvas, menu_font, panel, ctx.width, scale, text);
+                }
             }
         } else {
             self.menu_geom = None;
@@ -1079,6 +1114,17 @@ fn draw_resize_scrim(
     );
 }
 
+fn draw_transfer_pill(
+    canvas: &Canvas,
+    base_font: &Font,
+    text: &str,
+    width: u32,
+    height: u32,
+    scale: f32,
+) {
+    draw_pill(canvas, base_font, text, width, height, 1.0, scale, true);
+}
+
 /// The capture hint / start banner: a centered pill near the bottom edge. `scale` = the display's
 /// UI scale (the text size already rides in `font`).
 fn draw_hint_pill(
@@ -1089,6 +1135,19 @@ fn draw_hint_pill(
     height: u32,
     alpha: f32,
     scale: f32,
+) {
+    draw_pill(canvas, base_font, text, width, height, alpha, scale, false);
+}
+
+fn draw_pill(
+    canvas: &Canvas,
+    base_font: &Font,
+    text: &str,
+    width: u32,
+    height: u32,
+    alpha: f32,
+    scale: f32,
+    centered: bool,
 ) {
     // The capture hint is one long line that already fills most of a 1280 px window at 100 %;
     // scaled by a 2× display it would overrun both edges, so fit it to the window (a 4 % gutter
@@ -1105,7 +1164,11 @@ fn draw_hint_pill(
     let w = text_w + 2.0 * pad_x;
     let h = line_h + 2.0 * pad_y;
     let x = (width as f32 - w) / 2.0;
-    let y = height as f32 - h - base::PILL_BOTTOM * scale;
+    let y = if centered {
+        (height as f32 - h) / 2.0
+    } else {
+        height as f32 - h - base::PILL_BOTTOM * scale
+    };
     canvas.draw_rrect(
         RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), h / 2.0, h / 2.0),
         &fill(Color4f::new(0.0, 0.0, 0.0, 0.62 * alpha)),
@@ -1115,6 +1178,52 @@ fn draw_hint_pill(
         Point::new(x + pad_x, y + pad_y - metrics.ascent),
         font,
         &fill(Color4f::new(1.0, 1.0, 1.0, 0.92 * alpha)),
+    );
+}
+
+fn menu_tooltip_text(chip: MenuChip) -> Option<&'static str> {
+    match chip {
+        MenuChip::FetchFiles => Some(
+            "操作步骤：将文件放入远程桌面 dianman-outgoing，点击取回后保存到本地桌面 dianman-incoming 文件夹",
+        ),
+        MenuChip::Codec(bit) if bit == yunhuan_core::quic::CODEC_AV1 => {
+            Some("40系及以上显卡可用")
+        }
+        MenuChip::Codec(bit) if bit == yunhuan_core::quic::CODEC_H264 => {
+            Some("低配电脑推荐使用")
+        }
+        _ => None,
+    }
+}
+
+fn draw_menu_tooltip(
+    canvas: &Canvas,
+    base_font: &Font,
+    panel: Rect,
+    width: u32,
+    scale: f32,
+    text: &str,
+) {
+    let pill_w =
+        |s: f32| chrome_font(base_font, s).measure_str(text, None).0 + 2.0 * base::PILL_PAD_X * s;
+    let scale = fit_scale(scale, pill_w(scale), width as f32 * 0.96);
+    let font = &chrome_font(base_font, scale);
+    let (_, metrics) = font.metrics();
+    let line_h = metrics.descent - metrics.ascent;
+    let (pad_x, pad_y) = (base::PILL_PAD_X * scale, base::PILL_PAD_Y * scale);
+    let w = font.measure_str(text, None).0 + 2.0 * pad_x;
+    let h = line_h + 2.0 * pad_y;
+    let x = (width as f32 - w) / 2.0;
+    let y = panel.bottom + base::MENU_PANEL_GAP * scale;
+    canvas.draw_rrect(
+        RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), h / 2.0, h / 2.0),
+        &fill(Color4f::new(0.0, 0.0, 0.0, 0.88)),
+    );
+    canvas.draw_str(
+        text,
+        Point::new(x + pad_x, y + pad_y - metrics.ascent),
+        font,
+        &fill(Color4f::new(1.0, 1.0, 1.0, 0.96)),
     );
 }
 
@@ -1563,6 +1672,44 @@ mod tests {
             let panel = geom.panel.expect("open");
             assert_eq!(menu_chip_at(&geom, panel.left - 10.0, panel.center_y()), None);
         }
+    }
+
+    #[test]
+    fn menu_tooltip_follows_the_pointer() {
+        let font = test_font();
+        let geom = menu_layout(&font, 1280, 1.0, true, false, 0.0, false, true);
+        let panel = geom.panel.expect("open");
+        let mut overlay = SkiaOverlay::new();
+        overlay.menu_open = true;
+        overlay.menu_geom = Some(geom);
+
+        for (wanted, text) in [
+            (MenuChip::FetchFiles, "dianman-outgoing"),
+            (MenuChip::Codec(yunhuan_core::quic::CODEC_H264), "低配电脑"),
+            (MenuChip::Codec(yunhuan_core::quic::CODEC_AV1), "40系"),
+        ] {
+            let rect = overlay
+                .menu_geom
+                .as_ref()
+                .and_then(|g| {
+                    g.chips
+                        .iter()
+                        .find(|(_, chip, _, _)| *chip == wanted)
+                        .map(|(_, _, rect, _)| *rect)
+                })
+                .expect("tooltip chip");
+            assert!(overlay.handle_pointer(PointerInput::Move {
+                x: rect.center_x(),
+                y: rect.center_y(),
+            }));
+            assert_eq!(overlay.menu_tooltip, Some(wanted));
+            assert!(menu_tooltip_text(wanted).unwrap().contains(text));
+        }
+        assert!(!overlay.handle_pointer(PointerInput::Move {
+            x: panel.right + 10.0,
+            y: panel.center_y(),
+        }));
+        assert_eq!(overlay.menu_tooltip, None);
     }
 
     /// The open gesture's click zone: captured-relative (rough aim by the host cursor)

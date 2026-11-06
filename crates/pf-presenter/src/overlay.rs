@@ -63,6 +63,9 @@ pub struct FrameCtx<'a> {
     /// A transient access toast ("Access is now Controller only", "Access ends in 5 m") —
     /// takes the hint pill's slot with priority while up. The run loop owns its timing.
     pub notice: Option<&'a str>,
+    /// File-transfer progress/completion, shown over the live stream in both browse and
+    /// direct-connect modes. This is stream chrome, not a session lifecycle state.
+    pub transfer: Option<&'a str>,
     /// The user muted their microphone mid-stream (Ctrl+Alt+Shift+V). Draws a persistent
     /// badge, deliberately independent of the stats tier: a muted mic is a fact about what
     /// the host is hearing, and "did my mute take?" must be answerable with the overlay off.

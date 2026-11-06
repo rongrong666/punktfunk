@@ -940,6 +940,7 @@ fun StreamScreen(session: ActiveSession, onSessionEnded: (SessionEndReason) -> U
                         }
 
                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            NativeBridge.nativeResizeVideo(handle, width, height)
                             // Re-assert the frame-rate vote: a buffer-geometry change can reset
                             // the surface's frame-rate setting on some OEM builds, silently
                             // dropping the 120 Hz pin mid-stream. Mirrors the native hint's
@@ -1113,6 +1114,17 @@ fun StreamScreen(session: ActiveSession, onSessionEnded: (SessionEndReason) -> U
                 }
             },
         )
+        if (hasTouch && pointerOk) {
+            VirtualControls(
+                handle = handle,
+                router = { activity?.gamepadRouter },
+                onKeyboard = {
+                    if (accessGrants and SessionAccess.KEYBOARD != 0) {
+                        keyCapture?.setImeVisible(true)
+                    }
+                },
+            )
+        }
         // No standing mic element here: the in-stream mute control is deliberately absent until the
         // on-screen overlay UI lands and can carry it as one of its controls. Mute itself is intact
         // — the Select + Y chord toggles it, and the hint below is what confirms the toggle.

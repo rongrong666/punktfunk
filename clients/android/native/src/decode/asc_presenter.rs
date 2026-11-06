@@ -244,6 +244,10 @@ impl AscBackend {
         &self.reader_window
     }
 
+    pub(super) fn resize(&mut self, width: i32, height: i32) {
+        self.layer.resize(width, height);
+    }
+
     /// Re-anchor the cadence loop on the next frame — the discontinuity hook the decode loop calls
     /// when the re-anchor gate arms (a loss froze the picture and the decoder recovered behind it,
     /// so the source→presentable delay the loop measured no longer holds). No-op under latency.
