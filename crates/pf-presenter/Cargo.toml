@@ -1,6 +1,6 @@
 [package]
 name = "pf-presenter"
-description = "The Vulkan session presenter — SDL3 window, ash swapchain, frame present, input capture; the stage-2 presenter of punktfunk-planning linux-client-rearchitecture.md"
+description = "SDL3 session presenter — Vulkan, with a D3D11/WARP compatibility fallback on Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -52,6 +52,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+] }
+# Vulkan-less compatibility presenter: D3D11/WARP swap chain and CPU-frame upload.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
 ] }
 
 # Bulk file transfer and client-initiated command tasks use background runtimes/JSON.

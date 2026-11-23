@@ -30,14 +30,14 @@
 use super::{AppState, CONTROL_PORT};
 use crate::inject::gamepad::GamepadManager;
 use anyhow::{anyhow, Context, Result};
-use yunhuan_core::input::InputEvent;
-use yunhuan_core::quic::{classify, GrantClass, HdrMeta, GRANT_ALL};
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use yunhuan_core::input::InputEvent;
+use yunhuan_core::quic::{classify, GrantClass, HdrMeta, GRANT_ALL};
 
 /// Lifecycle gate for the control port (rust-safety WP0): binds 47999 only while the
 /// paired-client list is non-empty, so a never-paired host exposes no ENet at all.
@@ -1260,8 +1260,8 @@ mod tests {
     #[test]
     fn session_access_resolves_folds_edits_and_expires() {
         use crate::native_pairing::{Access, NativePairing};
-        use yunhuan_core::quic::{GRANT_ALL, GRANT_GAMEPAD};
         use std::sync::Arc;
+        use yunhuan_core::quic::{GRANT_ALL, GRANT_GAMEPAD};
         let x = 0u8;
         let p = std::env::temp_dir().join(format!(
             "pf-gs-session-access-{}-{}.json",

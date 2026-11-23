@@ -1090,7 +1090,7 @@ pub struct PresentPref {
     /// be requested. Resolved during device creation; never set by callers.
     pub fifo_latest_ready: bool,
     /// The session STARTED fullscreen. The mode is chosen once, at swapchain creation, so
-    /// this is the starting state and an F11 mid-session does not re-pick — consistent
+    /// this is the starting state and a Ctrl+Alt+Enter mid-session does not re-pick — consistent
     /// with the shells' "Display changes apply from the next session" footer, and why
     /// live present-mode switching is an explicit non-goal.
     pub fullscreen: bool,

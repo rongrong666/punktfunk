@@ -855,8 +855,7 @@ fn send_rumble(
 ) {
     let (low, high, lt, rt) = lv;
     let d: Vec<u8> = if envelope_on {
-        yunhuan_core::quic::encode_rumble_datagram_v3(pad, low, high, seq, ttl_ms, lt, rt)
-            .to_vec()
+        yunhuan_core::quic::encode_rumble_datagram_v3(pad, low, high, seq, ttl_ms, lt, rt).to_vec()
     } else {
         yunhuan_core::quic::encode_rumble_datagram(pad, low, high).to_vec()
     };
@@ -993,8 +992,7 @@ pub(super) fn input_thread(
             // below (virtual pads, pad-audio streamers) are unreachable without their grant even
             // if an upstream filter regresses.
             Ok(ClientInput::Event(ev))
-                if grants.load(Ordering::Relaxed)
-                    & yunhuan_core::quic::classify(ev.kind).bit()
+                if grants.load(Ordering::Relaxed) & yunhuan_core::quic::classify(ev.kind).bit()
                     != 0 =>
             {
                 match ev.kind {

@@ -22,7 +22,7 @@ the host. In the default mouse mode the pointer is also locked to the window —
 | **Ctrl+Alt+Shift+D** | Disconnect |
 | **Ctrl+Alt+Shift+S** | Cycle the [stats overlay](/docs/stats) — off · compact · normal · detailed |
 | **Ctrl+Alt+Shift+V** | Mute or unmute your microphone |
-| **F11** or **Alt+Enter** | Toggle fullscreen |
+| **Ctrl+Alt+Enter** | Toggle fullscreen |
 
 While input is released the session window prints the shortest list over the stream:
 

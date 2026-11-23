@@ -64,7 +64,7 @@ struct WallWg {
     server_pub: String,
     client_key: String,
     /// [QUIC, DATA] — consecutive, enforced here (the core handshake derives DATA as
-    /// QUIC+1; see `yunhuan_core::client::WG_RELAY_MODE`).
+    /// QUIC+1; see `yunhuan_core::client::NATIVE_RELAY_MODE`).
     relay: [u16; 2],
 }
 
@@ -158,25 +158,23 @@ fn spawn_relay(host: &WallHost, wg: &WallWg) -> Result<(Arc<AtomicBool>, std::th
                 .and_then(|mut it| it.next().ok_or(std::io::Error::other("no address")))
         })
         .map_err(|e: std::io::Error| format!("resolve {}: {e}", host.addr))?;
-    let cfg = pf_wgtunnel::client::ClientConfig {
+    let cfg = pf_native_link::client::ClientConfig {
         server: server_addr,
-            retarget: None,
-        private_key: pf_wgtunnel::keys::parse_private_key(&wg.client_key)
-            .map_err(|e| format!("wg client key: {e}"))?,
-        server_public: pf_wgtunnel::keys::parse_public_key(&wg.server_pub)
-            .map_err(|e| format!("wg server public key: {e}"))?,
+        coordination: None,
+        retarget: None,
+        target: pf_client_core::trust::parse_hex32(&host.fp_hex)
+            .ok_or_else(|| "invalid native host fingerprint".to_string())?,
         listen_quic: ([127, 0, 0, 1], lq).into(),
         listen_data: ([127, 0, 0, 1], ld).into(),
-        // The host-side service ports the gate dispatches on — always the standard pair.
-        quic_target_port: crate::WG_LOCAL_QUIC_PORT,
         data_target_port: crate::WG_LOCAL_DATA_PORT,
+        relay_data_port: pf_native_link::native::RELAY_DATA_PORT,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let stop_w = stop.clone();
     let thread = std::thread::Builder::new()
         .name(format!("wg-relay-{lq}"))
         .spawn(move || {
-            if let Err(e) = pf_wgtunnel::client::run_client_stoppable(cfg, stop_w) {
+            if let Err(e) = pf_native_link::client::run_client_stoppable(cfg, stop_w) {
                 tracing::error!("wg relay {lq}: {e:#}");
             }
         })
@@ -273,7 +271,7 @@ pub(crate) fn spawn_tile(
     let (dial_addr, dial_port, relay) = match &host.wg {
         Some(wg) => {
             let (stop, thread) = spawn_relay(host, wg).map_err(|e| format!("{}: {e}", host.name))?;
-            yunhuan_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
+            yunhuan_core::client::NATIVE_RELAY_MODE.store(true, Ordering::SeqCst);
             ("127.0.0.1".to_string(), wg.relay[0], Some((stop, thread)))
         }
         None => (host.addr.clone(), host.port, None),

@@ -11,7 +11,7 @@ use windows_reactor::*;
 /// does. Read-only — the keyboard bindings live in the session window (`pf-presenter`'s run
 /// loop), the controller chord in its gamepad service.
 const STREAM_SHORTCUTS: &[(&str, &str)] = &[
-    ("Alt+Enter", "切换全屏"),
+    ("Ctrl+Alt+Enter", "切换全屏"),
     (
         "Ctrl+Alt+Shift+Q",
         "释放捕获的输入（点击串流画面可重新捕获）",

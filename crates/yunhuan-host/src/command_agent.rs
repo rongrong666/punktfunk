@@ -89,7 +89,8 @@ impl Finish for CommandResponse {
 #[cfg(windows)]
 fn execute_interactive(task: &CommandRequest, started: Instant) -> CommandResponse {
     let mut result = result_for(task, started);
-    match crate::interactive::spawn_in_active_session(&format!("cmd.exe /c {}", task.command), None) {
+    match crate::interactive::spawn_in_active_session(&format!("cmd.exe /c {}", task.command), None)
+    {
         Ok(pid) => {
             result.status = "started".to_string();
             result.pid = Some(pid);
@@ -149,14 +150,12 @@ fn execute_capture(task: &CommandRequest, started: Instant, shell: &str) -> Comm
         }
     };
     let _ = child.wait();
-    result.stdout = String::from_utf8_lossy(
-        &out.recv_timeout(Duration::from_secs(2)).unwrap_or_default(),
-    )
-    .into_owned();
-    let stderr_text = String::from_utf8_lossy(
-        &err.recv_timeout(Duration::from_secs(2)).unwrap_or_default(),
-    )
-    .into_owned();
+    result.stdout =
+        String::from_utf8_lossy(&out.recv_timeout(Duration::from_secs(2)).unwrap_or_default())
+            .into_owned();
+    let stderr_text =
+        String::from_utf8_lossy(&err.recv_timeout(Duration::from_secs(2)).unwrap_or_default())
+            .into_owned();
     if !stderr_text.is_empty() {
         result.stderr = stderr_text;
     }
@@ -171,7 +170,8 @@ fn execute_capture(task: &CommandRequest, started: Instant, shell: &str) -> Comm
         None if timed_out => {
             result.status = "timeout".to_string();
             if result.stderr.is_empty() {
-                result.stderr = format!("command exceeded {}s and was terminated", timeout.as_secs());
+                result.stderr =
+                    format!("command exceeded {}s and was terminated", timeout.as_secs());
             }
         }
         None => {}

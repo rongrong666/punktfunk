@@ -9,6 +9,6 @@ set "PUNKTFUNK_BUILD_VERSION=0.31.0"
 set "SKIA_BINARIES_URL=file://C:/Users/dijia/tools/skia-binaries.tar.gz"
 cd /d C:\Users\dijia\punktfunk
 echo === build client ===
-cargo build --release --locked -p punktfunk-client-windows -p punktfunk-client-session -p punktfunk-cli --target x86_64-pc-windows-msvc
+cargo build --release --locked -p yunhuan-client-windows -p yunhuan-client-session -p yunhuan-cli --target x86_64-pc-windows-msvc
 if errorlevel 1 (echo CLIENT-BUILD-FAILED & exit /b 1)
 echo CLIENT-ALL-DONE

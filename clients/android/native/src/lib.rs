@@ -61,7 +61,7 @@ mod stats;
 mod wol;
 // Ungated like `wol`: pure `jni` + `yunhuan_core::client` (the reachability probe). Kotlin calls
 // it off the main thread to light saved-host "online" pips independently of mDNS.
-// Ungated like `discovery`/`wol`: pure `jni` + `pf-wgtunnel` (boringtun over std sockets, no
+// Ungated like `discovery`/`wol`: pure `jni` + `pf-native-link` (boringtun over std sockets, no
 // Android framework), so the JNI seam links into the host workspace build too. Kotlin only ever
 // calls it on device.
 mod wg;

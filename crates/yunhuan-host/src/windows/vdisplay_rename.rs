@@ -177,7 +177,13 @@ fn plan_stamp(
 /// Apply `policy` to one matched devnode's instance key (`{branch}\{name}`), following the
 /// `Driver` hop to the class key when the policy asks. Every failure warns and is counted in
 /// `report`, never propagated.
-fn stamp_devnode(hklm: &RegKey, branch: &str, name: &str, policy: &BrandPolicy, report: &mut RenameReport) {
+fn stamp_devnode(
+    hklm: &RegKey,
+    branch: &str,
+    name: &str,
+    policy: &BrandPolicy,
+    report: &mut RenameReport,
+) {
     let instance_id = format!(
         r"{}\{name}",
         branch.strip_prefix(ENUM_PREFIX).unwrap_or(branch)
@@ -194,7 +200,12 @@ fn stamp_devnode(hklm: &RegKey, branch: &str, name: &str, policy: &BrandPolicy, 
     let friendly: Option<String> = node.get_value("FriendlyName").ok();
     let mfg: Option<String> = node.get_value("Mfg").ok();
     let driver: Option<String> = node.get_value("Driver").ok();
-    let plan = plan_stamp(policy, friendly.as_deref(), mfg.as_deref(), driver.as_deref());
+    let plan = plan_stamp(
+        policy,
+        friendly.as_deref(),
+        mfg.as_deref(),
+        driver.as_deref(),
+    );
     if plan.friendly_name.is_none() {
         report.already_branded += 1;
     }
@@ -270,8 +281,8 @@ fn stamp_class_key(
     let provider: Option<String> = k.get_value("ProviderName").ok();
     let desc: Option<String> = k.get_value("DriverDesc").ok();
     let want_provider = provider.as_deref() != Some(BRAND);
-    let want_desc = (!driver_desc.is_empty() && desc.as_deref() != Some(driver_desc))
-        .then_some(driver_desc);
+    let want_desc =
+        (!driver_desc.is_empty() && desc.as_deref() != Some(driver_desc)).then_some(driver_desc);
     if !want_provider && want_desc.is_none() {
         return;
     }
@@ -345,7 +356,13 @@ pub fn ensure_vdisplay_brand() -> RenameReport {
             continue;
         }
         report.matched += 1;
-        stamp_devnode(&hklm, ENUM_ROOT_DISPLAY, &name, &DISPLAY_POLICY, &mut report);
+        stamp_devnode(
+            &hklm,
+            ENUM_ROOT_DISPLAY,
+            &name,
+            &DISPLAY_POLICY,
+            &mut report,
+        );
     }
     report
 }
@@ -399,7 +416,8 @@ pub fn ensure_audio_devnode_brand() -> RenameReport {
             media_root.open_subkey_with_flags(format!(r"{name}\Device Parameters"), KEY_READ);
         let (audio_role, has_pad) = match &params {
             Ok(k) => (
-                k.get_value::<u32, _>(crate::audio::minted::ROLE_MARKER).ok(),
+                k.get_value::<u32, _>(crate::audio::minted::ROLE_MARKER)
+                    .ok(),
                 k.get_raw_value(crate::audio::pad_endpoint::PAD_INDEX_VALUE)
                     .is_ok(),
             ),
@@ -432,10 +450,7 @@ mod tests {
     fn matches_the_new_brand_description() {
         // After one successful run the FriendlyName shows the new brand, but DeviceDesc keeps the
         // INF string — a rebuilt/resigned future package could carry the new brand in DeviceDesc.
-        assert!(is_punktfunk_vdisplay(
-            Some("Yunhuan Virtual Display"),
-            &[]
-        ));
+        assert!(is_punktfunk_vdisplay(Some("Yunhuan Virtual Display"), &[]));
     }
 
     #[test]
@@ -447,7 +462,10 @@ mod tests {
 
     #[test]
     fn hardware_id_match_is_case_insensitive() {
-        assert!(is_punktfunk_vdisplay(None, &["ROOT\\PF_VDISPLAY".to_string()]));
+        assert!(is_punktfunk_vdisplay(
+            None,
+            &["ROOT\\PF_VDISPLAY".to_string()]
+        ));
     }
 
     #[test]
@@ -474,10 +492,10 @@ mod tests {
         for bad in [
             "",
             "no-brace-here\\0007",
-            "{4d36e968}",          // no index half
-            "{4d36e968}\\",        // empty index
-            "{4d36e968}0007",      // no separator
-            "4d36e968\\0007",      // missing braces
+            "{4d36e968}",     // no index half
+            "{4d36e968}\\",   // empty index
+            "{4d36e968}0007", // no separator
+            "4d36e968\\0007", // missing braces
         ] {
             assert_eq!(class_key_path(bad), None, "should reject: {bad}");
         }
@@ -555,9 +573,18 @@ mod tests {
 
     #[test]
     fn media_markers_map_to_the_right_brand() {
-        assert_eq!(media_audio_brand_name(Some(1), false), Some("Yunhuan Speakers"));
-        assert_eq!(media_audio_brand_name(Some(2), false), Some("Yunhuan Microphone"));
-        assert_eq!(media_audio_brand_name(None, true), Some("Yunhuan Pad Audio"));
+        assert_eq!(
+            media_audio_brand_name(Some(1), false),
+            Some("Yunhuan Speakers")
+        );
+        assert_eq!(
+            media_audio_brand_name(Some(2), false),
+            Some("Yunhuan Microphone")
+        );
+        assert_eq!(
+            media_audio_brand_name(None, true),
+            Some("Yunhuan Pad Audio")
+        );
     }
 
     #[test]
@@ -567,6 +594,9 @@ mod tests {
         assert_eq!(media_audio_brand_name(None, false), None);
         assert_eq!(media_audio_brand_name(Some(99), false), None);
         // Both markers (never happens today): the minted role's more specific name wins.
-        assert_eq!(media_audio_brand_name(Some(2), true), Some("Yunhuan Microphone"));
+        assert_eq!(
+            media_audio_brand_name(Some(2), true),
+            Some("Yunhuan Microphone")
+        );
     }
 }

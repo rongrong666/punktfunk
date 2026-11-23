@@ -56,7 +56,7 @@ pub(crate) fn initiate(
         || known
             .find_by_addr(&target.addr, target.port)
             .is_some_and(|k| k.wg.is_some());
-    if wg {
+    if wg || pin.is_some() {
         connect_with(ctx, &target, pin, set_screen, set_status, ConnectOpts::default());
     } else {
         refuse_unpaired(&target, set_status);

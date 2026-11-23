@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(wg_clamp_if(true, mtu1500_shard_payload_for(V4), V4), cap_v4);
         assert_eq!(wg_clamp_if(true, mtu1500_shard_payload_for(V6), V6), cap_v6);
         assert_eq!(wg_clamp_if(true, 1340, V4), cap_v4); // the 1404-budget overshoot
-        // Anything already at or below the cap is kept as-is (a genuinely tighter path).
+                                                         // Anything already at or below the cap is kept as-is (a genuinely tighter path).
         assert_eq!(wg_clamp_if(true, 1100, V4), 1100);
         // Gate off: identity, even above the cap.
         assert_eq!(wg_clamp_if(false, mtu1500_shard_payload_for(V4), V4), 1408);

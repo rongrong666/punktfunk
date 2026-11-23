@@ -21,6 +21,14 @@
 #ifndef OutputDir
   #define OutputDir "."
 #endif
+#ifdef ClientBinDir
+  #define WithClient
+#endif
+#ifdef BootstrapEnv
+  #define BootstrapDir "{tmp}"
+#else
+  #define BootstrapDir "{src}"
+#endif
 ; Absolute paths to the two extra payload files, passed by pack-host-installer.ps1 (validated there).
 #ifndef HostEnv
   #define HostEnv "..\..\scripts\windows\host.env.example"
@@ -81,7 +89,7 @@
 
 [Setup]
 AppId={{7C9E6A52-1F4B-4E8D-A3C7-2B5D8F1E0A93}
-AppName=Yunhuan Host
+AppName=电鳗云电脑
 AppVersion={#MyAppVersion}
 AppPublisher=电鳗云电脑
 AppPublisherURL=https://git.unom.io/unom/punktfunk
@@ -116,7 +124,7 @@ WizardStyle=modern
 SetupIconFile={#BrandingDir}\punktfunk.ico
 WizardImageFile={#BrandingDir}\wizard-image-*.bmp
 WizardSmallImageFile={#BrandingDir}\wizard-small-*.bmp
-UninstallDisplayName=Yunhuan Host {#MyAppVersion}
+UninstallDisplayName=电鳗云电脑 {#MyAppVersion}
 ; The branded multi-size .ico (installed below). The host exe now embeds the same icon + a
 ; "Yunhuan Host" FileDescription (build.rs winresource) for Task Manager/Explorer; the file
 ; copy stays as the uninstall-entry icon.
@@ -180,13 +188,22 @@ Name: "trayicon"; Description: "登录时在通知区域显示电鳗云电脑状
 Source: "{#BinDir}\yunhuan-host.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The WireGuard tunnel tool (genkey for the WG-only deployment's host keypair; the gate itself
 ; runs in-process in yunhuan-host.exe via the pf_wgtunnel lib).
-Source: "{#BinDir}\pf-wgtunnel.exe"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef WithClient
+Source: "{#ClientBinDir}\yunhuan-client.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ClientBinDir}\yunhuan-session.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ClientBinDir}\yunhuan.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ClientBinDir}\microsoft.windowsappruntime.bootstrap.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ClientBinDir}\SDL3.dll"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 #ifndef NoTray
 ; The status tray companion (windows-subsystem, embeds its own icons). Installed unconditionally
 ; (small); only STARTED/registered when the trayicon task is selected.
 Source: "{#BinDir}\yunhuan-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 Source: "{#HostEnv}"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef BootstrapEnv
+Source: "{#BootstrapEnv}"; DestDir: "{tmp}"; DestName: "report.env"; Flags: deleteafterinstall
+#endif
 Source: "{#Readme}"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
 ; The branded icon, referenced by UninstallDisplayIcon (Apps & features shows it for the entry).
 Source: "{#BrandingDir}\punktfunk.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -248,6 +265,12 @@ Source: "{#VkLayerDir}\pf_vkhdr_layer.json"; DestDir: "{app}\vklayer"; Flags: ig
 ; install's copy would linger in {app}\web forever. Unconditional: harmless when absent.
 Type: files; Name: "{app}\web\web-run.cmd"
 
+#ifdef WithClient
+[Icons]
+Name: "{autodesktop}\电鳗云电脑"; Filename: "{app}\yunhuan-client.exe"; WorkingDir: "{app}"
+Name: "{group}\电鳗云电脑"; Filename: "{app}\yunhuan-client.exe"; WorkingDir: "{app}"
+#endif
+
 [Registry]
 #ifndef NoTray
 ; Auto-start the status tray at sign-in (all users of this host box; uninsdeletevalue removes it
@@ -303,15 +326,18 @@ Filename: "{app}\yunhuan-host.exe"; Parameters: "service install {code:Gamestrea
 ; host.env 收敛为 WG serve 命令,与零售向导的 GameStream 选择互斥)。
 ; The WG public package's one-click init, in-tree: pf-vdisplay driver presence check, the REALTIME
 ; GPU-priority pin, the host WG keypair, the UDP 9777 firewall rule, host.env convergence to the WG
-; serve command, service (re)start, and the platform report.env pickup. {src} = the folder this
+; serve command, service (re)start, and report.env pickup from the embedded temp payload (or {src}).
 ; setup.exe was launched from — where the platform drops a per-machine-model report.env (read,
 ; persisted, deleted). Replaces the retired plaintext init-and-start-host.cmd. Idempotent — an
 ; upgrade re-runs it harmlessly; a step failure lands in the install log, never a dialog.
-Filename: "{app}\yunhuan-host.exe"; Parameters: "setup --env-dir ""{src}"""; WorkingDir: "{app}"; \
+Filename: "{app}\yunhuan-host.exe"; Parameters: "setup --env-dir ""{#BootstrapDir}"""; WorkingDir: "{app}"; \
   StatusMsg: "正在初始化电鳗云电脑主机 (WG)..."; Flags: runhidden waituntilterminated
 #endif
 Filename: "{app}\yunhuan-host.exe"; Parameters: "service start"; WorkingDir: "{app}"; \
   StatusMsg: "正在启动电鳗云电脑主机服务..."; Flags: runhidden waituntilterminated; Tasks: startservice
+#ifdef WithClient
+Filename: "{app}\yunhuan-client.exe"; WorkingDir: "{app}"; Flags: runasoriginaluser nowait skipifsilent; Tasks: startservice
+#endif
 #ifdef WithWeb
 ; Provision the console: write the ACL'd login password, open TCP 47992, and delete the legacy
 ; YunhuanWeb scheduled task (the console runs as a supervised child of the host service now — the

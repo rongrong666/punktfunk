@@ -49,7 +49,7 @@ clean end, `2` connect failed, `3` trust rejected / pairing required, `4` presen
 init failed.
 
 In-stream keys match the desktop client: click captures input (Ctrl+Alt+Shift+Q
-releases), Ctrl+Alt+Shift+D disconnects, F11 toggles fullscreen; the controller escape
+releases), Ctrl+Alt+Shift+D disconnects, Ctrl+Alt+Enter toggles fullscreen; the controller escape
 chord (L1+R1+Start+Select, hold to disconnect) works the same.
 
 The default build carries the Skia console UI (`ui` feature): the stats OSD and capture

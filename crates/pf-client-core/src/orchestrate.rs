@@ -44,7 +44,7 @@ pub struct HostTarget {
     /// [`crate::library::DEFAULT_MGMT_PORT`] there is what made a moved mgmt port work on the
     /// LAN but not over a VPN. `None` = unknown, fall back to the constant.
     pub mgmt_port: Option<u16>,
-    /// WireGuard tunnel config (`pf-wgtunnel`): the session dials its embedded loopback relay
+    /// WireGuard tunnel config (`pf-native-link`): the session dials its embedded loopback relay
     /// instead of `addr:port` directly; `addr:port` remains the WG server's public endpoint.
     pub wg: Option<crate::trust::WgPeer>,
 }
@@ -105,6 +105,8 @@ pub struct ConnectPlan {
     /// entries, in preference order; empty = off) — the session parses and tries them in
     /// turn. Resolved here for the same reason as `clipboard`/`delivery`.
     pub relay_via: Vec<String>,
+    /// Explicit transport policy (`direct` / `relay` / `auto`); `None` keeps legacy behavior.
+    pub route_mode: Option<String>,
     /// Explicit WG relay loopback pair for this launch: a batch spawner (the screen wall)
     /// allocates one pair per tile up front via [`alloc_relay_pair`], closing the bind-race
     /// between the probe in `free_relay_ports` and each child's own bind. `None` = probe at
@@ -135,6 +137,7 @@ impl ConnectPlan {
             clipboard: host.clipboard_sync,
             delivery: host.delivery,
             relay_via: host.relay_via.clone(),
+            route_mode: None,
             wg_relay_ports: None,
         }
     }
@@ -160,8 +163,11 @@ impl ConnectPlan {
         // No record yet — a first connect straight off an advert. A default record says
         // exactly the right thing: no profile binding, no clipboard opt-in.
         let fallback = KnownHost::default();
-        let stored = known
-            .find_by_addr(&host.addr, host.port)
+        let stored = host
+            .fp_hex
+            .as_deref()
+            .and_then(|fp| known.find_by_fp(fp))
+            .or_else(|| known.find_by_addr(&host.addr, host.port))
             .unwrap_or(&fallback);
         let mut plan = ConnectPlan::resolve(
             stored,
@@ -224,6 +230,7 @@ impl ConnectPlan {
             clipboard: host.clipboard_sync,
             delivery: host.delivery,
             relay_via: host.relay_via.clone(),
+            route_mode: None,
             wg_relay_ports: None,
         }
     }
@@ -237,6 +244,7 @@ impl ConnectPlan {
             profile: self.profile.as_ref().map(|p| p.name.clone()),
             delivery: self.delivery,
             relay_via: self.relay_via.clone(),
+            route_mode: self.route_mode.clone(),
         }
     }
 
@@ -248,32 +256,33 @@ impl ConnectPlan {
         // The relay's loopback pair is picked per spawn from the first free candidate, so
         // several WG sessions can run side by side (screen wall) instead of fighting over
         // 9777/9778 — the chosen pair rides --wg-relay-listen into the child.
-        let (dial, wg) = match &self.host.wg {
-            Some(wg) => {
-                // An explicit pair from a batch spawner wins; a single spawn probes.
-                let (lq, ld) = self.wg_relay_ports.unwrap_or_else(free_relay_ports);
-                (
-                    format!("127.0.0.1:{lq}"),
-                    Some((
-                        format!("{}:{}", self.host.addr, self.host.port),
-                        wg.server_pub.clone(),
-                        wg.client_priv.clone(),
-                        lq,
-                        ld,
-                    )),
-                )
-            }
-            None => (format!("{}:{}", self.host.addr, self.host.port), None),
+        let native = if !self.relay_via.is_empty() && self.host.fp_hex.is_some() {
+            let (lq, ld) = self.wg_relay_ports.unwrap_or_else(free_relay_ports);
+            Some((
+                format!("{}:{}", self.host.addr, self.host.port),
+                self.relay_via[0].clone(),
+                self.host.fp_hex.clone().unwrap(),
+                lq,
+                ld,
+            ))
+        } else {
+            None
         };
+        let dial = native
+            .as_ref()
+            .map(|_| "127.0.0.1".to_string())
+            .unwrap_or_else(|| format!("{}:{}", self.host.addr, self.host.port));
         let mut args = vec!["--connect".into(), dial];
-        if let Some((server, server_pub, client_key, lq, ld)) = wg {
-            args.push("--wg-server".into());
+        if let Some((server, relay, target, lq, ld)) = native {
+            let dial_port = lq;
+            args[1] = format!("127.0.0.1:{dial_port}");
+            args.push("--native-server".into());
             args.push(server);
-            args.push("--wg-server-pub".into());
-            args.push(server_pub);
-            args.push("--wg-client-key".into());
-            args.push(client_key);
-            args.push("--wg-relay-listen".into());
+            args.push("--native-relay".into());
+            args.push(relay);
+            args.push("--native-target".into());
+            args.push(target);
+            args.push("--native-listen".into());
             args.push(format!("{lq}:{ld}"));
         }
         // WG mode pins NOTHING on the TLS layer: the tunnel handshake (server_pub) already
@@ -300,6 +309,10 @@ impl ConnectPlan {
         if let Some(secs) = self.connect_timeout_secs {
             args.push("--connect-timeout".into());
             args.push(secs.to_string());
+        }
+        if let Some(mode) = &self.route_mode {
+            args.push("--route-mode".into());
+            args.push(mode.clone());
         }
         if self.settings.fullscreen_on_stream {
             args.push("--fullscreen".into());
@@ -623,6 +636,9 @@ pub struct ResolvedSpec {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub relay_via: Vec<String>,
+    /// Explicit transport policy (`direct` / `relay` / `auto`); absent = legacy inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_mode: Option<String>,
 }
 
 impl ResolvedSpec {
@@ -998,6 +1014,7 @@ mod tests {
             clipboard: false,
             delivery: None,
             relay_via: Vec::new(),
+            route_mode: None,
             wg_relay_ports: None,
         };
         assert_eq!(
@@ -1014,10 +1031,12 @@ mod tests {
 
         plan.profile_override = Some("aaaaaaaaaaaa".into());
         plan.connect_timeout_secs = Some(185);
+        plan.route_mode = Some("relay".into());
         plan.settings.fullscreen_on_stream = true;
         let args = plan.session_args();
         assert!(args.windows(2).any(|w| w == ["--profile", "aaaaaaaaaaaa"]));
         assert!(args.windows(2).any(|w| w == ["--connect-timeout", "185"]));
+        assert!(args.windows(2).any(|w| w == ["--route-mode", "relay"]));
         assert!(args.contains(&"--fullscreen".to_string()));
 
         // "Connect with ▸ Default settings" on a bound host is an EMPTY override, which is
@@ -1056,6 +1075,7 @@ mod tests {
             clipboard: false,
             delivery: None,
             relay_via: Vec::new(),
+            route_mode: None,
             wg_relay_ports: Some((9777, 9778)),
         };
         let args = plan.session_args();
@@ -1186,6 +1206,7 @@ mod tests {
             profile: Some("Work".into()),
             delivery: Some(2),
             relay_via: vec!["101.132.74.90:47235".into()],
+            route_mode: Some("relay".into()),
         };
         let json = serde_json::to_string(&spec).unwrap();
         assert_eq!(serde_json::from_str::<ResolvedSpec>(&json).unwrap(), spec);
@@ -1196,6 +1217,7 @@ mod tests {
             profile: None,
             delivery: None,
             relay_via: Vec::new(),
+            route_mode: None,
             ..spec.clone()
         };
         let json = serde_json::to_string(&plain).unwrap();

@@ -39,10 +39,10 @@ log = "0.4"
 # `cargo build --workspace`). Kotlin keeps only the Wi-Fi `MulticastLock` + permission UX.
 mdns-sd = "0.21"
 # The userspace WireGuard relay for WG-only hosts (one public UDP port, no mDNS — the desktop
-# reaches them through the pf-wgtunnel helper process; Android has no helper processes, so `wg.rs`
+# reaches them through the pf-native-link helper process; Android has no helper processes, so `wg.rs`
 # runs the same client relay in-process on a thread). Pure Rust (boringtun + socket2 + base64, no
 # Android framework), so it builds on the host workspace like `mdns-sd`.
-pf-wgtunnel = { path = "../../../crates/pf-wgtunnel" }
+pf-native-link = { path = "../../../crates/pf-native-link" }
 
 # Android-only deps. Gated so `cargo build --workspace` on the Linux/macOS dev boxes + CI still
 # compiles this crate (as a host cdylib) — the Android-framework glue (logging, AMediaCodec + AAudio

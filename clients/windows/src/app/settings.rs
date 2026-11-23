@@ -1611,7 +1611,7 @@ pub(crate) fn settings_page(
                     "全屏开始串流",
                     over.fullscreen_on_stream,
                     fullscreen_toggle,
-                    "会话开始时进入全屏；F11 或 Alt+Enter 可随时切回。",
+                    "会话开始时进入全屏；Ctrl+Alt+Enter 可随时切回。",
                 )],
                 None,
             );

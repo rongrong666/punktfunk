@@ -93,11 +93,6 @@ mod vdisplay_rename;
 #[cfg(target_os = "windows")]
 #[path = "windows/setup.rs"]
 mod setup;
-// The clone guard for image-deployed WG hosts (machine fingerprint + provenance stamp on
-// host.key; regenerates a cloned host's identity at serve start) — see the module doc.
-#[cfg(target_os = "windows")]
-#[path = "windows/identity_guard.rs"]
-mod identity_guard;
 // What this host launched, for whom, and when — so a client that re-dials and re-sends its
 // `Hello::launch` verbatim neither gets a second copy of its game nor loses sight of the one it has
 // (design/session-game-lifetime.md).
@@ -507,19 +502,12 @@ fn real_main() -> Result<()> {
             // Best-effort, never fails startup.
             #[cfg(target_os = "windows")]
             vdisplay_rename::ensure_audio_devnode_brand();
-            // Image-clone identity self-heal (WG mode): if this machine's fingerprint doesn't
-            // match the WG key's provenance stamp, the host is a CLONE — regenerate the keypair
-            // and sweep the cloned identity files. Runs BEFORE the gate reads the key (inside
-            // the serve below) and before the startup report publishes it (right after).
-            #[cfg(target_os = "windows")]
-            if let Some(wg) = native.wg.as_ref() {
-                identity_guard::ensure_identity(&wg.key_path);
-            }
-            // Middle-platform device report (中台): with report_url configured (env or
-            // client-windows-settings.json) and a WG gate key at hand, POST this host's
-            // hostname + IPs + WG public key once per serve start — the install script's
-            // own `report` call covers the first boot, this covers IP drift.
-            report::spawn_on_serve(native.wg.as_ref().map(|w| w.key_path.clone()));
+            report::spawn_on_serve(
+                native
+                    .native_gate
+                    .as_ref()
+                    .map(|_| pf_paths::config_dir().join("native-cert.pem")),
+            );
             gamestream::serve(mgmt_opts, native, gamestream)
         }
         // Report other Moonlight-compatible hosts (Sunshine/Apollo/…) installed or running on this
@@ -794,30 +782,27 @@ fn real_main() -> Result<()> {
                 Some(p) if p.trim().is_empty() => bail!("--pairing-pin must not be empty"),
                 p => p.map(str::to_string),
             };
-            // WireGuard gate mode: `--wg-key` (+ optional `--wg-peers`). The gate owns the only
-            // public UDP port; QUIC + the data plane go loopback-only and ride the tunnel, so
-            // pairing (the tunnel authenticates peers) and mDNS (nothing to discover publicly)
-            // are forced off and the data plane pins the fixed inner port. Without --wg-peers
-            // the gate is OPEN: it learns any initiator proving knowledge of the host key.
-            let wg = match (get("--wg-key"), get("--wg-peers")) {
-                (None, None) => None,
-                (Some(k), peers) => Some(native::WgGate {
-                    key_path: std::path::PathBuf::from(k),
-                    peers_path: peers.map(std::path::PathBuf::from),
-                    listen: get("--wg-listen").map(|s| {
+            let wg = args.iter().any(|arg| arg == "--native-gate").then(|| {
+                native::NativeGate {
+                    listen: get("--native-listen").map(|s| {
                         s.parse()
-                            .unwrap_or_else(|_| panic!("bad --wg-listen address: {s}"))
+                            .unwrap_or_else(|_| panic!("bad --native-listen address: {s}"))
                     }),
-                    register: get("--wg-register").map(|s| {
-                        pf_wgtunnel::server::parse_register_list(s)
-                            .unwrap_or_else(|e| panic!("bad --wg-register list: {e}"))
+                    register: get("--native-relay").map(|s| {
+                        pf_native_link::server::parse_register_list(s)
+                            .unwrap_or_else(|e| panic!("bad --native-relay list: {e}"))
                     }),
-                    register_token: get("--wg-register-token").map(str::to_string),
-                }),
-                (None, Some(_)) => bail!("--wg-peers requires --wg-key"),
-            };
+                    register_token: get("--native-relay-token").map(str::to_string),
+                    directory: get("--native-directory").map(str::to_string),
+                    relay_data_port: None,
+                }
+            });
             native::run(native::Punktfunk1Options {
-                port: get("--port").and_then(|s| s.parse().ok()).unwrap_or(9777),
+                port: if wg.is_some() {
+                    9776
+                } else {
+                    get("--port").and_then(|s| s.parse().ok()).unwrap_or(9777)
+                },
                 source,
                 seconds: get("--seconds").and_then(|s| s.parse().ok()).unwrap_or(30),
                 frames: get("--frames").and_then(|s| s.parse().ok()).unwrap_or(300),
@@ -833,9 +818,10 @@ fn real_main() -> Result<()> {
                 // available (logged at startup); `--require-pairing`/`--allow-pairing` are now
                 // the default and accepted as no-ops for back-compat. WireGuard gate mode
                 // instead authenticates at the tunnel, so both are forced off there.
-                require_pairing: wg.is_none() && !args.iter().any(|a| a == "--allow-tofu"),
-                allow_pairing: wg.is_none(),
+                require_pairing: !args.iter().any(|a| a == "--allow-tofu"),
+                allow_pairing: true,
                 pairing_pin,
+                access_password: access_password_from_file(get("--access-password-file"))?,
                 paired_store: None,
                 // Fixed data-plane port: bind it and stream direct (no hole-punch), removing the
                 // ~2.5 s punch-timeout on a firewalled host. Default (absent) = a random port +
@@ -859,7 +845,7 @@ fn real_main() -> Result<()> {
                 mdns: wg.is_none()
                     && !args.iter().any(|a| a == "--no-mdns")
                     && discovery::mdns_enabled(),
-                wg,
+                native_gate: wg,
             })
         }
         // Windows service control: install/uninstall/start/stop/status + the SCM `run` entry point.
@@ -888,6 +874,18 @@ fn real_main() -> Result<()> {
     }
 }
 
+fn access_password_from_file(path: Option<&str>) -> Result<Option<String>> {
+    path.map(|path| {
+        let password = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("read access password {path}: {e}"))?;
+        let password = password.trim_end().to_string();
+        pf_native_link::identity::validate_password(&password)
+            .map_err(|e| anyhow::anyhow!("access password {path}: {e}"))?;
+        Ok(password)
+    })
+    .transpose()
+}
+
 /// `serve` options. The **native punktfunk/1 plane + management API are the secure default and always
 /// run**; `--gamestream` additionally enables the GameStream/Moonlight-compat planes (opt-in — they
 /// carry the inherent on-path #5/#9 weaknesses, so only on a trusted LAN). Returns the mgmt options,
@@ -906,12 +904,12 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
     let mut open = false;
     let mut gamestream = false;
     let mut no_mdns = false;
-    // WireGuard gate mode (`--wg-key` + `--wg-peers` together; `--wg-listen` optional).
-    let mut wg_key: Option<String> = None;
-    let mut wg_peers: Option<String> = None;
-    let mut wg_listen: Option<std::net::SocketAddr> = None;
-    let mut wg_register: Option<Vec<std::net::SocketAddr>> = None;
-    let mut wg_register_token: Option<String> = None;
+    let mut native_gate = false;
+    let mut native_listen: Option<std::net::SocketAddr> = None;
+    let mut native_relay: Option<Vec<std::net::SocketAddr>> = None;
+    let mut native_relay_token: Option<String> = None;
+    let mut native_directory: Option<String> = None;
+    let mut access_password_file: Option<String> = None;
     // Did the operator pin the mgmt bind themselves? If not, we LAN-expose the read surface below so
     // paired clients can browse the game library out of the box (the bearer admin surface stays
     // loopback-gated in `mgmt::require_auth` regardless of the bind).
@@ -970,23 +968,21 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
             // Skip the mDNS adverts (native + GameStream) — multicast-dead environments
             // (bridged Docker, CI netns); clients connect via a manually-added host.
             "--no-mdns" => no_mdns = true,
-            // WireGuard gate mode: the gate owns the ONLY public UDP port; QUIC + the data
-            // plane go loopback-only and ride the tunnel (pairing/mDNS forced off downstream,
-            // the tunnel authenticates peers).
-            "--wg-key" => wg_key = Some(next()?),
-            "--wg-peers" => wg_peers = Some(next()?),
-            "--wg-register" => {
-                wg_register = Some(
-                    pf_wgtunnel::server::parse_register_list(&next()?)
-                        .map_err(|e| anyhow::anyhow!("bad --wg-register list: {e}"))?,
+            "--native-gate" => native_gate = true,
+            "--native-relay" => {
+                native_relay = Some(
+                    pf_native_link::server::parse_register_list(&next()?)
+                        .map_err(|e| anyhow::anyhow!("bad --native-relay list: {e}"))?,
                 )
             }
-            "--wg-register-token" => wg_register_token = Some(next()?),
-            "--wg-listen" => {
-                wg_listen = Some(
+            "--native-relay-token" => native_relay_token = Some(next()?),
+            "--access-password-file" => access_password_file = Some(next()?),
+            "--native-directory" => native_directory = Some(next()?),
+            "--native-listen" => {
+                native_listen = Some(
                     next()?
                         .parse()
-                        .map_err(|_| anyhow::anyhow!("bad --wg-listen (want IP:PORT)"))?,
+                        .map_err(|_| anyhow::anyhow!("bad --native-listen (want IP:PORT)"))?,
                 )
             }
             "-h" | "--help" => {
@@ -1003,22 +999,17 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
     // initiator proving knowledge of the host key — the platform-distributed-key model).
     // Incompatible with --gamestream (those planes need their own public ports, so
     // combining them would silently break the one-public-port promise).
-    let wg = match (wg_key, wg_peers) {
-        (None, None) => None,
-        (Some(k), peers) => Some(native::WgGate {
-            key_path: std::path::PathBuf::from(k),
-            peers_path: peers.map(std::path::PathBuf::from),
-            listen: wg_listen,
-            register: wg_register,
-            register_token: wg_register_token,
-        }),
-        (None, Some(_)) => bail!("--wg-peers requires --wg-key"),
-    };
+    let wg = native_gate.then(|| native::NativeGate {
+        listen: native_listen,
+        register: native_relay,
+        register_token: native_relay_token,
+        directory: native_directory,
+        relay_data_port: None,
+    });
     if wg.is_some() && (gamestream || pf_host_config::config().gamestream) {
         bail!(
-            "--gamestream cannot be combined with --wg-key: WireGuard gate mode exposes a \
-             single public UDP port, but the GameStream/Moonlight planes need several public \
-             TCP/UDP ports"
+            "--gamestream cannot be combined with --native-gate: the native gate and \
+             GameStream/Moonlight compatibility planes need different public port layouts"
         );
     }
     // The mgmt API is HTTPS + token-authenticated ALWAYS (even on loopback). Resolve the token:
@@ -1058,7 +1049,9 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
                 .map_err(|_| anyhow::anyhow!("bad YUNHUAN_MGMT_BIND '{s}' (want IP:PORT)"))?,
             // WG gate mode exposes exactly one public port; keep the mgmt console on loopback
             // (reachable over RDP / a port-forward) instead of LAN-exposing it.
-            None if wg.is_some() => std::net::SocketAddr::from(([127, 0, 0, 1], mgmt::DEFAULT_PORT)),
+            None if wg.is_some() => {
+                std::net::SocketAddr::from(([127, 0, 0, 1], mgmt::DEFAULT_PORT))
+            }
             None => std::net::SocketAddr::from(([0, 0, 0, 0], mgmt::DEFAULT_PORT)),
         };
     }
@@ -1077,15 +1070,17 @@ fn parse_serve(args: &[String]) -> Result<(mgmt::Options, native::NativeServe, b
     // in the same function keeps the two files effectively simultaneous. A console that still wins
     // that race falls back to 47990 and its `Restart=always` retry picks the file up.
     mgmt::publish_endpoint(opts.bind);
+    let access_password = access_password_from_file(access_password_file.as_deref())?;
     let native = native::NativeServe {
         port: native_port,
         require_pairing: !open,
         // Advertise the mgmt port over mDNS so clients learn where to browse the library (rather than
         // assuming the default). `opts.bind.port()` is the real port even if the operator moved it.
         mgmt_port: opts.bind.port(),
+        access_password,
         data_port,
         mdns: !no_mdns && discovery::mdns_enabled(),
-        wg,
+        native_gate: wg,
     };
     // The Moonlight-compat planes are opt-in from EITHER source: the `--gamestream` CLI flag or
     // `YUNHUAN_GAMESTREAM` in host.env — the packaged systemd units ship a fixed native-only
@@ -1223,8 +1218,8 @@ USAGE:
     yunhuan-host tray <CMD>                 status-tray lifecycle (start, stop, status) — Windows;
                                               `start` is how you get the icon back without a re-logon
     yunhuan-host openapi                    print the management API's OpenAPI document (codegen)
-    yunhuan-host report [--wg-key FILE]     POST this device's hostname + public/private IP +
-                                              WG public key to the platform (report_url /
+    yunhuan-host report [--native-cert FILE] POST hostname + IP addresses + native identity to the
+                                              platform (report_url /
                                               report_token / report_header in
                                               client-windows-settings.json, or the
                                               YUNHUAN_REPORT_* env vars); `serve` re-reports
@@ -1263,19 +1258,12 @@ SERVE OPTIONS:
                                  YUNHUAN_DATA_PORT: a random port + hole-punch (crosses NAT)
     --open                       disable mandatory native pairing (default: pairing REQUIRED —
                                  an open host any LAN device can stream from is insecure)
-    --wg-key <FILE>              WireGuard gate mode: expose ONE public UDP port (the native port,
-                                 default 9777); QUIC + the data plane bind loopback and ride the
-                                 tunnel. Pairing and mDNS are forced OFF (the tunnel authenticates
-                                 peers), --gamestream is refused, and the mgmt console binds
-                                 loopback unless --mgmt-bind says otherwise.
-                                 Generate keys with `pf-wgtunnel genkey`
-    --wg-peers <FILE>            closed roster: allowed client public keys, one base64 key per
-                                 line. OMIT for an OPEN gate — it learns any initiator whose
-                                 handshake proves knowledge of the host public key (the
-                                 platform-distributed-key model: the client still authenticates
-                                 the host with it, the host needs no per-client roster)
-    --wg-listen <IP:PORT>        gate public listen address (default 0.0.0.0:<native-port>) — set
-                                 when a router/NAT maps a different external port
+    --native-gate                enable native direct/relay UDP connectivity (public :9777)
+    --native-listen <IP:PORT>    native gate listen address (default 0.0.0.0:9777)
+    --native-relay <IP:PORT,…>   native relay(s) for coordination and fallback
+    --native-relay-token <TOKEN> relay registration token
+    --access-password-file <FILE> local password verified by native SPAKE2 pairing
+    --native-directory <URL>     device-ID directory; publishes only the native identity
     --no-mdns                    skip the mDNS adverts (native + GameStream) — for multicast-dead
                                  environments (bridged Docker, CI); clients connect via a manually
                                  added host. Also YUNHUAN_MDNS=0
@@ -1301,13 +1289,12 @@ PUNKTFUNK1-HOST OPTIONS:
                                  a real LAN (a guessable PIN defeats the ceremony's rate limit)
     --no-mdns                    skip the _punktfunk._udp mDNS advert (multicast-dead environments;
                                  clients use --connect HOST:PORT). Also YUNHUAN_MDNS=0
-    --wg-key <FILE>              WireGuard gate mode: host x25519 private key (base64, from
-                                 `pf-wgtunnel genkey`). Requires --wg-peers. The gate owns the ONLY
-                                 public UDP port (--port); QUIC + the data plane bind loopback and
-                                 ride inside the tunnel. Pairing and mDNS are forced off; the data
-                                 plane pins inner port 9778
-    --wg-peers <FILE>            allowed client public keys, one base64 key per line (# comments
-                                 ok). Generate on each client with `pf-wgtunnel genkey`
+    --native-gate                enable native direct/relay UDP connectivity
+    --native-listen <IP:PORT>    native gate listen address (default 0.0.0.0:9777)
+    --native-relay <IP:PORT,…>   native relay(s) for coordination and fallback
+    --native-relay-token <TOKEN> relay registration token
+    --access-password-file <FILE> local password verified by native SPAKE2
+    --native-directory <URL>     device-ID directory for the native identity
 
 SPIKE OPTIONS:
     --source <synthetic|portal|kwin-virtual>

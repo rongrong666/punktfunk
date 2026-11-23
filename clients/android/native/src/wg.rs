@@ -5,7 +5,7 @@
 //! dialing its loopback listeners (`clients/session`); Android has no helper processes, so the
 //! same relay runs here on a thread inside the app. Kotlin starts it before the dial
 //! (`HostConnect.connectToHost` / the PIN ceremony), which then connects to `127.0.0.1:9777`
-//! exactly like a direct session — the handshake's `WG_RELAY_MODE` rule derives the data plane
+//! exactly like a direct session — the handshake's `NATIVE_RELAY_MODE` rule derives the data plane
 //! as dial-port + 1. The relay is torn down by `nativeClose` / `nativeWgStop`, whichever comes
 //! first; both are idempotent.
 //!
@@ -51,7 +51,7 @@ pub(crate) fn stop_tunnel() {
         tun.stop.store(true, Ordering::SeqCst);
         let _ = tun.join.join();
     }
-    yunhuan_core::client::WG_RELAY_MODE.store(false, Ordering::SeqCst);
+    yunhuan_core::client::NATIVE_RELAY_MODE.store(false, Ordering::SeqCst);
 }
 
 /// The device keypair file under the app's private files dir.
@@ -63,10 +63,10 @@ fn key_path(files_dir: &str) -> std::path::PathBuf {
 /// malformed key material) fails BEFORE the spawn and comes back in the return string; the
 /// relay's own runtime errors are logged from its thread. Returns `"ok"` or `"err: …"`.
 fn start_tunnel(
-    files_dir: &str,
+    _files_dir: &str,
     server: &str,
     server_pub: &str,
-    supplied_client_key: Option<&str>,
+    _supplied_client_key: Option<&str>,
 ) -> String {
     use std::net::ToSocketAddrs;
     let server_addr: SocketAddr = match server.to_socket_addrs().map(|mut it| it.next()) {
@@ -74,39 +74,27 @@ fn start_tunnel(
         Ok(None) => return format!("err: no address for {server}"),
         Err(e) => return format!("err: resolve {server}: {e}"),
     };
-    let priv_b64 = match supplied_client_key {
-        Some(key) => key.to_string(),
-        None => match pf_wgtunnel::keys::load_or_create_keypair(&key_path(files_dir)) {
-            Ok((key, _)) => key,
-            Err(e) => return format!("err: client key: {e}"),
-        },
-    };
-    let private_key = match pf_wgtunnel::keys::parse_private_key(&priv_b64) {
-        Ok(k) => k,
-        Err(e) => return format!("err: client key: {e}"),
-    };
-    let server_public = match pf_wgtunnel::keys::parse_public_key(server_pub) {
-        Ok(k) => k,
-        Err(e) => return format!("err: server public key: {e}"),
-    };
     // Replace any relay still running (a previous leg's) before binding the loopback pair.
     stop_tunnel();
-    let cfg = pf_wgtunnel::client::ClientConfig {
+    let cfg = pf_native_link::client::ClientConfig {
         server: server_addr,
+        coordination: None,
             retarget: None,
-        private_key,
-        server_public,
+        target: match pf_native_link::identity::parse_identity(server_pub) {
+            Ok(target) => target,
+            Err(e) => return format!("err: native identity: {e}"),
+        },
         listen_quic: ([127, 0, 0, 1], WG_LOCAL_QUIC_PORT).into(),
         listen_data: ([127, 0, 0, 1], WG_LOCAL_DATA_PORT).into(),
-        quic_target_port: WG_LOCAL_QUIC_PORT,
         data_target_port: WG_LOCAL_DATA_PORT,
+        relay_data_port: pf_native_link::native::RELAY_DATA_PORT,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
     let join = match std::thread::Builder::new()
         .name("wg-relay".into())
         .spawn(move || {
-            if let Err(e) = pf_wgtunnel::client::run_client_stoppable(cfg, stop_thread) {
+            if let Err(e) = pf_native_link::client::run_client_stoppable(cfg, stop_thread) {
                 log::error!("wg relay: {e}");
             }
         }) {
@@ -115,8 +103,8 @@ fn start_tunnel(
     };
     // The handshake would otherwise aim video at the HOST-side data port (the gate's dispatch
     // port); relay mode derives this session's data listener as dial-port + 1 instead — see the
-    // desktop session's identical call and handshake.rs's WG_RELAY_MODE rule.
-    yunhuan_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
+    // desktop session's identical call and handshake.rs's NATIVE_RELAY_MODE rule.
+    yunhuan_core::client::NATIVE_RELAY_MODE.store(true, Ordering::SeqCst);
     *lock_recover(&WG_TUNNEL) = Some(WgTunnel { stop, join });
     log::info!("wg relay up: {server_addr} <- quic 127.0.0.1:{WG_LOCAL_QUIC_PORT} data 127.0.0.1:{WG_LOCAL_DATA_PORT}");
     "ok".to_string()
@@ -135,7 +123,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeWgClientPub
         .with_env(|env| files_dir.try_to_string(env))
         .resolve::<LogErrorAndDefault>();
     let out = jni_guard(String::new(), || {
-        match pf_wgtunnel::keys::load_or_create_keypair(&key_path(&dir)) {
+        match pf_native_link::keys::load_or_create_keypair(&key_path(&dir)) {
             Ok((_priv, pub_)) => pub_,
             Err(e) => {
                 log::error!("nativeWgClientPubkey: {e}");

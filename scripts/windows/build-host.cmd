@@ -13,9 +13,9 @@ echo === rustc / cmake ===
 rustc --version
 cmake --version
 echo === build host ===
-cargo build --release --locked -p punktfunk-host --features nvenc,amf-qsv,qsv
+cargo build --release --locked -p yunhuan-host --features nvenc,amf-qsv,qsv
 if errorlevel 1 (echo HOST-BUILD-FAILED & exit /b 1)
 echo === build tray ===
-cargo build --release --locked -p punktfunk-tray
+cargo build --release --locked -p yunhuan-tray
 if errorlevel 1 (echo TRAY-BUILD-FAILED & exit /b 1)
 echo BUILD-ALL-DONE

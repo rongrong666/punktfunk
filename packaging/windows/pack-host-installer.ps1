@@ -33,6 +33,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,                 # e.g. 0.2.137 or 1.4.0 (free-form)
     [Parameter(Mandatory = $true)][string]$TargetDir,               # cargo --release dir (has yunhuan-host.exe)
     [string]$OutDir = (Join-Path $TargetDir 'installer'),
+    [string]$ClientBinDir,                                            # unified peer app + session + CLI
+    [string]$BootstrapEnv,                                            # embedded hub/directory bootstrap (optional)
     # Subject for the EPHEMERAL self-signed fallback only. Azure signing carries its own subject
     # (the profile's verified CN/O), and nothing downstream of setup.exe compares the two - unlike
     # the MSIX, whose manifest Identity/@Publisher must match byte-for-byte. See pack-msix.ps1.
@@ -80,7 +82,8 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 function Find-Iscc {
     foreach ($p in @(
             'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-            'C:\Program Files\Inno Setup 6\ISCC.exe')) {
+            'C:\Program Files\Inno Setup 6\ISCC.exe',
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'))) {
         if (Test-Path $p) { return $p }
     }
     $c = Get-Command iscc -ErrorAction SilentlyContinue
@@ -282,6 +285,16 @@ $defines = @(
     "/DLicensesDir=$licStage"
 )
 if ($WgSetup) { $defines += "/DWithWgSetup", "/DNoTray" }
+if ($ClientBinDir) {
+    foreach ($name in @('yunhuan-client.exe', 'yunhuan-session.exe', 'yunhuan.exe', 'microsoft.windowsappruntime.bootstrap.dll', 'SDL3.dll')) {
+        if (-not (Test-Path (Join-Path $ClientBinDir $name))) { throw "unified client payload missing: $name" }
+    }
+    $defines += "/DClientBinDir=$ClientBinDir"
+}
+if ($BootstrapEnv) {
+    if (-not (Test-Path $BootstrapEnv)) { throw "bootstrap env not found: $BootstrapEnv" }
+    $defines += "/DBootstrapEnv=$BootstrapEnv"
+}
 
 # --- build (from source) + stage the pf-vdisplay virtual-display driver -----------------------
 # pf-vdisplay is our all-Rust IddCx driver (packaging/windows/drivers/). It is now BUILT FROM SOURCE

@@ -79,32 +79,28 @@ pub(crate) enum PaceBudget {
 /// recovery-IDR round trip it replaces.
 pub(crate) const MAX_PACE_SPREAD: Duration = Duration::from_millis(100);
 
-/// The native plane's pace budget for one frame (pure — unit-tested): with the T1.2 rate cap
-/// active, the paced overflow spreads across exactly the time it needs at the pace rate
-/// (`cap`, bounded by [`MAX_PACE_SPREAD`]) and is NEVER under-cut by the frame deadline.
+/// Conservative starting rate while the encoder has not reported a live bitrate yet.
+/// Matches 0.44's 0.9 × 800 Mbps floor instead of allowing an unbounded startup burst.
+pub(crate) const INITIAL_PACE_RATE_BPS: u64 = 720_000_000;
+
+/// The native plane's pace budget for one frame: the paced overflow spreads across exactly
+/// the time it needs at the pace rate, bounded by [`MAX_PACE_SPREAD`]. The deadline is a
+/// target, not a license to blast an oversized recovery frame through a full socket buffer.
 ///
-/// The old schedule took `min(0.9 × time-to-deadline, cap)`. For a steady-state frame the cap
-/// is the smaller term and nothing changes. But for an OVERSIZED frame — a stall-resume scene
-/// delta after seconds of frozen composition, a cold IDR — the overflow needs SEVERAL frame
-/// intervals at the pace rate, and the deadline term clamped that into the remainder of ONE:
-/// an instantaneous many-×-stream-rate blast that overruns the socket tx-buffer and loses the
-/// very frame that would have ended the freeze (field fingerprint: WSAENOBUFS 10055 +
-/// `loss_ppm` spikes at capture-stall edges, then a recovery-IDR round trip per retry). The
-/// pace rate is ~3× a rate the link demonstrably carries, so holding it past the deadline is
-/// safe by the same argument that introduced the cap — the deadline stays a *target*, not a
-/// license to blast.
-///
-/// `pace_rate_bps == 0` (YUNHUAN_PACE_FACTOR=0) or an overflow-free frame keeps the legacy
-/// deadline-only spread.
+/// A zero live rate uses [`INITIAL_PACE_RATE_BPS`]. An overflow-free frame keeps the
+/// deadline-only schedule because there is nothing left to pace.
 pub(crate) fn native_budget(
     deadline: Instant,
     pace_rate_bps: u64,
     overflow_bytes: u64,
 ) -> PaceBudget {
-    if pace_rate_bps > 0 && overflow_bytes > 0 {
-        let cap = Duration::from_nanos(
-            (overflow_bytes * 8).saturating_mul(1_000_000_000) / pace_rate_bps,
-        );
+    if overflow_bytes > 0 {
+        let rate = if pace_rate_bps == 0 {
+            INITIAL_PACE_RATE_BPS
+        } else {
+            pace_rate_bps
+        };
+        let cap = Duration::from_nanos((overflow_bytes * 8).saturating_mul(1_000_000_000) / rate);
         PaceBudget::Fixed(cap.min(MAX_PACE_SPREAD))
     } else {
         PaceBudget::UntilDeadline {
@@ -193,8 +189,8 @@ fn parse_delivery(s: &str) -> Option<DeliveryProfile> {
 }
 
 /// Line-rate cap on a microburst: bytes leave on a clock at `rate_bps`, carried across
-/// AUs so back-to-back frames cannot add up to a blast. A clock in the past restarts at
-/// `now`: a late frame is owed no catch-up.
+/// AUs so back-to-back frames cannot add up to a blast. Lateness up to one group stays owed;
+/// a longer idle restarts the clock without catch-up debt.
 #[derive(Debug)]
 pub(crate) struct GroupClock {
     rate_bps: u64,
@@ -213,14 +209,29 @@ impl GroupClock {
         self.rate_bps = rate_bps.max(1);
     }
 
-    /// The wait owed before `bytes` may leave; the clock advances by their wire time.
-    /// A sub-floor wait the caller skips stays owed, so the rate holds over a few groups.
-    pub(crate) fn wait(&mut self, bytes: usize, now: Instant) -> Duration {
+    /// Book `bytes` on the clock: the wait owed before they may leave. A wait the caller
+    /// skips stays owed, and so does lateness up to this group's own wire time.
+    pub(crate) fn advance(&mut self, bytes: usize, now: Instant) -> Duration {
         let ahead = self.next.saturating_duration_since(now);
-        let start = if ahead.is_zero() { now } else { self.next };
-        self.next = start
-            + Duration::from_nanos((bytes as u64).saturating_mul(8_000_000_000) / self.rate_bps);
+        let wire =
+            Duration::from_nanos((bytes as u64).saturating_mul(8_000_000_000) / self.rate_bps);
+        let late = now.saturating_duration_since(self.next);
+        let start = if late <= wire { self.next } else { now };
+        self.next = start + wire;
         ahead
+    }
+
+    /// Book `bytes` and wait their turn: sleep from 500 µs up, spin from 20 µs, else go now.
+    pub(crate) fn wait_or_spin(&mut self, bytes: usize, now: Instant) {
+        let ahead = self.advance(bytes, now);
+        if ahead >= Duration::from_micros(500) {
+            std::thread::sleep(ahead);
+        } else if ahead >= Duration::from_micros(20) {
+            let until = Instant::now() + ahead;
+            while Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        }
     }
 }
 
@@ -426,10 +437,7 @@ pub(crate) fn pace_frame<T: AsRef<[u8]>, E>(
         let group = &packets[s..e];
         if let Some(clock) = clock.as_deref_mut() {
             let bytes: usize = group.iter().map(|p| p.as_ref().len()).sum();
-            let ahead = clock.wait(bytes, Instant::now());
-            if ahead >= cfg.sleep_floor {
-                std::thread::sleep(ahead);
-            }
+            clock.wait_or_spin(bytes, Instant::now());
         }
         send(group)?;
     }
@@ -885,16 +893,10 @@ mod tests {
         let b = native_budget(deadline, 60_000_000, 3_000_000);
         assert_eq!(b, PaceBudget::Fixed(MAX_PACE_SPREAD));
 
-        // Rate cap off (YUNHUAN_PACE_FACTOR=0): the legacy deadline-only spread, uncapped.
+        // Unknown live rate: the 720 Mbps startup floor yields ~33 ms for 3 MB, not an
+        // unbounded startup burst.
         let b = native_budget(deadline, 0, 3_000_000);
-        assert!(matches!(
-            b,
-            PaceBudget::UntilDeadline {
-                fraction,
-                cap: Duration::MAX,
-                ..
-            } if fraction == 0.9
-        ));
+        assert_eq!(b, PaceBudget::Fixed(Duration::from_nanos(33_333_333)));
 
         // No overflow (the whole frame bursts): budget is never consulted — legacy shape.
         let b = native_budget(deadline, 720_000_000, 0);
@@ -955,16 +957,26 @@ mod tests {
         // 1 GB/s = 125 000 000 B/s → 125 ns per byte... use 1 Gbps: 8 ns/byte.
         let mut c = GroupClock::new(1_000_000_000, t0);
         // First 1000 bytes leave immediately (clock starts at now) but owe 8 µs.
-        assert_eq!(c.wait(1000, t0), Duration::ZERO);
+        assert_eq!(c.advance(1000, t0), Duration::ZERO);
         // The next group right behind it owes the first's wire time.
-        let owed = c.wait(1000, t0);
+        let owed = c.advance(1000, t0);
         assert_eq!(owed, Duration::from_nanos(8000));
         // ...and a third owes 16 µs from t0 — the rate holds across groups.
-        let owed = c.wait(1000, t0);
+        let owed = c.advance(1000, t0);
         assert_eq!(owed, Duration::from_nanos(16_000));
         // After a stall the clock is in the past: no catch-up debt, immediate send.
         let later = t0 + Duration::from_millis(50);
-        assert_eq!(c.wait(1000, later), Duration::ZERO);
+        assert_eq!(c.advance(1000, later), Duration::ZERO);
+    }
+
+    #[test]
+    fn group_clock_keeps_short_lateness_as_debt() {
+        let t0 = Instant::now();
+        let mut c = GroupClock::new(1_000_000_000, t0);
+        assert_eq!(c.advance(1000, t0), Duration::ZERO);
+        let later = t0 + Duration::from_micros(4);
+        assert_eq!(c.advance(1000, later), Duration::from_micros(4));
+        assert_eq!(c.advance(1000, later), Duration::from_micros(12));
     }
 
     /// Capped: the burst's groups wait on the clock instead of leaving at line rate.
@@ -985,9 +997,13 @@ mod tests {
             group_bytes: usize::MAX,
         };
         let start = Instant::now();
-        pace_frame(&pkts, PaceBudget::Fixed(Duration::ZERO), &cfg, Some(&mut clock), |c| {
-            Ok::<(), std::io::Error>(())
-        })
+        pace_frame(
+            &pkts,
+            PaceBudget::Fixed(Duration::ZERO),
+            &cfg,
+            Some(&mut clock),
+            |_c| Ok::<(), std::io::Error>(()),
+        )
         .unwrap();
         let elapsed = start.elapsed();
         // 128 KiB at 1 Gbps ≈ 1.05 ms of clock wait (minus the sub-floor skips).

@@ -48,8 +48,10 @@ struct Drawn {
     /// once a minute, which is exactly one damage redraw a minute — a steady chip costs
     /// nothing per frame.
     access: Option<String>,
-    /// The transient access toast (holds the hint pill's slot while up).
+    /// The transient access notice (holds the hint pill's slot while up).
     notice: Option<String>,
+    /// Codec/transport switching status (centered pill while reconnecting).
+    switching: Option<String>,
     /// File-transfer progress/completion pill over the live stream.
     transfer: Option<String>,
     /// The mic-mute badge is up. Part of the damage key like everything else here — the badge
@@ -84,7 +86,7 @@ mod base {
     /// The monospace OSD/hint/label size. Also the size the shared `Font` is built at, so the
     /// scale factor below is exactly the multiplier applied to it.
     pub const FONT_PX: f32 = 14.0;
-    /// Top-left inset of the stats panel.
+    /// Top-right inset of the stats panel.
     pub const OSD_MARGIN: f32 = 12.0;
     /// Stats-panel inner padding and corner radius.
     pub const OSD_PAD_X: f32 = 10.0;
@@ -598,6 +600,7 @@ impl Overlay for SkiaOverlay {
             && ctx.hint.is_none()
             && ctx.access.is_none()
             && ctx.notice.is_none()
+            && ctx.switching.is_none()
             && ctx.transfer.is_none()
             && !ctx.mic_muted
             && ctx.menu.is_none()
@@ -618,6 +621,7 @@ impl Overlay for SkiaOverlay {
             hint: ctx.hint.map(str::to_owned),
             access: ctx.access.map(str::to_owned),
             notice: ctx.notice.map(str::to_owned),
+            switching: ctx.switching.map(str::to_owned),
             transfer: ctx.transfer.map(str::to_owned),
             mic_muted: ctx.mic_muted,
             scale_pct: (scale * 100.0).round() as u16,
@@ -645,7 +649,12 @@ impl Overlay for SkiaOverlay {
         // below pin `self` to disjoint fields.
         // The stats OSD's labels are Chinese — the monospace face is Latin-only in
         // practice, so the panel draws in the menu's CJK-capable face.
-        if want.stats.is_some() || want.transfer.is_some() || ctx.menu.is_some() {
+        if want.stats.is_some()
+            || want.switching.is_some()
+            || want.transfer.is_some()
+            || want.notice.is_some()
+            || ctx.menu.is_some()
+        {
             self.ensure_menu_font();
         }
         let gpu = self.gpu.as_mut().expect("init ran");
@@ -677,14 +686,18 @@ impl Overlay for SkiaOverlay {
         if let Some(access) = &want.access {
             draw_access_chip(canvas, font, access, ctx.width, right_top, scale);
         }
-        // Transfer state remains visible in direct-connect mode (where there is no shell).
-        if let Some(transfer) = &want.transfer {
+        // Switching takes the centered slot while reconnecting; transfer progress yields
+        // rather than overlapping it. Both remain visible in direct-connect mode.
+        if let Some(switching) = &want.switching {
+            let switching_font = self.menu_font.as_ref().expect("ensured above");
+            draw_transfer_pill(canvas, switching_font, switching, ctx.width, ctx.height, scale);
+        } else if let Some(transfer) = &want.transfer {
             let transfer_font = self.menu_font.as_ref().expect("ensured above");
             draw_transfer_pill(canvas, transfer_font, transfer, ctx.width, ctx.height, scale);
-        // The access toast outranks the capture hint for its few seconds — an "Access
-        // ends in 1 m" must not lose the slot to "click to capture".
+        // Access notices outrank the capture hint while active.
         } else if let Some(notice) = &want.notice {
-            draw_hint_pill(canvas, font, notice, ctx.width, ctx.height, 1.0, scale);
+            let notice_font = self.menu_font.as_ref().expect("ensured above");
+            draw_hint_pill(canvas, notice_font, notice, ctx.width, ctx.height, 1.0, scale);
         } else if let Some(hint) = &want.hint {
             draw_hint_pill(canvas, font, hint, ctx.width, ctx.height, 1.0, scale);
         } else if banner_step > 0 {
@@ -945,11 +958,12 @@ fn fit_scale(scale: f32, width_at_scale: f32, budget: f32) -> f32 {
 /// mic badge / access chip can stack below it in the same right-hand column.
 fn draw_osd_panel(canvas: &Canvas, base_font: &Font, text: &str, width: u32, scale: f32) -> f32 {
     let lines: Vec<&str> = text.lines().collect();
+    let font_at = |s: f32| chrome_font(base_font, s * (base::FONT_PX - 1.0) / base::FONT_PX);
     // Panel width is linear in the scale, so measuring once at the requested scale is enough to
     // solve for the scale that keeps the Detailed tier's long lines inside the window instead of
     // running them past the right edge on a HiDPI display.
     let width_at = |s: f32| {
-        let font = chrome_font(base_font, s);
+        let font = font_at(s);
         let widest = lines
             .iter()
             .map(|l| font.measure_str(l, None).0)
@@ -957,7 +971,7 @@ fn draw_osd_panel(canvas: &Canvas, base_font: &Font, text: &str, width: u32, sca
         widest + 2.0 * (base::OSD_PAD_X + base::OSD_MARGIN) * s
     };
     let scale = fit_scale(scale, width_at(scale), width as f32);
-    let font = chrome_font(base_font, scale);
+    let font = font_at(scale);
 
     let (_, metrics) = font.metrics();
     let line_h = metrics.descent - metrics.ascent + metrics.leading;
@@ -979,7 +993,7 @@ fn draw_osd_panel(canvas: &Canvas, base_font: &Font, text: &str, width: u32, sca
     let radius = base::OSD_RADIUS * scale;
     canvas.draw_rrect(
         RRect::new_rect_xy(panel, radius, radius),
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.62)),
+        &fill(Color4f::new(11.0 / 255.0, 17.0 / 255.0, 32.0 / 255.0, 0.78)),
     );
     let text_paint = fill(Color4f::new(1.0, 1.0, 1.0, 0.92));
     for (i, line) in lines.iter().enumerate() {
@@ -1247,7 +1261,7 @@ enum MenuChip {
     Transport(bool),
     /// 统计浮层 row: true = 开 (the Compact tier), false = 关 (Off).
     StatsOn(bool),
-    /// 全屏 row: toggle the session window's fullscreen state — the F11 / Alt+Enter
+    /// 全屏 row: toggle the session window's fullscreen state — the Ctrl+Alt+Enter
     /// chord's menu equivalent.
     Fullscreen,
     /// 文件 row: upload local files to the host's desktop.
@@ -1522,7 +1536,7 @@ fn draw_menu(
     let center_y = |rect: &Rect| rect.center_y() - (metrics.ascent + metrics.descent) / 2.0;
     canvas.draw_rrect(
         RRect::new_rect_xy(panel, base::MENU_PANEL_RADIUS * scale, base::MENU_PANEL_RADIUS * scale),
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.78)),
+        &fill(Color4f::new(11.0 / 255.0, 17.0 / 255.0, 32.0 / 255.0, 0.78)),
     );
     for (label, rect) in &geom.labels {
         canvas.draw_str(
@@ -1624,10 +1638,10 @@ mod tests {
                 assert!(panel.top >= geom.button.bottom());
                 assert!(panel.left >= 0.0 && panel.right <= w);
                 assert!(panel.bottom <= h);
-                // 编码 / 线路 / 统计浮层 / 全屏 rows; 4 codec + 2 transport + 2 stats +
-                // 1 fullscreen chips.
-                assert_eq!(geom.labels.len(), 4);
-                assert_eq!(geom.chips.len(), 9);
+                // 编码 / 线路 / 统计浮层 / 全屏 / 文件 rows; 4 codec + 2 transport +
+                // 2 stats + 1 fullscreen + 2 file chips.
+                assert_eq!(geom.labels.len(), 5);
+                assert_eq!(geom.chips.len(), 11);
                 for (i, (label, _, rect, _)) in geom.chips.iter().enumerate() {
                     assert!(rect.width() > 0.0 && rect.height() > 0.0, "{label} has area");
                     assert!(

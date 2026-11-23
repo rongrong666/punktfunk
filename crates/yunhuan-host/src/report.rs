@@ -110,13 +110,17 @@ const JSON_KEYS: &[(&str, &str)] = &[
     ("YUNHUAN_REPORT_MODE", "report_mode"),
 ];
 
-/// The hub-registration keys a report.env may additionally carry (the platform drops them
+/// The hub/directory keys a report.env may additionally carry (the platform drops them
 /// per machine MODEL — fleet-global but secret, so they ride the per-host bootstrap file,
 /// never the public package). They are LAUNCH parameters, not report config: parsed here,
 /// consumed by `setup`'s host.env convergence, and deliberately NOT in [`JSON_KEYS`], so
 /// they can never land in client-windows-settings.json — their persistence form is
 /// host.env itself (the service's environment, ACL-locked).
-pub(crate) const WG_REGISTER_ENV_KEYS: [&str; 2] = ["YUNHUAN_WG_REGISTER", "YUNHUAN_WG_REGISTER_TOKEN"];
+pub(crate) const WG_ENV_KEYS: [&str; 3] = [
+    "YUNHUAN_NATIVE_RELAY",
+    "YUNHUAN_NATIVE_RELAY_TOKEN",
+    "YUNHUAN_NATIVE_DIRECTORY",
+];
 
 /// Configuration from one parsed client-windows-settings.json (pure — tests drive this).
 fn config_from_value(v: &serde_json::Value) -> Option<ReportConfig> {
@@ -156,7 +160,7 @@ pub fn resolve() -> Option<ReportConfig> {
 
 /// Parse a KEY=VALUE env file (`#` comments, optional quotes), keeping only the
 /// YUNHUAN_REPORT_* keys — the platform's per-host bootstrap file may carry anything else
-/// it fancies; the rest is none of our business. The [`WG_REGISTER_ENV_KEYS`] pair is kept
+/// it fancies; the rest is none of our business. The [`WG_ENV_KEYS`] set is kept
 /// too (see there); everything else stays out.
 pub(crate) fn parse_env_file(text: &str) -> Vec<(String, String)> {
     text.lines()
@@ -167,25 +171,25 @@ pub(crate) fn parse_env_file(text: &str) -> Vec<(String, String)> {
             }
             let (k, v) = line.split_once('=')?;
             let (k, v) = (k.trim(), v.trim().trim_matches('"'));
-            (JSON_KEYS.iter().any(|(env, _)| *env == k) || WG_REGISTER_ENV_KEYS.contains(&k))
+            (JSON_KEYS.iter().any(|(env, _)| *env == k) || WG_ENV_KEYS.contains(&k))
                 .then(|| (k.to_string(), v.to_string()))
         })
         .collect()
 }
 
 /// The hub-registration pair from a parsed env file: `Some((hub addr:port, token?))` when
-/// `YUNHUAN_WG_REGISTER` is present and non-empty (a bare key with no value means "no hub",
+/// `YUNHUAN_NATIVE_RELAY` is present and non-empty (a bare key with no value means "no hub",
 /// like its absence). Consumed by `setup`'s host.env convergence — the values become the
 /// serve command's `--wg-register`/`--wg-register-token` flags.
 pub(crate) fn wg_register_from_vars(vars: &[(String, String)]) -> Option<(String, Option<String>)> {
     let addr = vars
         .iter()
-        .find(|(k, v)| k == WG_REGISTER_ENV_KEYS[0] && !v.is_empty())?
+        .find(|(k, v)| k == WG_ENV_KEYS[0] && !v.is_empty())?
         .1
         .clone();
     let token = vars
         .iter()
-        .find(|(k, v)| k == WG_REGISTER_ENV_KEYS[1] && !v.is_empty())
+        .find(|(k, v)| k == WG_ENV_KEYS[1] && !v.is_empty())
         .map(|(_, v)| v.clone());
     Some((addr, token))
 }
@@ -193,6 +197,13 @@ pub(crate) fn wg_register_from_vars(vars: &[(String, String)]) -> Option<(String
 /// [`wg_register_from_vars`] straight from the file's text.
 pub(crate) fn wg_register_from_env_text(text: &str) -> Option<(String, Option<String>)> {
     wg_register_from_vars(&parse_env_file(text))
+}
+
+pub(crate) fn wg_directory_from_env_text(text: &str) -> Option<String> {
+    parse_env_file(text)
+        .into_iter()
+        .find(|(k, v)| k == "YUNHUAN_NATIVE_DIRECTORY" && !v.is_empty())
+        .map(|(_, v)| v)
 }
 
 /// The settings file the service reads back on every `serve` start.
@@ -227,18 +238,13 @@ fn persist_to_settings_json(path: &Path, vars: &[(String, String)]) -> anyhow::R
     Ok(())
 }
 
-/// The host's WireGuard public key: `<wg-key>.pub`, written by `pf-wgtunnel genkey --out`.
-fn public_key_for(wg_key: &Path) -> std::io::Result<String> {
-    let pub_path = PathBuf::from(format!("{}.pub", wg_key.display()));
-    let text = std::fs::read_to_string(&pub_path)?;
-    let key = text.trim();
-    if key.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("{}: empty public key file", pub_path.display()),
-        ));
-    }
-    Ok(key.to_string())
+/// The host's WireGuard public key: `<wg-key>.pub`, written by `pf-native-link genkey --out`.
+fn public_key_for(native_cert: &Path) -> std::io::Result<String> {
+    use base64::Engine as _;
+    let cert = std::fs::read_to_string(native_cert)?;
+    let fingerprint = yunhuan_core::quic::endpoint::fingerprint_of_pem(&cert)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(fingerprint))
 }
 
 /// The egress NIC's IPv4 — the "private" address behind NAT. A UDP connect picks the source
@@ -326,15 +332,22 @@ pub struct ReportOutcome {
 /// POST one device report. ureq already turns non-2xx into `Err`, which the callers log.
 /// Request and response bodies are logged at INFO — the serve path's tracing lands in
 /// host.log, and `run()` prints the same lines for the install script's redirect.
-pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<ReportOutcome> {
+pub fn report(cfg: &ReportConfig, native_cert: &Path) -> anyhow::Result<ReportOutcome> {
     let agent = agent();
-    let public_key = public_key_for(wg_key)
-        .with_context(|| format!("WG public key next to {}", wg_key.display()))?;
+    let public_key = public_key_for(native_cert)
+        .with_context(|| format!("WG public key next to {}", native_cert.display()))?;
     let hostname = crate::gamestream::machine_hostname();
     let public_ip = public_ip(&agent).unwrap_or_default();
     let private_ip = private_ip().unwrap_or_default();
     let mac_address = mac_address_for(&private_ip);
-    let body = build_body(cfg.mode, &hostname, &public_ip, &private_ip, &mac_address, &public_key);
+    let body = build_body(
+        cfg.mode,
+        &hostname,
+        &public_ip,
+        &private_ip,
+        &mac_address,
+        &public_key,
+    );
     tracing::info!(url = %cfg.url, request = %body, "device report: sending");
     let mut req = agent
         .post(&cfg.url)
@@ -353,7 +366,7 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<ReportOutcome
     })
 }
 
-/// `yunhuan-host report [--wg-key FILE] [--env-file FILE]` — the install script's entry
+/// `yunhuan-host report [--native-cert FILE] [--env-file FILE]` — the install script's entry
 /// point (its output is redirected into host.log there). Exit 0 with a skip line when no
 /// URL is configured.
 ///
@@ -362,13 +375,13 @@ pub fn report(cfg: &ReportConfig, wg_key: &Path) -> anyhow::Result<ReportOutcome
 /// client-windows-settings.json first — the file itself is deleted by the install script
 /// right after, and every later `serve` start re-reads the JSON.
 pub fn run(args: &[String]) -> anyhow::Result<()> {
-    let mut wg_key = PathBuf::from("host.key");
+    let mut native_cert = pf_paths::config_dir().join("native-cert.pem");
     let mut env_file: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--wg-key" => {
-                wg_key = PathBuf::from(it.next().context("--wg-key needs a file")?);
+            "--native-cert" => {
+                native_cert = PathBuf::from(it.next().context("--native-cert needs a file")?);
             }
             "--env-file" => {
                 env_file = Some(PathBuf::from(it.next().context("--env-file needs a file")?));
@@ -400,18 +413,22 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         println!("report: no report_url in client-windows-settings.json — skipping");
         return Ok(());
     };
-    let out = report(&cfg, &wg_key).with_context(|| format!("POST {}", cfg.url))?;
+    let out = report(&cfg, &native_cert).with_context(|| format!("POST {}", cfg.url))?;
     // The install script redirects these into host.log (standalone runs have no tracing).
     println!("report: request  {}", out.request_body);
-    println!("report: response HTTP {} {}", out.status, out.response.trim());
+    println!(
+        "report: response HTTP {} {}",
+        out.status,
+        out.response.trim()
+    );
     Ok(())
 }
 
 /// The `serve` startup hook: with a report URL configured AND a WG gate key at hand (the
 /// public key is what the platform keys the device on), report once in the background. No-op
 /// otherwise; a non-WG host has no host-generated public key to report.
-pub fn spawn_on_serve(wg_key: Option<PathBuf>) {
-    let (Some(cfg), Some(key)) = (resolve(), wg_key) else {
+pub fn spawn_on_serve(native_cert: Option<PathBuf>) {
+    let (Some(cfg), Some(key)) = (resolve(), native_cert) else {
         return;
     };
     let spawn = std::thread::Builder::new()
@@ -444,13 +461,11 @@ mod tests {
         assert_eq!(cfg.url, "http://x/report");
         assert_eq!(cfg.header, DEFAULT_TOKEN_HEADER);
         assert_eq!(cfg.token, None);
-        let cfg = config_from(|k| {
-            match k {
-                "YUNHUAN_REPORT_URL" => Some("http://x/report".into()),
-                "YUNHUAN_REPORT_TOKEN" => Some(" tok ".into()),
-                "YUNHUAN_REPORT_HEADER" => Some("X-Device-Auth".into()),
-                _ => None,
-            }
+        let cfg = config_from(|k| match k {
+            "YUNHUAN_REPORT_URL" => Some("http://x/report".into()),
+            "YUNHUAN_REPORT_TOKEN" => Some(" tok ".into()),
+            "YUNHUAN_REPORT_HEADER" => Some("X-Device-Auth".into()),
+            _ => None,
         })
         .expect("url set");
         assert_eq!(cfg.token.as_deref(), Some("tok"));
@@ -476,7 +491,14 @@ mod tests {
 
     #[test]
     fn body_carries_the_four_contract_fields() {
-        let body = build_body(ReportMode::Sw, "PC-001", "1.2.3.4", "10.0.0.5", "c87f54c57faa", "PUBKEY");
+        let body = build_body(
+            ReportMode::Sw,
+            "PC-001",
+            "1.2.3.4",
+            "10.0.0.5",
+            "c87f54c57faa",
+            "PUBKEY",
+        );
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["hostname"], "PC-001");
         assert_eq!(v["public_ip"], "1.2.3.4");
@@ -488,7 +510,14 @@ mod tests {
 
     #[test]
     fn mg_body_is_mac_and_key_only() {
-        let body = build_body(ReportMode::Mg, "PC-001", "1.2.3.4", "10.0.0.5", "c87f54c57faa", "PUBKEY");
+        let body = build_body(
+            ReportMode::Mg,
+            "PC-001",
+            "1.2.3.4",
+            "10.0.0.5",
+            "c87f54c57faa",
+            "PUBKEY",
+        );
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["mac_address"], "c87f54c57faa");
         assert_eq!(v["public_key"], "PUBKEY");
@@ -513,18 +542,17 @@ mod tests {
         .expect("explicit url");
         assert_eq!(cfg.url, "http://x/custom");
         // Unknown mode degrades to sw (which then needs a URL).
-        assert!(
-            config_from(|k| (k == "YUNHUAN_REPORT_MODE").then(|| "bogus".into())).is_none()
-        );
+        assert!(config_from(|k| (k == "YUNHUAN_REPORT_MODE").then(|| "bogus".into())).is_none());
     }
 
     #[test]
     fn public_key_reads_the_dot_pub_sibling() {
         let dir = std::env::temp_dir().join(format!("yh-report-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("host.key");
-        std::fs::write(dir.join("host.key.pub"), "  PUBKEY\n").unwrap();
-        assert_eq!(public_key_for(&key).unwrap(), "PUBKEY");
+        let key = dir.join("native-cert.pem");
+        let (cert, _) = yunhuan_core::quic::endpoint::generate_identity().unwrap();
+        std::fs::write(&key, cert).unwrap();
+        assert!(!public_key_for(&key).unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -541,9 +569,15 @@ mod tests {
         assert_eq!(
             vars,
             vec![
-                ("YUNHUAN_REPORT_URL".to_string(), "http://x/report".to_string()),
+                (
+                    "YUNHUAN_REPORT_URL".to_string(),
+                    "http://x/report".to_string()
+                ),
                 ("YUNHUAN_REPORT_TOKEN".to_string(), "tok".to_string()),
-                ("YUNHUAN_REPORT_HEADER".to_string(), "X-Device-Auth".to_string()),
+                (
+                    "YUNHUAN_REPORT_HEADER".to_string(),
+                    "X-Device-Auth".to_string()
+                ),
             ]
         );
     }
@@ -554,25 +588,29 @@ mod tests {
     #[test]
     fn env_file_hub_registration_pair() {
         let text = "YUNHUAN_REPORT_URL=http://x/report\n\
-                    YUNHUAN_WG_REGISTER=101.132.74.90:21999\n\
-                    YUNHUAN_WG_REGISTER_TOKEN=\"tok-aaa\"\n\
+                    YUNHUAN_NATIVE_RELAY=101.132.74.90:21999\n\
+                    YUNHUAN_NATIVE_RELAY_TOKEN=\"tok-aaa\"\n\
+                    YUNHUAN_NATIVE_DIRECTORY=http://101.132.74.90:22000\n\
                     YUNHUAN_NOISE=ignored\n";
         let (addr, token) = wg_register_from_env_text(text).expect("pair present");
         assert_eq!(addr, "101.132.74.90:21999");
         assert_eq!(token.as_deref(), Some("tok-aaa"));
+        assert_eq!(
+            wg_directory_from_env_text(text).as_deref(),
+            Some("http://101.132.74.90:22000")
+        );
         // Without the token key: register only.
-        let (addr, token) =
-            wg_register_from_env_text("YUNHUAN_WG_REGISTER=101.132.74.90:21999\n")
-                .expect("addr present");
+        let (addr, token) = wg_register_from_env_text("YUNHUAN_NATIVE_RELAY=101.132.74.90:21999\n")
+            .expect("addr present");
         assert_eq!(addr, "101.132.74.90:21999");
         assert_eq!(token, None);
         // Absent / empty means "no hub".
         assert!(wg_register_from_env_text("YUNHUAN_REPORT_URL=http://x\n").is_none());
-        assert!(wg_register_from_env_text("YUNHUAN_WG_REGISTER=\n").is_none());
+        assert!(wg_register_from_env_text("YUNHUAN_NATIVE_RELAY=\n").is_none());
         // The persist mapping has no slot for them: JSON_KEYS cannot carry them.
         assert!(JSON_KEYS
             .iter()
-            .all(|(env, _)| !WG_REGISTER_ENV_KEYS.contains(env)));
+            .all(|(env, _)| !WG_ENV_KEYS.contains(env)));
     }
 
     #[test]

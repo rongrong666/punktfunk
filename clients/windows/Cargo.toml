@@ -44,7 +44,7 @@ yunhuan-core = { path = "../../crates/yunhuan-core", features = ["quic"] }
 pf-client-core = { path = "../../crates/pf-client-core", default-features = false }
 # The WireGuard key helpers for the add-host dialog (generate this machine's keypair, validate
 # the pasted server key). The tunnel itself runs in the spawned punktfunk-session binary.
-pf-wgtunnel = { path = "../../crates/pf-wgtunnel" }
+pf-native-link = { path = "../../crates/pf-native-link" }
 
 # WinUI 3 UI via windows-reactor (a declarative React-like framework backed by WinUI).
 # Unpublished (version 0.0.0) and fast-moving, so pinned to a verified commit. Pin bumped

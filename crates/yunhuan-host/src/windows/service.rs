@@ -166,7 +166,10 @@ pub fn init_file_logging(filter: tracing_subscriber::EnvFilter) {
     rotate_if_large(&log_path);
     // A fresh log starts with a UTF-8 BOM so GBK-locale Notepad auto-detects UTF-8 instead of
     // rendering non-ASCII lines as mojibake (same rationale as `open_log_handle`).
-    if std::fs::metadata(&log_path).map(|m| m.len() == 0).unwrap_or(true) {
+    if std::fs::metadata(&log_path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(true)
+    {
         let _ = std::fs::write(&log_path, [0xEF, 0xBB, 0xBF]);
     }
     // `install_global` inits the log bridge with `ignore_crate("wasapi")` (see its doc) and sets
@@ -744,7 +747,10 @@ fn open_log_handle(path: &std::path::Path) -> Result<HANDLE> {
     // A fresh log starts with a UTF-8 BOM: the host's lines (and the Chinese audio-device names
     // among them) are UTF-8, and GBK-locale Notepad otherwise auto-detects the file as ANSI and
     // renders them as mojibake. Best-effort — the CreateFileW below opens the file either way.
-    if std::fs::metadata(path).map(|m| m.len() == 0).unwrap_or(true) {
+    if std::fs::metadata(path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(true)
+    {
         let _ = std::fs::write(path, [0xEF, 0xBB, 0xBF]);
     }
     let wpath: Vec<u16> = path
@@ -1239,9 +1245,7 @@ fn spawn_web(cfg: &WebConfig, data: &Path, job: HANDLE) -> Result<Child> {
 /// Brand rename (2026-09-01): stop + delete the pre-rename `PunktfunkHost` service when present.
 /// Best-effort and never fatal — an absent service is the common case; a stop/delete failure is
 /// logged and the install proceeds (a legacy service pointing at a replaced exe fails on its own).
-fn remove_legacy_service(
-    manager: &windows_service::service_manager::ServiceManager,
-) {
+fn remove_legacy_service(manager: &windows_service::service_manager::ServiceManager) {
     use windows_service::service::{ServiceAccess, ServiceState};
 
     let svc = match manager.open_service(

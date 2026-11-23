@@ -11,12 +11,12 @@
 use crate::capture::{self, Capturer, SyntheticCapturer};
 use crate::encode::{self, Codec, EncodedFrame, Encoder};
 use anyhow::{anyhow, Context, Result};
-use yunhuan_core::packet::{FLAG_PIC, FLAG_SOF};
-use yunhuan_core::{Config, Role, Session};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::time::Instant;
+use yunhuan_core::packet::{FLAG_PIC, FLAG_SOF};
+use yunhuan_core::{Config, Role, Session};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {

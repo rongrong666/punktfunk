@@ -87,7 +87,7 @@ absorbs roughly one screen refresh of jitter and costs one refresh of delay — 
 two frames ≈ 17 ms both ways. Appears wherever **Prioritize** is offered, once **Smoothness** is
 picked.
 
-**V-Sync** — *default: on.* Tear-free presentation. Off shows each frame the instant it's ready:
+**V-Sync** — *default: off.* On gives tear-free presentation. Off shows each frame the instant it's ready:
 the lowest delay a display can give, with visible tearing on fast motion. Best-effort — where the
 driver or compositor has no tearing mode the stream stays tear-free, and the Detailed
 [stats overlay](/docs/stats) names the mode actually in use. Linux, Windows, console home.
@@ -220,7 +220,7 @@ See [Wake-on-LAN](/docs/wake-on-lan).
 launch one directly. Linux and Windows have **Browse library…** on every paired host's card, and
 the console home a **Library** button — nothing to switch. See [Game library](/docs/game-library).
 
-**Start streams in fullscreen** — *default: on.* On Linux and Windows, F11 or Alt+Enter leaves
+**Start streams in fullscreen** — *default: on.* On Linux and Windows, Ctrl+Alt+Enter leaves
 fullscreen live. On a Mac the setting is **Fullscreen while streaming**, and the window returns
 with the host list. The console home carries the row for the desktop client that shares the store —
 a Gaming-Mode launch is fullscreen regardless. Not on iPhone, iPad, Apple TV or Android.

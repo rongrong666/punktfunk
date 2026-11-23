@@ -910,6 +910,9 @@ pub struct Decoder {
     /// errors in 20 ms → software forever) never gives the IDR requested on the FIRST
     /// error (~100–300 ms round trip) a chance to rescue the hardware decoder.
     first_fail: Option<std::time::Instant>,
+    /// Latest network-loss evidence observed by the pump before decode. Recent loss
+    /// holds demotion: recovery gets priority over declaring the device incapable.
+    last_link_loss: Option<std::time::Instant>,
     /// Set when the decoder needs a fresh IDR to resynchronize (after an error or a demotion).
     /// The pump drains it and asks the host — under the infinite GOP there is no periodic
     /// keyframe, so a rebuilt/erroring decoder would otherwise stay gray/frozen forever.
@@ -986,6 +989,13 @@ const VAAPI_DEMOTE_AFTER: u32 = 3;
 /// consecutive bad AUs from a single loss event no longer strands the session on
 /// software before the first requested IDR could even arrive.
 const HW_DEMOTE_MIN_STREAK: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Recent loss gets the whole connect-time relay probe's budget to recover first.
+const LINK_LOSS_DEMOTE_HOLD: std::time::Duration = std::time::Duration::from_secs(8);
+
+fn recent_link_loss(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_some_and(|at| now.saturating_duration_since(at) < LINK_LOSS_DEMOTE_HOLD)
+}
 
 /// May a successful `decode` answer CLEAR the demotion error streak?
 ///
@@ -1846,6 +1856,7 @@ impl Decoder {
                 wire_codec: wire,
                 vaapi_fails: 0,
                 first_fail: None,
+                last_link_loss: None,
                 want_keyframe: false,
                 delivered: false,
                 vk: vk.cloned(),
@@ -2296,6 +2307,7 @@ impl Decoder {
             wire_codec: yunhuan_core::quic::CODEC_PYROWAVE,
             vaapi_fails: 0,
             first_fail: None,
+            last_link_loss: None,
             want_keyframe: false,
             delivered: false,
             // A PyroWave session never demotes (nothing else decodes it — a failure
@@ -2319,6 +2331,11 @@ impl Decoder {
     /// (throttled) so a demoted/erroring decoder can resynchronize under the infinite GOP.
     pub fn take_keyframe_request(&mut self) -> bool {
         std::mem::take(&mut self.want_keyframe)
+    }
+
+    /// The pump saw a frame-index gap or the reassembler's dropped count climb.
+    pub fn note_link_loss(&mut self) {
+        self.last_link_loss = Some(std::time::Instant::now());
     }
 
     /// Install a rung: swap the backend in and reset everything that describes the OLD
@@ -2484,7 +2501,10 @@ impl Decoder {
                 self.vaapi_fails += 1;
                 self.want_keyframe = true;
                 let first = *self.first_fail.get_or_insert_with(std::time::Instant::now);
-                if self.vaapi_fails >= VAAPI_DEMOTE_AFTER && first.elapsed() >= HW_DEMOTE_MIN_STREAK
+                let link_loss = recent_link_loss(self.last_link_loss, std::time::Instant::now());
+                if self.vaapi_fails >= VAAPI_DEMOTE_AFTER
+                    && first.elapsed() >= HW_DEMOTE_MIN_STREAK
+                    && !link_loss
                 {
                     // ⚠ A native rung that never delivered a single frame is not a
                     // failing decoder — it is a decoder the session never had (usually a
@@ -2596,6 +2616,9 @@ impl Decoder {
                     // substitution — a refusal where a silently useless decoder used to
                     // sit — is the whole reason the drop of software HEVC is safe.
                     self.install(Backend::Software(SoftwareDecoder::new(self.wire_codec)?));
+                } else if link_loss {
+                    tracing::debug!(backend = which, error = %e,
+                        "decode error during link loss — recovering first, not demoting");
                 } else {
                     tracing::debug!(backend = which, error = %e,
                         "decode error — requesting keyframe, keeping hardware decode");
@@ -3098,6 +3121,21 @@ mod tests {
             adapter_luid: None,
             queue_lock: std::sync::Arc::new(QueueLock::new()),
         }
+    }
+
+    #[test]
+    fn recent_link_loss_gets_a_recovery_budget_before_demotion() {
+        let now = std::time::Instant::now();
+        assert!(!recent_link_loss(None, now));
+        assert!(recent_link_loss(Some(now), now));
+        assert!(recent_link_loss(
+            Some(now - std::time::Duration::from_secs(7)),
+            now
+        ));
+        assert!(!recent_link_loss(
+            Some(now - LINK_LOSS_DEMOTE_HOLD),
+            now
+        ));
     }
 
     /// The demotion streak's escape hatch, stated as the invariant it is: an `Ok`

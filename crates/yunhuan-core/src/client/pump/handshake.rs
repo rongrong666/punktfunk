@@ -229,7 +229,7 @@ pub(super) async fn connect_and_handshake(args: &WorkerArgs) -> Result<Handshake
                 None => (0, None),
             };
 
-        // WG relay mode (the session process set WG_RELAY_MODE and dialed its loopback
+        // WG relay mode (the session process set NATIVE_RELAY_MODE and dialed its loopback
         // relay): the data plane must target THIS session's relay data listener — the relay
         // listen pair is consecutive, so that is `remote.port() + 1` — not
         // `welcome.udp_port`, which is the host-side service port the gate dispatches on,
@@ -239,7 +239,7 @@ pub(super) async fn connect_and_handshake(args: &WorkerArgs) -> Result<Handshake
         // where a shared "the data port" value would not be. The loopback guard keeps a
         // stale flag from redirecting a real direct connection.
         let data_port = if remote.ip().is_loopback()
-            && crate::client::WG_RELAY_MODE.load(std::sync::atomic::Ordering::SeqCst)
+            && crate::client::NATIVE_RELAY_MODE.load(std::sync::atomic::Ordering::SeqCst)
         {
             remote.port() + 1
         } else {

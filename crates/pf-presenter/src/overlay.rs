@@ -60,9 +60,12 @@ pub struct FrameCtx<'a> {
     /// pill — "Controller only · ends in 1 h 58 m" — drawn at every stats tier, `None` for
     /// a full-control permanent session (today's default look, and every old host).
     pub access: Option<&'a str>,
-    /// A transient access toast ("Access is now Controller only", "Access ends in 5 m") —
-    /// takes the hint pill's slot with priority while up. The run loop owns its timing.
+    /// A transient access notice — takes the hint pill's slot with priority while up.
+    /// The run loop owns its timing.
     pub notice: Option<&'a str>,
+    /// Codec/transport switching status, drawn as a centered pill while the session
+    /// reconnects. Kept separate from access notices and file-transfer progress.
+    pub switching: Option<&'a str>,
     /// File-transfer progress/completion, shown over the live stream in both browse and
     /// direct-connect modes. This is stream chrome, not a session lifecycle state.
     pub transfer: Option<&'a str>,
@@ -106,7 +109,7 @@ pub struct MenuModel {
     /// Stats OSD is not Off (the 统计浮层 switch).
     pub stats_on: bool,
     /// The session window is fullscreen right now — the 全屏 chip's label/highlight
-    /// (进入全屏 vs 退出全屏). Re-fed every frame, so Alt+Enter toggles reflect
+    /// (进入全屏 vs 退出全屏). Re-fed every frame, so Ctrl+Alt+Enter toggles reflect
     /// here too.
     pub fullscreen: bool,
     /// The video content rect's TOP edge in swapchain pixels (0 when no frame has landed

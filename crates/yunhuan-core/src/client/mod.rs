@@ -55,7 +55,7 @@ pub use self::rumble::{ActuatorQuirks, RumbleCommand};
 /// the FIRST session's relay (zero frames on 2, stray traffic killing 1). A bool, not the
 /// port itself, so a screen-wall process running SEVERAL relays resolves each session's own
 /// pair from its own dial address.
-pub static WG_RELAY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static NATIVE_RELAY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 use self::control::{CtrlRequest, Negotiated};
 use self::frame_channel::{DecodeLatAcc, FrameChannel, FramePop};

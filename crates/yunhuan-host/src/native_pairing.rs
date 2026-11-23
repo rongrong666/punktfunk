@@ -32,13 +32,13 @@
 //! within one event (design §5.6); sessions [`NativePairing::subscribe`] at admission.
 
 use anyhow::Result;
-use yunhuan_core::quic::GRANT_ALL;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::watch;
+use yunhuan_core::quic::GRANT_ALL;
 
 mod approval;
 mod arming;
@@ -700,8 +700,8 @@ mod tests {
     /// re-approval (which refreshes access) may resolve the waiter.
     #[tokio::test]
     async fn expired_record_parks_until_regrant() {
-        use yunhuan_core::quic::GRANT_GAMEPAD;
         use std::sync::Arc;
+        use yunhuan_core::quic::GRANT_GAMEPAD;
         let p = temp();
         let _ = std::fs::remove_file(&p);
         let np = Arc::new(NativePairing::load_with(Some(p.clone()), None, false).unwrap());

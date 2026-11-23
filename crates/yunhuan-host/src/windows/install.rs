@@ -844,9 +844,7 @@ fn web_setup(args: &[String]) -> Result<()> {
     // No start step: the YunhuanHost service supervises the console and starts it the moment the
     // host has written the files it needs (mgmt token + identity cert/key) — there is nothing an
     // install-time one-shot start could add except a new way to fail.
-    println!(
-        "web console set up (https://<host-ip>:47992; supervised by the YunhuanHost service)"
-    );
+    println!("web console set up (https://<host-ip>:47992; supervised by the YunhuanHost service)");
     Ok(())
 }
 

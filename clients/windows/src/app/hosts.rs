@@ -381,11 +381,8 @@ fn host_tile(
 /// client config dir): ONE keypair per device, presented to every WG host, so a host
 /// admin never has to re-add a changed public key. `None` only when the config dir is
 /// unusable.
-fn wg_machine_keypair() -> Option<(String, String)> {
-    let path = pf_client_core::trust::config_dir()
-        .ok()?
-        .join("client-wg.key");
-    pf_wgtunnel::keys::load_or_create_keypair(&path).ok()
+pub(crate) fn wg_machine_keypair() -> Option<(String, String)> {
+    crate::trust::load_or_create_identity().ok()
 }
 
 /// The ⛶ control window: spawn a REAL `punktfunk-session` for this host — windowed (never
@@ -895,6 +892,11 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
     // record; the public half is shown for the host admin). WG is the only connect path.
     let wg_pubkey_live = cx.use_ref(String::new());
     let wg_keypair_live = cx.use_ref(Option::<(String, String)>::None);
+    let (remote_id, set_remote_id) = cx.use_state(String::new());
+    let remote_id_live = cx.use_ref(String::new());
+    let (remote_password, set_remote_password) = cx.use_state(String::new());
+    let remote_password_live = cx.use_ref(String::new());
+    let (show_local_password, set_show_local_password) = cx.use_state(true);
     // "Add host" modal open state lives in ROOT (see `HostsProps`).
     let show_add = props.show_add;
     let set_show_add = &props.set_show_add;
@@ -996,7 +998,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
         grid((
             vstack((
                 text_block("电鳗云电脑").font_size(30.0).bold(),
-                text_block("从网络中的主机串流。")
+                text_block("同一程序双向互控：分享本机双码，或输入对方双码连接。")
                     .wrap()
                     .foreground(ThemeRef::SecondaryText),
             ))
@@ -1004,14 +1006,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
             .grid_column(0)
             .vertical_alignment(VerticalAlignment::Center),
             hstack({
-                let mut actions: Vec<Element> = vec![button("添加主机")
-                    .icon(Symbol::Add)
-                    .accent()
-                    .on_click({
-                        let sa = set_show_add.clone();
-                        move || sa.call(true)
-                    })
-                    .into()];
+                let mut actions: Vec<Element> = Vec::new();
                 actions.push(
                     icon_btn(
                         if wall_live { "停止屏幕墙" } else { "屏幕墙" },
@@ -1252,9 +1247,127 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
         .into(),
     );
 
+    let local_peer = super::peer::local_peer();
+    let local_card = match local_peer {
+        Ok(local) => {
+            let local_id = local.id;
+            let local_password = local.password;
+            card(vstack((
+                text_block("允许远程控制本设备").font_size(18.0).bold(),
+                text_block("本机设备 ID").foreground(ThemeRef::SecondaryText),
+                hstack((
+                    text_block(local_id.clone())
+                        .font_size(26.0)
+                        .bold()
+                        .font_family("Consolas")
+                        .selectable(),
+                    button("复制").subtle().on_click({
+                        let id = local_id.clone();
+                        move || pf_client_core::clipboard::set_text(&id)
+                    }),
+                ))
+                .spacing(8.0),
+                text_block("本机临时密码").foreground(ThemeRef::SecondaryText),
+                text_block(if show_local_password {
+                    local_password.clone()
+                } else {
+                    "••••••••••".into()
+                })
+                .font_size(22.0)
+                .font_family("Consolas")
+                .selectable(),
+                hstack((
+                    button(if show_local_password {
+                        "隐藏密码"
+                    } else {
+                        "显示密码"
+                    })
+                    .subtle()
+                    .on_click({
+                        let set = set_show_local_password.clone();
+                        move || set.call(!show_local_password)
+                    }),
+                    button("刷新密码").subtle().on_click({
+                        let (st, shr) = (set_status.clone(), props.set_hosts_rev.clone());
+                        let rev = props.hosts_rev;
+                        move || {
+                            let (st, shr) = (st.clone(), shr.clone());
+                            std::thread::spawn(move || {
+                                match super::peer::refresh_local_password() {
+                                    Ok(_) => st.call("本机临时密码已刷新".into()),
+                                    Err(e) => st.call(e),
+                                }
+                                shr.call(rev + 1);
+                            });
+                        }
+                    }),
+                ))
+                .spacing(8.0),
+            ))
+            .spacing(8.0))
+            .grid_column(0)
+        }
+        Err(e) => card(
+            vstack((
+                text_block("本设备可被远程控制").font_size(18.0).bold(),
+                text_block(e).wrap().foreground(ThemeRef::SecondaryText),
+                text_block("请先完成本机服务安装和初始化").wrap(),
+            ))
+            .spacing(8.0),
+        )
+        .grid_column(0),
+    };
+    let remote_card = card(vstack((
+        text_block("远程控制对方设备").font_size(18.0).bold(),
+        text_box(remote_id.clone())
+            .header("对方设备 ID")
+            .placeholder_text("9 位设备代码")
+            .on_text_changed({
+                let live = remote_id_live.clone();
+                move |value: String| {
+                    live.set(value.clone());
+                    set_remote_id.call(value);
+                }
+            }),
+        PasswordBox::new()
+            .value(remote_password.clone())
+            .header("对方密码")
+            .placeholder_text("对方访问密码")
+            .on_password_changed({
+                let live = remote_password_live.clone();
+                move |value: String| {
+                    live.set(value.clone());
+                    set_remote_password.call(value);
+                }
+            }),
+        button("远程控制")
+            .accent()
+            .on_click({
+                let (ctx, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
+                let (id, password) = (remote_id_live.clone(), remote_password_live.clone());
+                move || {
+                    super::peer::connect_by_id(
+                        &ctx,
+                        id.borrow().trim().to_string(),
+                        password.borrow().clone(),
+                        &ss,
+                        &st,
+                    );
+                }
+            }),
+    ))
+    .spacing(10.0))
+    .grid_column(1);
+    body.push(
+        grid((local_card, remote_card))
+            .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+            .column_spacing(14.0)
+            .into(),
+    );
+
     if !status.is_empty() {
         body.push(
-            InfoBar::new("连接失败")
+            InfoBar::new("连接状态")
                 .message(status.to_string())
                 .error()
                 .is_closable(false)
@@ -1264,7 +1377,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
 
     // Saved hosts — reachable even when the probe sweep hasn't refreshed yet.
     if !known.hosts.is_empty() {
-        body.push(section("已保存的主机"));
+        body.push(section("最近设备"));
         let mut tiles: Vec<Element> = Vec::new();
         // One catalog read per render, shared by every tile's menu and chip.
         let profiles: Vec<(String, String, Option<String>)> =
@@ -1694,7 +1807,7 @@ pub(crate) fn hosts_page(props: &HostsProps, cx: &mut RenderCx) -> Element {
                 st.call("请填写服务器公钥（主机端 host.key.pub 的内容）".to_string());
                 return;
             }
-            if let Err(e) = pf_wgtunnel::keys::parse_public_key(&server_pub) {
+            if let Err(e) = pf_native_link::identity::parse_identity(&server_pub) {
                 st.call(format!("WireGuard 服务器公钥无效：{e}"));
                 return;
             }

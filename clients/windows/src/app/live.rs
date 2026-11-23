@@ -196,46 +196,49 @@ pub(crate) fn start_tile(
     // swaps AV1 for cheap single-threaded H.264.
     pf_client_core::set_wall_decode_threads(2);
     let stop = Arc::new(AtomicBool::new(false));
-    let (dial_addr, dial_port) = match (&host.wg, relay) {
-        (Some(w), Some((lq, ld))) => {
+    let (dial_addr, dial_port) = match (!host.relay_via.is_empty(), relay) {
+        (true, Some((lq, ld))) => {
             if ld != lq + 1 {
-                return Err(format!("WG 中继端口 {lq}:{ld} 不连续"));
+                return Err(format!("原生中继端口 {lq}:{ld} 不连续"));
             }
-            let server_addr = format!("{}:{}", host.addr, host.port)
-                .parse::<std::net::SocketAddr>()
-                .or_else(|_| {
-                    std::net::ToSocketAddrs::to_socket_addrs(&(host.addr.as_str(), host.port))
-                        .map_err(|e| e.into())
-                        .and_then(|mut it| it.next().ok_or(std::io::Error::other("no address")))
-                })
-                .map_err(|e: std::io::Error| format!("解析 {} 失败：{e}", host.addr))?;
-            let cfg = pf_wgtunnel::client::ClientConfig {
+            let resolve = |value: &str| {
+                let (addr, port) = value.rsplit_once(':')?;
+                format!("{addr}:{port}")
+                    .parse()
+                    .ok()
+                    .or_else(|| {
+                        std::net::ToSocketAddrs::to_socket_addrs(value).ok()?.next()
+                    })
+            };
+            let server_addr = resolve(&format!("{}:{}", host.addr, host.port))
+                .ok_or_else(|| format!("解析 {} 失败", host.addr))?;
+            let coordination = resolve(&host.relay_via[0]);
+            let target = crate::trust::parse_hex32(&host.fp_hex)
+                .ok_or_else(|| "对端原生身份无效".to_string())?;
+            let cfg = pf_native_link::client::ClientConfig {
                 server: server_addr,
-            retarget: None,
-                private_key: pf_wgtunnel::keys::parse_private_key(&w.client_priv)
-                    .map_err(|e| format!("wg 客户端密钥：{e}"))?,
-                server_public: pf_wgtunnel::keys::parse_public_key(&w.server_pub)
-                    .map_err(|e| format!("wg 主机公钥：{e}"))?,
+                coordination,
+                retarget: None,
+                target,
                 listen_quic: ([127, 0, 0, 1], lq).into(),
                 listen_data: ([127, 0, 0, 1], ld).into(),
-                // The host-side service ports the gate dispatches on — always the standard pair.
-                quic_target_port: 9777,
                 data_target_port: 9778,
+                relay_data_port: pf_native_link::native::RELAY_DATA_PORT,
             };
             let stop_r = stop.clone();
             std::thread::Builder::new()
-                .name(format!("wg-relay-{lq}"))
+                .name(format!("native-relay-{lq}"))
                 .spawn(move || {
-                    if let Err(e) = pf_wgtunnel::client::run_client_stoppable(cfg, stop_r) {
-                        tracing::error!("wg relay {lq}: {e:#}");
+                    if let Err(e) = pf_native_link::client::run_client_stoppable(cfg, stop_r) {
+                        tracing::error!("native relay {lq}: {e:#}");
                     }
                 })
                 .map_err(|e| format!("中继线程：{e}"))?;
-            yunhuan_core::client::WG_RELAY_MODE.store(true, Ordering::SeqCst);
+            yunhuan_core::client::NATIVE_RELAY_MODE.store(true, Ordering::SeqCst);
             ("127.0.0.1".to_string(), lq)
         }
-        (Some(_), None) => return Err("WG 端口对耗尽".to_string()),
-        (None, _) => (host.addr.clone(), host.port),
+        (true, None) => return Err("原生会话端口对耗尽".to_string()),
+        (false, _) => (host.addr.clone(), host.port),
     };
 
     // The tile must show the host's REAL desktop, not re-flow it: request the mode the last

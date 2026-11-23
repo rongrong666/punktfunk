@@ -475,7 +475,7 @@ pub fn serve(
         let native_opts = crate::native::native_serve_opts(&native);
         // WireGuard gate mode (`serve --wg-key/--wg-peers`): the gate must own the public UDP
         // socket BEFORE any plane binds — QUIC + the data plane are loopback-only inside it.
-        crate::native::spawn_wg_gate(&native_opts)?;
+        crate::native::spawn_native_gate(&native_opts, &native_ident.cert_pem)?;
         // The hook runner consumes the live event tail for the host's lifetime — spawned BEFORE
         // `host.started` is emitted so operator hooks observe the full lifecycle (RFC §6).
         tokio::spawn(crate::hooks::runner());

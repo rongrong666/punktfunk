@@ -27,8 +27,8 @@ libavcodec (that is only the `amf-qsv` feature). The VS C++ toolchain is loaded 
 powershell -ExecutionPolicy Bypass -File scripts\windows\deploy-host.ps1
 ```
 
-Stops `PunktfunkHost`, backs up the current binary (`punktfunk-host.exe.bak`), builds
-`--release -p punktfunk-host --features nvenc` from the current source, then restarts the
+Stops `PunktfunkHost`, backs up the current binary (`punktfunk-host.exe.bak`), builds the host,
+WireGuard peer tool and tray from the current source, then restarts the
 service on the new binary — **with automatic rollback** if the build fails or the new binary
 won't start. The service is down only for the build duration.
 

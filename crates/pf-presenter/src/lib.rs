@@ -14,7 +14,9 @@
 //!
 //! Builds on Linux AND Windows; `dmabuf` is Linux-only (DRM-PRIME does not exist on
 //! Windows) and `d3d11` is its Windows counterpart (D3D11VA shared-texture import) —
-//! the decode chain there is Vulkan → D3D11VA → software.
+//! the decode chain there is Vulkan → D3D11VA → software. If Vulkan window/device setup
+//! itself fails, Windows recreates the window through the D3D11/WARP compatibility
+//! presenter instead of exiting; that lane accepts software-decoded frames directly.
 
 // Unsafe-proof program: every `unsafe {}` in this crate carries a `// SAFETY:` proof.
 
@@ -39,6 +41,8 @@
 // find yourself writing "as above", it probably belongs in one of them.
 
 #[cfg(any(target_os = "linux", windows))]
+mod backend;
+#[cfg(any(target_os = "linux", windows))]
 pub mod command;
 #[cfg(any(target_os = "linux", windows))]
 pub mod csc;
@@ -46,6 +50,8 @@ pub mod csc;
 pub mod cursor;
 #[cfg(windows)]
 pub mod d3d11;
+#[cfg(windows)]
+mod d3d11_fallback;
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 #[cfg(any(target_os = "linux", windows))]

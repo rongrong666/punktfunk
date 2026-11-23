@@ -663,8 +663,8 @@ fn serve_nack(
 /// the spread: for a steady-state frame the rate term was the smaller one anyway (tail gone in
 /// a fraction of the interval), and for an oversized frame (stall-resume scene delta, cold
 /// IDR) the old deadline clamp was exactly the line-rate blast → tx-overrun → freeze path this
-/// module exists to prevent. `0` = uncapped legacy deadline-only spread
-/// (YUNHUAN_PACE_FACTOR=0, and the fallback when the bitrate isn't known yet).
+/// module exists to prevent. A missing live rate uses the conservative 720 Mbps startup floor
+/// instead of an unbounded startup burst.
 #[allow(clippy::too_many_arguments)]
 fn paced_submit(
     session: &mut Session,
@@ -715,8 +715,7 @@ fn pace_sealed(
     // collapsing into a line-rate blast that overruns the socket buffer and loses the very
     // frame that ends a freeze. See `send_pacing::native_budget` for the full argument.
     let overflow_bytes = wire_bytes.saturating_sub(burst_bytes) as u64;
-    let budget =
-        crate::send_pacing::native_budget(deadline, pacing.pace_rate_bps, overflow_bytes);
+    let budget = crate::send_pacing::native_budget(deadline, pacing.pace_rate_bps, overflow_bytes);
     // Time the socket handoff per chunk and fold it into the session's SealPerf split — the
     // sleeps between chunks stay excluded, so sock_ns is pure send_gso/sendmmsg time.
     let mut sock_ns = 0u64;
@@ -1560,8 +1559,7 @@ pub(super) struct SessionContext {
     pub(super) cursor_client_draws: Arc<AtomicBool>,
     /// SHAPE bridge to the control task (the control stream's sole writer) — mirrors
     /// `probe_result_tx`. Inert when `cursor_forward` is false.
-    pub(super) cursor_shape_tx:
-        tokio::sync::mpsc::UnboundedSender<yunhuan_core::quic::CursorShape>,
+    pub(super) cursor_shape_tx: tokio::sync::mpsc::UnboundedSender<yunhuan_core::quic::CursorShape>,
     /// The client advertised [`yunhuan_core::quic::VIDEO_CAP_PROBE_SEQ`]: speed-test bursts may
     /// run mid-session in the probe index space (its reassembler keeps a separate probe window).
     /// `false` = older client whose single-window reassembler would drop probe-space frames as
@@ -1862,9 +1860,8 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
     // multi-slice tolerance (the slices only exist when the encoder splits the frame, which
     // `plan.max_slices` already keyed off the same cap). `YUNHUAN_SLICE_STREAM=0` pins the
     // legacy block granularity for A/B without touching slicing or the streamed wire.
-    let slice_wire = streamed_wire
-        && multi_slice
-        && std::env::var("YUNHUAN_SLICE_STREAM").as_deref() != Ok("0");
+    let slice_wire =
+        streamed_wire && multi_slice && std::env::var("YUNHUAN_SLICE_STREAM").as_deref() != Ok("0");
     // Cursor-forward state (M2): shape-serial diffing + the per-tick 0xD0 state send. The
     // encoder was told not to blend (SessionPlan above), so from the first frame the client's
     // locally-drawn cursor is the only one.
@@ -4083,8 +4080,8 @@ pub(super) fn virtual_stream(ctx: SessionContext, prepared: Option<PreparedDispl
             // whenever it changed, so a client that dropped the best-effort datagram re-converges.
             if let Some(m) = last_hdr_meta {
                 if au.keyframe || resend_meta {
-                    let _ = conn
-                        .send_datagram(yunhuan_core::quic::encode_hdr_meta_datagram(&m).into());
+                    let _ =
+                        conn.send_datagram(yunhuan_core::quic::encode_hdr_meta_datagram(&m).into());
                     resend_meta = false;
                 }
             }
@@ -6199,7 +6196,10 @@ mod nack_retain_tests {
         assert_eq!(ring.len(), 1, "same-frame batches merge");
         assert_eq!(ring[0].wires.len(), 8);
         assert_eq!(ring[0].headers.len(), 8);
-        assert_eq!(ring[0].bytes, ring[0].wires.iter().map(|w| w.len()).sum::<usize>());
+        assert_eq!(
+            ring[0].bytes,
+            ring[0].wires.iter().map(|w| w.len()).sum::<usize>()
+        );
         seal_and_retain(&mut session, &mut ring, 6, 4);
         assert_eq!(ring.len(), 2, "a new frame_index opens a new entry");
     }

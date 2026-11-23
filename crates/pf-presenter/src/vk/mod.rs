@@ -36,7 +36,7 @@ use pf_client_core::video::{CpuPlanarFrame, NativeVkFrame};
 mod gpu;
 mod overlay_pipe;
 mod present;
-mod present_timing;
+pub(crate) mod present_timing;
 mod reconfig;
 mod resources;
 mod setup;

@@ -324,7 +324,9 @@ mod session_main {
         // direct — non-WG — session: the relay carries WG only, so the probe then never
         // arms).
         relay_via: Vec<std::net::SocketAddr>,
-        wg_retarget: Option<pf_wgtunnel::client::RetargetHandle>,
+        initial_on_relay: bool,
+        route_fixed: bool,
+        wg_retarget: Option<pf_native_link::client::RetargetHandle>,
         addr: String,
         port: u16,
         pin: Option<[u8; 32]>,
@@ -531,8 +533,13 @@ mod session_main {
                     std::sync::Arc::new(move |addr: std::net::SocketAddr| h.set(addr))
                         as std::sync::Arc<dyn Fn(std::net::SocketAddr) + Send + Sync>
                 }),
-                active: Default::default(),
-                on_relay: Default::default(),
+                active: std::sync::Arc::new(AtomicBool::new(
+                    route_fixed || initial_on_relay,
+                )),
+                on_relay: std::sync::Arc::new(AtomicBool::new(initial_on_relay)),
+                direct_bitrate_kbps: settings.bitrate_kbps,
+                direct_refresh_hz: native.refresh_hz,
+                node_failover_used: Default::default(),
             },
             // The record's own key (the REAL endpoint — WG dials loopback): the hub
             // learn-write lands here.
@@ -1086,118 +1093,75 @@ mod session_main {
         };
         let (addr, port) = parse_host_port(&target);
 
-        // WireGuard overlay: `--wg-server addr:port --wg-server-pub B64 --wg-client-key B64`
-        // starts an in-process WG relay (the remote gate's mirror) and the session then
-        // dials its loopback listeners. All three flags come together or not at all.
-        let wg_args = (
-            arg_value("--wg-server"),
-            arg_value("--wg-server-pub"),
-            arg_value("--wg-client-key"),
+        // Native peer link: the session dials a loopback proxy, which carries native QUIC/UDP
+        // directly or through the cloud relay. No WG keys, PSK, or outer encryption are present.
+        let native_args = (
+            arg_value("--native-server"),
+            arg_value("--native-relay"),
+            arg_value("--native-target"),
         );
-        let wg = match wg_args {
+        let wg = match native_args {
             (None, None, None) => None,
-            (Some(server), Some(server_pub), Some(client_key)) => {
-                // Per-session loopback pair from the spawner (multi-WG-session support);
-                // default pair keeps single-session behaviour byte-identical.
-                let (lq, ld) = match arg_value("--wg-relay-listen") {
-                    Some(v) => match v.split_once(':') {
+            (Some(server), Some(relay), Some(target)) => {
+                let (lq, ld) = match arg_value("--native-listen") {
+                    Some(value) => match value.split_once(':') {
                         Some((q, d)) => match (q.parse::<u16>(), d.parse::<u16>()) {
-                            // The data-plane handshake derives the data listener as
-                            // QUIC+1 (see WG_RELAY_MODE), so the pair must be consecutive.
                             (Ok(q), Ok(d)) if d == q + 1 => (q, d),
-                            (Ok(_), Ok(_)) => {
-                                json_line(
-                                    "error",
-                                    "wg: --wg-relay-listen ports must be consecutive (QUIC, QUIC+1)",
-                                    None,
-                                );
-                                return EXIT_CONNECT_FAILED;
-                            }
                             _ => {
-                                json_line("error", "wg: --wg-relay-listen wants QUIC:DATA ports", None);
+                                json_line("error", "native: --native-listen wants consecutive QUIC:DATA ports", None);
                                 return EXIT_CONNECT_FAILED;
                             }
                         },
                         None => {
-                            json_line("error", "wg: --wg-relay-listen wants QUIC:DATA ports", None);
+                            json_line("error", "native: --native-listen wants QUIC:DATA ports", None);
                             return EXIT_CONNECT_FAILED;
                         }
                     },
                     None => (WG_LOCAL_QUIC_PORT, WG_LOCAL_DATA_PORT),
                 };
-                let (saddr, sport) = parse_host_port(&server);
-                let server_addr = match format!("{saddr}:{sport}").parse::<std::net::SocketAddr>()
-                {
-                    Ok(a) => a,
-                    Err(_) => match std::net::ToSocketAddrs::to_socket_addrs(&(saddr.as_str(), sport))
-                    {
-                        Ok(mut it) => match it.next() {
-                            Some(a) => a,
-                            None => {
-                                json_line("error", &format!("wg: cannot resolve {server}"), None);
-                                return EXIT_CONNECT_FAILED;
-                            }
-                        },
-                        Err(e) => {
-                            json_line("error", &format!("wg: resolve {server}: {e}"), None);
-                            return EXIT_CONNECT_FAILED;
-                        }
-                    },
+                let resolve = |value: &str| -> Option<std::net::SocketAddr> {
+                    let (host, port) = parse_host_port(value);
+                    format!("{host}:{port}")
+                        .parse()
+                        .ok()
+                        .or_else(|| {
+                            std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
+                                .ok()?
+                                .next()
+                        })
                 };
-                // The retarget handle is per-WG-session, seeded with the direct host
-                // address the config opens with; the loss probe moves it to the relay.
-                let relay_retarget = pf_wgtunnel::client::RetargetHandle::new(server_addr);
-                let cfg = pf_wgtunnel::client::ClientConfig {
+                let (Some(server_addr), Some(relay_addr)) = (resolve(&server), resolve(&relay)) else {
+                    json_line("error", "native: cannot resolve direct or relay address", None);
+                    return EXIT_CONNECT_FAILED;
+                };
+                let Some(target) = trust::parse_hex32(&target) else {
+                    json_line("error", "native: target must be a 64-character host fingerprint", None);
+                    return EXIT_CONNECT_FAILED;
+                };
+                let relay_retarget = pf_native_link::client::RetargetHandle::new(server_addr);
+                let cfg = pf_native_link::client::ClientConfig {
                     server: server_addr,
-                    // The relay-fallback handle: the presenter's loss probe can move this
-                    // tunnel's upstream to the relay host mid-process. Seeded with the
-                    // direct address the config opens with.
+                    coordination: Some(relay_addr),
                     retarget: Some(relay_retarget.clone()),
-                    private_key: match pf_wgtunnel::keys::parse_private_key(&client_key) {
-                        Ok(k) => k,
-                        Err(e) => {
-                            json_line("error", &format!("wg client key: {e}"), None);
-                            return EXIT_CONNECT_FAILED;
-                        }
-                    },
-                    server_public: match pf_wgtunnel::keys::parse_public_key(&server_pub) {
-                        Ok(k) => k,
-                        Err(e) => {
-                            json_line("error", &format!("wg server public key: {e}"), None);
-                            return EXIT_CONNECT_FAILED;
-                        }
-                    },
+                    target,
                     listen_quic: ([127, 0, 0, 1], lq).into(),
                     listen_data: ([127, 0, 0, 1], ld).into(),
-                    // The host-side service ports the gate dispatches on — always the
-                    // standard pair, independent of which local ports this session got.
-                    quic_target_port: WG_LOCAL_QUIC_PORT,
                     data_target_port: WG_LOCAL_DATA_PORT,
+                    relay_data_port: pf_native_link::native::RELAY_DATA_PORT,
                 };
-                // The data-plane handshake would otherwise aim video at
-                // `welcome.udp_port` — the HOST-side service port the gate dispatches
-                // on, identical for every session. With two WG sessions up, session 2's
-                // video then lands in session 1's relay (zero frames on 2, stray traffic
-                // killing 1). Flag relay mode for the core handshake: it derives this
-                // session's data listener as dial-port + 1 (the pair is consecutive),
-                // which stays correct with several relays in one process (screen wall).
-                yunhuan_core::client::WG_RELAY_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
+                yunhuan_core::client::NATIVE_RELAY_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
                 std::thread::Builder::new()
-                    .name("wg-relay".into())
+                    .name("native-relay".into())
                     .spawn(move || {
-                        if let Err(e) = pf_wgtunnel::client::run_client(cfg) {
-                            tracing::error!("wg relay: {e:#}");
+                        if let Err(e) = pf_native_link::client::run_client(cfg) {
+                            tracing::error!("native relay: {e:#}");
                         }
                     })
                     .ok();
                 Some((lq, ld, relay_retarget))
             }
             _ => {
-                json_line(
-                    "error",
-                    "--wg-server, --wg-server-pub and --wg-client-key must be given together",
-                    None,
-                );
+                json_line("error", "--native-server, --native-relay and --native-target must be given together", None);
                 return EXIT_CONNECT_FAILED;
             }
         };
@@ -1231,12 +1195,25 @@ mod session_main {
         // `--connect`, an old Decky script) the session resolves for itself through the SAME
         // helper, so the two modes cannot drift.
         let spec = arg_value("--resolved-spec").map(std::path::PathBuf::from);
-        let (settings, profile_name, clipboard_override, delivery_override, relay_via_spec) =
-            match &spec {
+        let (
+            settings,
+            profile_name,
+            clipboard_override,
+            delivery_override,
+            relay_via_spec,
+            route_mode_spec,
+        ) = match &spec {
             Some(path) => match pf_client_core::orchestrate::ResolvedSpec::read(path) {
                 Ok(s) => {
                     tracing::info!(path = %path.display(), "running from a resolved spec");
-                    (s.settings, s.profile, Some(s.clipboard), s.delivery, s.relay_via)
+                    (
+                        s.settings,
+                        s.profile,
+                        Some(s.clipboard),
+                        s.delivery,
+                        s.relay_via,
+                        s.route_mode,
+                    )
                 }
                 Err(e) => {
                     json_line("error", &format!("resolved spec: {e}"), None);
@@ -1246,7 +1223,14 @@ mod session_main {
             None => {
                 let (settings, profile) =
                     trust::effective_settings(&addr, port, profile_arg().as_deref());
-                (settings, profile.map(|p| p.name), None, None, Vec::new())
+                (
+                    settings,
+                    profile.map(|p| p.name),
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                )
             }
         };
         if let Some(name) = &profile_name {
@@ -1383,11 +1367,32 @@ mod session_main {
         // --relay-via (argv) wins over the spec's relay_via (the platform's assignment);
         // a stored record fallback happens inside session_params. The spec carries a list
         // already (string-or-array, resolved by ResolvedSpec's deserializer).
-        let relay_via = if relay_via.is_empty() {
+        let mut relay_via = if relay_via.is_empty() {
             parse_relay_list(&relay_via_spec.join(","))
         } else {
             relay_via
         };
+        let route_mode = arg_value("--route-mode")
+            .or(route_mode_spec)
+            .map(|m| m.to_ascii_lowercase());
+        let legacy_on_relay = arg_value("--wg-server")
+            .and_then(|s| {
+                let (a, p) = parse_host_port(&s);
+                format!("{a}:{p}").parse::<std::net::SocketAddr>().ok()
+            })
+            .is_some_and(|a| relay_via.contains(&a));
+        let (initial_on_relay, route_fixed) = match route_mode.as_deref() {
+            Some("direct") => (false, true),
+            Some("relay") => (true, true),
+            Some("auto") | None => (legacy_on_relay, false),
+            Some(other) => {
+                tracing::warn!(route = other, "unknown route_mode — using legacy behavior");
+                (legacy_on_relay, false)
+            }
+        };
+        if route_mode.as_deref() == Some("direct") {
+            relay_via.clear();
+        }
 
         let outcome =
             pf_presenter::run_session(opts, move |gamepad, native, force_software, vulkan| {
@@ -1397,6 +1402,8 @@ mod session_main {
                     clipboard_override,
                     delivery_override,
                     relay_via,
+                    initial_on_relay,
+                    route_fixed,
                     wg_retarget.clone(),
                     dial_addr,
                     dial_port,
@@ -1480,6 +1487,22 @@ mod session_main {
             assert!(pf_client_core::session::RelayFallback::default()
                 .current()
                 .is_none());
+        }
+
+        #[test]
+        fn relay_route_uses_16_mbps_and_restores_direct_rate() {
+            let r = pf_client_core::session::RelayFallback {
+                direct_bitrate_kbps: 40_000,
+                ..Default::default()
+            };
+            assert_eq!(r.apply_route_bitrate(40_000), 40_000);
+            r.on_relay.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(
+                r.apply_route_bitrate(40_000),
+                pf_client_core::session::RELAY_BITRATE_KBPS
+            );
+            r.on_relay.store(false, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(r.apply_route_bitrate(40_000), 40_000);
         }
 
         /// `--stats` is a floor, never a ceiling: it lifts Off to Normal and leaves every

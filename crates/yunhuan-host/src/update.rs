@@ -222,10 +222,7 @@ fn fetch_manifest_blocking(channel: &str) -> Result<Manifest, FeedError> {
         &pf_update_check::feed::feed_base(),
         channel,
         &pinned_keys(),
-        &format!(
-            "punktfunk-host/{} (update-check)",
-            env!("YUNHUAN_VERSION")
-        ),
+        &format!("punktfunk-host/{} (update-check)", env!("YUNHUAN_VERSION")),
     )
 }
 

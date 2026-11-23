@@ -190,6 +190,7 @@ fn connect(host: &BizHost, bin: &std::path::Path, fullscreen: bool, timeout: Opt
         // 中继兜底（丢包探测自动切换）：中台按订单下发的列表（按序尝试），例如
         // vec!["101.132.74.90:47235".into()] 或 ["a:1","b:2"]；空 = 直连探测都不跑。
         relay_via: Vec::new(),
+        route_mode: None,
     };
     let spec_path = match spec.write_temp() {
         Ok(p) => p,

@@ -23,7 +23,7 @@ pf-gpu = { path = "../pf-gpu" }
 pf-zerocopy = { path = "../pf-zerocopy" }
 # Userspace WireGuard gate (`--wg-key`/`--wg-peers`): one public UDP port carries WG, the QUIC
 # control plane + video data plane ride inside it as synthetic IPv4/UDP packets.
-pf-wgtunnel = { path = "../pf-wgtunnel" }
+pf-native-link = { path = "../pf-native-link" }
 # Shared frame/format vocabulary (CapturedFrame/PixelFormat/…), HDR metadata, thread QoS, and the
 # Windows DXGI capture identity — the leaf both capture and encode speak (plan §W6).
 pf-frame = { path = "../pf-frame" }

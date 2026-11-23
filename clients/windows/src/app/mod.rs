@@ -48,6 +48,7 @@ mod launcher_icons;
 mod licenses;
 mod live;
 mod os_icons;
+mod peer;
 mod settings;
 mod speed;
 mod stream;

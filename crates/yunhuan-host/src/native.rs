@@ -23,6 +23,9 @@
 //! with GameStream pairing) and logs the SHA-256 fingerprint clients pin.
 
 use anyhow::{anyhow, Context, Result};
+use rand::RngCore;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::Arc;
 use yunhuan_core::config::{CompositorPref, FecConfig, FecScheme, GamepadPref, Role};
 use yunhuan_core::input::{InputEvent, InputKind};
 use yunhuan_core::packet::{FLAG_PIC, FLAG_PROBE, FLAG_SOF};
@@ -34,9 +37,6 @@ use yunhuan_core::quic::{
 };
 use yunhuan_core::transport::UdpTransport;
 use yunhuan_core::Session;
-use rand::RngCore;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::Arc;
 
 /// Per-thread OS scheduling QoS lives in the shared `pf-frame` leaf crate (plan §W1/§W6);
 /// re-exported so `crate::native::boost_thread_priority` stays stable (the GameStream path and the
@@ -126,6 +126,8 @@ pub struct Punktfunk1Options {
     pub allow_pairing: bool,
     /// Fixed pairing PIN (tests); `None` = a fresh random 4-digit PIN per ceremony.
     pub pairing_pin: Option<String>,
+    /// ToDesk-style local access password, verified by native SPAKE2 without cloud disclosure.
+    pub access_password: Option<String>,
     /// Paired-clients store path override (tests); `None` = the default config path.
     pub paired_store: Option<std::path::PathBuf>,
     /// Fixed data-plane UDP port. `None`/`Some(0)` (default): bind a random ephemeral port and
@@ -147,24 +149,13 @@ pub struct Punktfunk1Options {
     /// `YUNHUAN_MDNS=0` turns it off for multicast-dead environments (bridged Docker, CI netns)
     /// — clients then connect via `--connect HOST:PORT` / a manually-added host, which always works.
     pub mdns: bool,
-    /// WireGuard gate mode (`--wg-key`/`--wg-peers`): the ONLY public socket is a WireGuard UDP
-    /// port; the QUIC endpoint and the data plane bind loopback and ride inside the tunnel via
-    /// `pf-wgtunnel`. Pairing and mDNS are forced off by the CLI in this mode (the tunnel itself
-    /// authenticates peers).
-    pub wg: Option<WgGate>,
+    /// Native UDP gate for direct/relay connectivity. Authentication stays in native SPAKE2.
+    pub native_gate: Option<NativeGate>,
 }
 
-/// WireGuard gate configuration for [`Punktfunk1Options::wg`].
 #[derive(Clone)]
-pub struct WgGate {
-    /// File with the host's base64 x25519 private key.
-    pub key_path: std::path::PathBuf,
-    /// File with allowed client public keys, one base64 key per line. `None` = OPEN gate:
-    /// the gate learns any initiator whose handshake proves knowledge of the host public
-    /// key (one-way verification — the client still authenticates the host with it); the
-    /// platform distributes the host key per order instead of anyone managing a roster.
-    pub peers_path: Option<std::path::PathBuf>,
-    /// Public listen address for the gate. `None` = `0.0.0.0:<port>` (the QUIC port — one public
+pub struct NativeGate {
+    /// Public listen address for the gate. `None` = `0.0.0.0:9777`.
     /// port total). Override when a router/NAT maps a different external port, or to run gate +
     /// client relay on one loopback machine for testing.
     pub listen: Option<std::net::SocketAddr>,
@@ -175,6 +166,10 @@ pub struct WgGate {
     /// The token the hub requires in registrations (`--wg-register-token`, relay's
     /// `--hub-token`). `None` = no token — compatible with a registration-OPEN hub.
     pub register_token: Option<String>,
+    /// Public device-ID directory URL. Only this device's public key is registered.
+    pub directory: Option<String>,
+    /// Override the relay's data-plane port in tests; production uses 22001.
+    pub relay_data_port: Option<u16>,
 }
 
 /// The data plane's fixed INNER port in WireGuard gate mode: the gate relays tunnel traffic to
@@ -183,66 +178,69 @@ pub struct WgGate {
 /// per-session port.
 pub const WG_DATA_PORT: u16 = 9778;
 
-/// WireGuard gate mode: spawn the gate BEFORE serving — it owns the only public UDP socket
-/// and relays authenticated tunnel traffic to the loopback QUIC endpoint + data plane.
-/// Shared by the standalone `punktfunk1-host` ([`run`]) and the unified `serve` path.
-pub(crate) fn spawn_wg_gate(opts: &Punktfunk1Options) -> anyhow::Result<()> {
-    let Some(wg) = &opts.wg else { return Ok(()) };
-    let private_key = pf_wgtunnel::keys::load_private_key(&wg.key_path)
-        .with_context(|| format!("WireGuard host key {}", wg.key_path.display()))?;
-    let (peers, open) = match &wg.peers_path {
-        Some(p) => (
-            pf_wgtunnel::keys::load_peers(p)
-                .with_context(|| format!("WireGuard peers {}", p.display()))?,
-            false,
-        ),
-        None => (Vec::new(), true),
-    };
-    let peer_count = peers.len();
-    if open {
-        tracing::warn!(
-            "WireGuard gate is OPEN: no client roster — any client holding this host's \
-             public key can connect (platform-distributed key model)"
-        );
+/// Start the native UDP gate before the loopback QUIC/data services. All desktop authentication
+/// and encryption remain in punktfunk/1 itself.
+pub(crate) fn spawn_native_gate(
+    opts: &Punktfunk1Options,
+    identity_pem: &str,
+) -> anyhow::Result<()> {
+    let Some(wg) = &opts.native_gate else { return Ok(()) };
+    let identity = yunhuan_core::quic::endpoint::fingerprint_of_pem(identity_pem)
+        .map_err(|e| anyhow!("native identity fingerprint: {e}"))?;
+    if let Some(url) = &wg.directory {
+        let url = url.clone();
+        std::thread::Builder::new()
+            .name("native-directory".into())
+            .spawn(move || loop {
+                match pf_native_link::directory::register(&url, &identity) {
+                    Ok(device) => {
+                        tracing::info!(device = %device.id, "device directory registration renewed");
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "device directory registration failed");
+                        std::thread::sleep(std::time::Duration::from_secs(15));
+                    }
+                }
+            })
+            .context("spawn device directory registration")?;
     }
-    let gate = pf_wgtunnel::server::ServerConfig {
-        listen: wg
-            .listen
-            .unwrap_or(std::net::SocketAddr::from(([0, 0, 0, 0], opts.port))),
+    let listen = wg
+        .listen
+        .unwrap_or(std::net::SocketAddr::from(([0, 0, 0, 0], 9777)));
+    let gate = pf_native_link::server::ServerConfig {
+        listen,
+        data_listen: std::net::SocketAddr::new(
+            listen.ip(),
+            if listen.port() == 9777 {
+                9779
+            } else {
+                listen.port() + 1
+            },
+        ),
         register: wg.register.clone().map(|relays| {
-            // The public key derives from the loaded secret — no .pub file to
-            // keep in sync (a missing one can never break registration).
-            pf_wgtunnel::server::RegisterConfig {
+            pf_native_link::server::RegisterConfig {
                 relays,
-                public_key: private_key
-                    .public_key()
-                    .as_bytes()
-                    .try_into()
-                    .expect("x25519 keys are 32 bytes"),
+                public_key: identity,
                 token: wg.register_token.clone().map(String::into_bytes),
+                data_port: wg.relay_data_port,
             }
         }),
-        private_key,
-        peers,
-        open,
         quic_target: std::net::SocketAddr::from(([127, 0, 0, 1], opts.port)),
-        data_target: std::net::SocketAddr::from(([127, 0, 0, 1], WG_DATA_PORT)),
+        data_target: std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            opts.data_port.unwrap_or(WG_DATA_PORT),
+        )),
     };
     std::thread::Builder::new()
-        .name("wg-gate".into())
+        .name("native-gate".into())
         .spawn(move || {
-            if let Err(e) = pf_wgtunnel::server::run_server(gate) {
-                tracing::error!(error = %e, "WireGuard gate died");
+            if let Err(e) = pf_native_link::server::run_server(gate) {
+                tracing::error!(error = %e, "native UDP gate died");
             }
         })
-        .context("spawn WireGuard gate thread")?;
-    tracing::info!(
-        port = opts.port,
-        data_port = WG_DATA_PORT,
-        peers = peer_count,
-        open = open,
-        "WireGuard gate mode: one public UDP port; QUIC + data plane are loopback-only"
-    );
+        .context("spawn native UDP gate")?;
+    tracing::info!(%listen, "native peer gate enabled");
     Ok(())
 }
 
@@ -333,7 +331,7 @@ pub fn run(opts: Punktfunk1Options) -> Result<()> {
     // Standalone runs resolve the native identity themselves (the unified `serve` resolves it
     // once for both planes — see `crate::identity::load_or_adopt`'s once-per-process note).
     let ident = crate::identity::load_or_adopt(&np).context("native host identity")?;
-    spawn_wg_gate(&opts)?;
+    spawn_native_gate(&opts, &ident.cert_pem)?;
     // Standalone `punktfunk1-host` runs no management API, so advertise no `mgmt` port (0).
     rt.block_on(serve(opts, 0, np, stats, ident))
 }
@@ -377,6 +375,8 @@ pub(crate) struct NativeServe {
     /// The management API's TCP port, advertised over mDNS so a client browses the game library on
     /// the same host IP (the unified `serve` always runs the mgmt API, so this is its bind port).
     pub mgmt_port: u16,
+    /// Native SPAKE2 access password used for ID/password peer admission.
+    pub access_password: Option<String>,
     /// Fixed data-plane UDP port (`--data-port` / `YUNHUAN_DATA_PORT`); see
     /// [`Punktfunk1Options::data_port`]. `None` = random port + hole-punch (the default).
     pub data_port: Option<u16>,
@@ -387,7 +387,7 @@ pub(crate) struct NativeServe {
     /// WireGuard gate mode (`serve --wg-key ... --wg-peers ...`): one public UDP port, QUIC +
     /// data plane loopback-only inside the tunnel. Forces pairing off (the tunnel authenticates
     /// peers), mDNS off (nothing publicly discoverable), and pins the fixed inner data port.
-    pub wg: Option<WgGate>,
+    pub native_gate: Option<NativeGate>,
 }
 
 /// Options for the native host when the unified `serve --native` runs it: real virtual capture,
@@ -410,9 +410,9 @@ pub(crate) fn idle_timeout_from_env() -> Option<std::time::Duration> {
 }
 
 pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
-    let wg_mode = cfg.wg.is_some();
+    let wg_mode = cfg.native_gate.is_some();
     Punktfunk1Options {
-        port: cfg.port,
+        port: if cfg.native_gate.is_some() { 9776 } else { cfg.port },
         source: Punktfunk1Source::Virtual,
         seconds: 7 * 24 * 3600, // per-session cap; large enough not to cut a live stream
         frames: 0,
@@ -420,17 +420,22 @@ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
         max_concurrent: DEFAULT_MAX_CONCURRENT,
         // WireGuard gate mode authenticates at the tunnel, so pairing is forced off there
         // (same rule as the standalone `punktfunk1-host` CLI).
-        require_pairing: cfg.require_pairing && !wg_mode,
+        require_pairing: cfg.require_pairing,
         allow_pairing: false,
         pairing_pin: None,
+        access_password: cfg.access_password.clone(),
         paired_store: None,
         // WG mode pins the fixed INNER data port on loopback (hole-punch semantics kept —
         // see handshake.rs); the gate relays tunnel traffic to it.
-        data_port: if wg_mode { Some(WG_DATA_PORT) } else { cfg.data_port },
+        data_port: if wg_mode {
+            Some(WG_DATA_PORT)
+        } else {
+            cfg.data_port
+        },
         idle_timeout: idle_timeout_from_env(),
         // Nothing publicly discoverable in WG mode — the QUIC endpoint is loopback-only.
         mdns: cfg.mdns && !wg_mode,
-        wg: cfg.wg.clone(),
+        native_gate: cfg.native_gate.clone(),
     }
 }
 
@@ -450,11 +455,11 @@ pub(crate) async fn serve(
     // The flag MUST be set before the endpoint is built: the wire-MTU resolution reads it to
     // clamp the negotiated shard payload to the WG-safe 1300-byte wire
     // (config::WG_SAFE_WIRE_MTU) so video datagrams don't fragment on cross-ISP hops.
-    if opts.wg.is_some() {
+    if opts.native_gate.is_some() {
         yunhuan_core::quic::endpoint::WG_GATE_MODE
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    let bind_ip: [u8; 4] = if opts.wg.is_some() {
+    let bind_ip: [u8; 4] = if opts.native_gate.is_some() {
         [127, 0, 0, 1]
     } else {
         [0, 0, 0, 0]
@@ -1182,10 +1187,7 @@ async fn serve_session(
         // a fingerprint-bound PIN window (#9): a window the operator armed for a SPECIFIC device must
         // not be consumable — or burnable — by any other fingerprint.
         let Some(client_fp) = endpoint::peer_fingerprint(&conn) else {
-            close_rejected(
-                &conn,
-                yunhuan_core::reject::RejectReason::IdentityRequired,
-            );
+            close_rejected(&conn, yunhuan_core::reject::RejectReason::IdentityRequired);
             anyhow::bail!("pairing requires the client to present a certificate");
         };
         let client_fp_hex = fingerprint_hex(&client_fp);
@@ -1216,24 +1218,26 @@ async fn serve_session(
         }
         // Resolve the live arming PIN per attempt (so a lapsed window no longer pairs), honoring any
         // fingerprint binding.
-        let pin = match np.pin_for_attempt(&client_fp_hex) {
-            crate::native_pairing::PinAttempt::Pin(pin) => pin,
-            crate::native_pairing::PinAttempt::Disarmed => {
-                close_rejected(&conn, yunhuan_core::reject::RejectReason::PairingNotArmed);
-                anyhow::bail!(
-                    "pairing not armed (arm it in the console, or start with --allow-pairing)"
-                )
-            }
-            // Armed for a DIFFERENT device — reject without running the ceremony, so this attempt does
-            // NOT consume (burn) the operator's window for the device they actually selected (#9).
-            crate::native_pairing::PinAttempt::BoundToOther => {
-                close_rejected(
-                    &conn,
-                    yunhuan_core::reject::RejectReason::PairingBoundToOtherDevice,
-                );
-                anyhow::bail!(
-                    "pairing is armed for a different device — this attempt does not consume the window"
-                )
+        let pin = if let Some(password) = &opts.access_password {
+            password.clone()
+        } else {
+            match np.pin_for_attempt(&client_fp_hex) {
+                crate::native_pairing::PinAttempt::Pin(pin) => pin,
+                crate::native_pairing::PinAttempt::Disarmed => {
+                    close_rejected(&conn, yunhuan_core::reject::RejectReason::PairingNotArmed);
+                    anyhow::bail!(
+                        "pairing not armed (arm it in the console, or start with --allow-pairing)"
+                    )
+                }
+                crate::native_pairing::PinAttempt::BoundToOther => {
+                    close_rejected(
+                        &conn,
+                        yunhuan_core::reject::RejectReason::PairingBoundToOtherDevice,
+                    );
+                    anyhow::bail!(
+                        "pairing is armed for a different device — this attempt does not consume the window"
+                    )
+                }
             }
         };
         return pair_ceremony(&conn, send, recv, req, host_fp, np, &pin)
@@ -1278,10 +1282,7 @@ async fn serve_session(
             // An anonymous client (no certificate) has no identity to approve — reject outright
             // (the PIN ceremony is its way in). Mirrors the prior behavior for anonymous knocks.
             let Some(fp) = fp else {
-                close_rejected(
-                    &conn,
-                    yunhuan_core::reject::RejectReason::IdentityRequired,
-                );
+                close_rejected(&conn, yunhuan_core::reject::RejectReason::IdentityRequired);
                 anyhow::bail!(
                     "unpaired anonymous client rejected (this host requires pairing — present a \
                      client identity and approve it in the console, or run the PIN ceremony)"
@@ -1403,7 +1404,7 @@ async fn serve_session(
     // WireGuard gate mode: the data plane binds a fixed LOOPBACK port and keeps hole-punch
     // semantics (host streams back to the gate's observed flow socket, not to a client-reported
     // address that only exists on the far side of the tunnel).
-    let wg_mode = opts.wg.is_some();
+    let wg_mode = opts.native_gate.is_some();
     // Session-transition trace (latency plan P0.1): zeroed here — the Hello is in hand, pairing
     // gates are behind us — and finished by the send thread when the FIRST video packet leaves.
     // The completed totals surface per session in `session_status` (→ mgmt `/status`).
@@ -1447,32 +1448,31 @@ async fn serve_session(
         compositor,
         gamescope_route,
         prep,
-    ) =
-        tokio::time::timeout(
-            HANDSHAKE_TIMEOUT,
-            handshake::negotiate(
-                &conn,
-                &mut send,
-                &mut recv,
-                &first,
-                source,
-                frames,
-                data_port,
-                wg_mode,
-                // The Welcome advertises the FIRST hub (the preference order's head); the
-                // client learns its fallback from it with zero platform config.
-                opts.wg
-                    .as_ref()
-                    .and_then(|g| g.register.as_ref().and_then(|v| v.first().copied())),
-                &bringup,
-                quit.clone(),
-                stop.clone(),
-                initial_grants,
-                expires_in_secs,
-            ),
-        )
-        .await
-        .map_err(|_| anyhow!("handshake timed out after {HANDSHAKE_TIMEOUT:?}"))??;
+    ) = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        handshake::negotiate(
+            &conn,
+            &mut send,
+            &mut recv,
+            &first,
+            source,
+            frames,
+            data_port,
+            wg_mode,
+            // The Welcome advertises the FIRST hub (the preference order's head); the
+            // client learns its fallback from it with zero platform config.
+            opts.native_gate
+                .as_ref()
+                .and_then(|g| g.register.as_ref().and_then(|v| v.first().copied())),
+            &bringup,
+            quit.clone(),
+            stop.clone(),
+            initial_grants,
+            expires_in_secs,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("handshake timed out after {HANDSHAKE_TIMEOUT:?}"))??;
     let (ctrl_send, ctrl_recv) = (send, recv);
     // Can this session's backend live-reconfigure (mid-stream Reconfigure)? Gated OFF for:
     //   * gamescope (all sub-modes): a spawn respawn restarts the game, managed restarts the box's
@@ -1883,8 +1883,7 @@ async fn serve_session(
                 // its reference extent there).
                 if matches!(
                     ev.kind,
-                    yunhuan_core::input::InputKind::KeyDown
-                        | yunhuan_core::input::InputKind::KeyUp
+                    yunhuan_core::input::InputKind::KeyDown | yunhuan_core::input::InputKind::KeyUp
                 ) {
                     ev.flags &= !crate::inject::KEY_FLAG_SEMANTIC_VK;
                 }
@@ -2743,9 +2742,8 @@ mod tests {
             // ABI's "valid handle". `&mut frame` is an exclusive, writable borrow of the local
             // `PunktfunkFrame` that outlives this synchronous call. This single test thread is the only
             // video puller, satisfying the one-video-thread rule.
-            match unsafe {
-                yunhuan_core::abi::punktfunk_connection_next_au(conn, &mut frame, 2000)
-            } {
+            match unsafe { yunhuan_core::abi::punktfunk_connection_next_au(conn, &mut frame, 2000) }
+            {
                 PunktfunkStatus::Ok => {
                     // SAFETY: on `Ok`, `next_au` set `frame.data`/`frame.len` to the reassembled AU
                     // buffer the connection owns; per the ABI contract that borrow stays valid until
@@ -2800,11 +2798,12 @@ mod tests {
                 require_pairing: false,
                 allow_pairing: false,
                 pairing_pin: None,
+                access_password: None,
                 paired_store: None,
                 data_port: None,
                 idle_timeout: None,
                 mdns: false, // unit tests must not advertise on the LAN
-                wg: None,
+                native_gate: None,
             })
         });
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -2846,9 +2845,8 @@ mod tests {
         // stream, and punktfunk_connection_mode reflects the switch.
         // SAFETY: `conn` is the live, non-null connection handle (the only pointer arg); the remaining
         // arguments are by-value integers. The handle outlives this non-blocking enqueue.
-        let st = unsafe {
-            yunhuan_core::abi::punktfunk_connection_request_mode(conn, 1920, 1080, 144)
-        };
+        let st =
+            unsafe { yunhuan_core::abi::punktfunk_connection_request_mode(conn, 1920, 1080, 144) };
         assert_eq!(st, PunktfunkStatus::Ok);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -3005,11 +3003,12 @@ mod tests {
                 require_pairing: false,
                 allow_pairing: false,
                 pairing_pin: None,
+                access_password: None,
                 paired_store: None,
                 data_port: None,
                 idle_timeout: None,
                 mdns: false,
-                wg: None,
+                native_gate: None,
             })
         });
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -3138,11 +3137,12 @@ mod tests {
                     require_pairing: true,
                     allow_pairing: false,
                     pairing_pin: None,
+                    access_password: None,
                     paired_store: None, // unused: the shared `np` IS the store handle
                     data_port: None,
                     idle_timeout: None,
                     mdns: false,
-                    wg: None,
+                    native_gate: None,
                 },
                 0, // no mgmt API in this test → advertise no `mgmt` mDNS port
                 np_host,
@@ -3226,6 +3226,200 @@ mod tests {
         host.join().unwrap().unwrap();
     }
 
+    #[test]
+    fn access_password_pairs_natively_without_arming() {
+        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        use yunhuan_core::client::NativeClient;
+        use yunhuan_core::quic::endpoint;
+        let store = test_paired_path();
+        let host = std::thread::spawn(move || {
+            run_ephemeral(Punktfunk1Options {
+                port: 19882,
+                source: Punktfunk1Source::Synthetic,
+                seconds: 0,
+                frames: 1,
+                max_sessions: 2,
+                max_concurrent: 1,
+                require_pairing: true,
+                allow_pairing: false,
+                pairing_pin: None,
+                access_password: Some("native-test-password".into()),
+                paired_store: Some(store),
+                data_port: None,
+                idle_timeout: None,
+                mdns: false,
+                native_gate: None,
+            })
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let (cert, key) = endpoint::generate_identity().unwrap();
+        let identity = (cert.as_str(), key.as_str());
+        assert!(
+            NativeClient::pair(
+                "127.0.0.1",
+                19882,
+                identity,
+                "wrong-password",
+                "test",
+                std::time::Duration::from_secs(10),
+            )
+            .is_err()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        let fingerprint = NativeClient::pair(
+            "127.0.0.1",
+            19882,
+            identity,
+            "native-test-password",
+            "test",
+            std::time::Duration::from_secs(10),
+        )
+        .expect("the native access password pairs without an arming window");
+        assert_ne!(fingerprint, [0u8; 32]);
+        host.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn native_relay_pairs_and_streams_without_wg() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .try_init();
+        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        use std::net::{Ipv4Addr, UdpSocket};
+        use yunhuan_core::client::NativeClient;
+        use yunhuan_core::quic::endpoint;
+        let token = b"native-test";
+        let control_hub = UdpSocket::bind((Ipv4Addr::LOCALHOST, 21010)).unwrap();
+        let data_hub = UdpSocket::bind((Ipv4Addr::LOCALHOST, 21011)).unwrap();
+        for (sock, port) in [(control_hub, 21010), (data_hub, 21011)] {
+            let token = token.to_vec();
+            std::thread::spawn(move || {
+                pf_native_link::hub::serve_hub(
+                    sock,
+                    pf_native_link::hub::HubOpts {
+                        token: Some(token),
+                        directory: None,
+                        rate: 20,
+                        max_hosts: 8,
+                        admin: None,
+                        admin_token: None,
+                    },
+                );
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let _ = port;
+        }
+        let native_ident = crate::identity::ephemeral().unwrap();
+        let host_fp = endpoint::fingerprint_of_pem(&native_ident.cert_pem).unwrap();
+        let store = test_paired_path();
+        let host_ident = native_ident.clone();
+        let host = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let np = Arc::new(NativePairing::load_with(Some(store), None, false).unwrap());
+            let opts = Punktfunk1Options {
+                    port: 21012,
+                    source: Punktfunk1Source::Synthetic,
+                    seconds: 0,
+                    frames: 20,
+                    max_sessions: 2,
+                    max_concurrent: 1,
+                    require_pairing: true,
+                    allow_pairing: false,
+                    pairing_pin: None,
+                    access_password: Some("native-relay-password".into()),
+                    paired_store: None,
+                    data_port: Some(21015),
+                    idle_timeout: None,
+                    mdns: false,
+                    native_gate: Some(NativeGate {
+                        listen: Some(([127, 0, 0, 1], 21013).into()),
+                        register: Some(vec![([127, 0, 0, 1], 21010).into()]),
+                        register_token: Some("native-test".into()),
+                        directory: None,
+                        relay_data_port: Some(21011),
+                    }),
+            };
+            spawn_native_gate(&opts, &host_ident.cert_pem).unwrap();
+            rt.block_on(serve(
+                opts,
+                0,
+                np,
+                StatsRecorder::new(std::env::temp_dir().join("pf-native-relay-stats")),
+                host_ident,
+            ))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let stop = Arc::new(AtomicBool::new(false));
+        let client_stop = stop.clone();
+        let client = std::thread::spawn(move || {
+            pf_native_link::client::run_client_stoppable(
+                pf_native_link::client::ClientConfig {
+                    server: ([127, 0, 0, 1], 21010).into(),
+                    coordination: Some(([127, 0, 0, 1], 21010).into()),
+                    retarget: None,
+                    target: host_fp,
+                    listen_quic: ([127, 0, 0, 1], 21016).into(),
+                    listen_data: ([127, 0, 0, 1], 21017).into(),
+                    data_target_port: 21015,
+                    relay_data_port: 21011,
+                },
+                client_stop,
+            )
+            .unwrap();
+        });
+        let (cert, key) = endpoint::generate_identity().unwrap();
+        let timeout = std::time::Duration::from_secs(15);
+        let paired = NativeClient::pair(
+            "127.0.0.1",
+            21016,
+            (&cert, &key),
+            "native-relay-password",
+            "native-relay-test",
+            timeout,
+        )
+        .expect("native SPAKE2 pairing through the native relay");
+        assert_eq!(paired, host_fp);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        yunhuan_core::client::NATIVE_RELAY_MODE.store(true, Ordering::SeqCst);
+        let session = NativeClient::connect(
+            "127.0.0.1",
+            21016,
+            yunhuan_core::Mode {
+                width: 1280,
+                height: 720,
+                refresh_hz: 60,
+            },
+            CompositorPref::Auto,
+            GamepadPref::Auto,
+            0,
+            0,
+            2,
+            0,
+            0,
+            None,
+            0,
+            false,
+            None,
+            None,
+            Some(host_fp),
+            Some((cert, key)),
+            timeout,
+        )
+        .expect("native session through the native relay");
+        let frame = session
+            .next_frame(std::time::Duration::from_secs(5))
+            .expect("video frame through the native relay");
+        assert!(!frame.data.is_empty());
+        drop(session);
+        stop.store(true, Ordering::SeqCst);
+        client.join().unwrap();
+        host.join().unwrap().unwrap();
+    }
+
     /// The PIN pairing ceremony + the --require-pairing gate, end to end in-process:
     /// wrong PIN rejected; right PIN pairs and returns the host fingerprint; a paired
     /// identity gets a session on a pairing-required host; an anonymous client does not.
@@ -3246,11 +3440,12 @@ mod tests {
                 require_pairing: true,
                 allow_pairing: false,
                 pairing_pin: Some("4321".into()),
+                access_password: None,
                 paired_store: Some(test_paired_path()),
                 data_port: None,
                 idle_timeout: None,
                 mdns: false,
-                wg: None,
+                native_gate: None,
             })
         });
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -3450,11 +3645,12 @@ mod tests {
                     require_pairing: true,
                     allow_pairing: false,
                     pairing_pin: None,
+                    access_password: None,
                     paired_store: None, // unused: the shared `np` IS the store handle
                     data_port: None,
                     idle_timeout: None,
                     mdns: false,
-                    wg: None,
+                    native_gate: None,
                 },
                 0,
                 np,

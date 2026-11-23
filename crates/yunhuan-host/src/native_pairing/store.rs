@@ -3,9 +3,9 @@
 //! atomic-replace persistence; the pending-approval side of a pairing lives in [`super::approval`].
 
 use anyhow::Result;
-use yunhuan_core::quic::GRANT_ALL;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use yunhuan_core::quic::GRANT_ALL;
 
 /// The host's paired punktfunk/1 clients: `~/.config/punktfunk/punktfunk1-paired.json`.
 /// (Separate from GameStream pairing, which has its own store and ceremony.)

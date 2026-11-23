@@ -19,8 +19,8 @@
 //! the upper bound of its bucket (hence the `_le` suffixes), which is a factor-of-two answer to a
 //! question — 4 ms or 40 ms? — whose answers are orders of magnitude apart.
 
-use yunhuan_core::input::MAX_PADS;
 use std::time::{Duration, Instant};
+use yunhuan_core::input::MAX_PADS;
 
 /// Log2 buckets over the inter-arrival gap in microseconds: bucket `k` holds gaps in
 /// `[2^(k-1), 2^k)` µs, with bucket 0 holding a gap of 0. 22 buckets reach ~2.1 s, past which a

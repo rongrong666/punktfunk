@@ -16,10 +16,10 @@ use anyhow::Result;
 /// `sudo libinput debug-events` (expect `TABLET_TOOL_PROXIMITY/TIP/AXIS`).
 #[cfg(target_os = "linux")]
 pub fn pen_test() -> Result<()> {
+    use std::time::Duration;
     use yunhuan_core::quic::{
         PenBatch, PenSample, PenTracker, PenTransition, PEN_IN_RANGE, PEN_TOUCHING,
     };
-    use std::time::Duration;
 
     let mut dev = crate::inject::pen::VirtualPen::create()?;
     let mut tracker = PenTracker::default();
@@ -81,8 +81,8 @@ pub fn pen_test() -> Result<()> {
 /// KWin/GNOME, wlr on Sway). Lets us validate input injection without a Moonlight client.
 #[cfg(target_os = "linux")]
 pub fn input_test() -> Result<()> {
-    use yunhuan_core::input::{InputEvent, InputKind};
     use std::time::Duration;
+    use yunhuan_core::input::{InputEvent, InputKind};
 
     let backend = crate::inject::default_backend();
     tracing::info!(?backend, "input-test: opening injector");
@@ -557,8 +557,7 @@ fn enable_se_debug_privilege() {
         return;
     }
     let mut luid = LUID::default();
-    let found =
-        unsafe { LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &mut luid) }.is_ok();
+    let found = unsafe { LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &mut luid) }.is_ok();
     if found {
         let tp = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
@@ -568,7 +567,14 @@ fn enable_se_debug_privilege() {
             }],
         };
         let adjusted = unsafe {
-            AdjustTokenPrivileges(token, false, Some(&tp as *const TOKEN_PRIVILEGES), 0, None, None)
+            AdjustTokenPrivileges(
+                token,
+                false,
+                Some(&tp as *const TOKEN_PRIVILEGES),
+                0,
+                None,
+                None,
+            )
         };
         if adjusted.is_err() {
             tracing::warn!("could not enable SeDebugPrivilege for the HID spikes");
@@ -597,8 +603,8 @@ pub fn channel_proof_probe(_args: &[String]) -> Result<()> {
 /// removes the devnode.
 #[cfg(target_os = "windows")]
 pub fn dualsense_windows_test(args: &[String]) -> Result<()> {
-    use yunhuan_core::input::{GamepadEvent, GamepadFrame};
     use std::time::{Duration, Instant};
+    use yunhuan_core::input::{GamepadEvent, GamepadFrame};
     let secs: u64 = args
         .iter()
         .skip_while(|a| *a != "--seconds")
@@ -990,9 +996,7 @@ pub fn mirror_test(args: &[String]) -> Result<()> {
     let want = explicit
         .clone()
         .or_else(crate::vdisplay::capture_monitor)
-        .context(
-            "no monitor named — pass --monitor <CONNECTOR> or set YUNHUAN_CAPTURE_MONITOR",
-        )?;
+        .context("no monitor named — pass --monitor <CONNECTOR> or set YUNHUAN_CAPTURE_MONITOR")?;
 
     let compositor = crate::vdisplay::detect()?;
     let monitors = crate::vdisplay::monitors::list(compositor)?;
@@ -1103,8 +1107,8 @@ pub fn mirror_test(args: &[String]) -> Result<()> {
 /// Read the answer from the log line `libei: absolute input maps into this output`.
 #[cfg(target_os = "linux")]
 pub fn anchor_test(args: &[String]) -> Result<()> {
-    use yunhuan_core::input::{InputEvent, InputKind};
     use std::time::Duration;
+    use yunhuan_core::input::{InputEvent, InputKind};
     let arg = |name: &str| {
         args.iter()
             .skip_while(|a| a.as_str() != name)

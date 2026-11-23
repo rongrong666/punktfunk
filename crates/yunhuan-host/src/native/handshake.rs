@@ -855,9 +855,7 @@ pub(super) async fn negotiate(
     // "reported address" (127.0.0.1:<its local port>) only exists on the far side of the tunnel,
     // so the host must stream to the gate flow socket it actually observes a punch from.
     let (data_sock, direct) = if wg_mode {
-        let port = data_port
-            .filter(|p| *p != 0)
-            .unwrap_or(super::WG_DATA_PORT);
+        let port = data_port.filter(|p| *p != 0).unwrap_or(super::WG_DATA_PORT);
         let sock = bind_wg_data_socket(port).await?;
         (sock, false)
     } else {
@@ -1258,8 +1256,7 @@ pub(super) async fn negotiate(
     let _ = (quit, stop);
 
     let start_msg = io::read_msg(recv).await?;
-    let start =
-        Start::decode(&start_msg).map_err(|e| anyhow!("Start decode: {e:?}"))?;
+    let start = Start::decode(&start_msg).map_err(|e| anyhow!("Start decode: {e:?}"))?;
     // The block the client appended, decoded once. A bad block fails the handshake
     // (`decode_ext`'s rule), an unknown tag is skipped, and absence says nothing.
     let start_ext =
@@ -1296,11 +1293,17 @@ mod tests {
     async fn wg_data_bind_outwaits_a_departing_predecessor() {
         let occupier = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = occupier.local_addr().unwrap().port();
-        let helper =
-            tokio::spawn(bind_wg_data_socket_within(port, std::time::Duration::from_secs(5), std::time::Duration::from_millis(50)));
+        let helper = tokio::spawn(bind_wg_data_socket_within(
+            port,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(50),
+        ));
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         drop(occupier);
-        let sock = helper.await.unwrap().expect("bind succeeds once the port frees");
+        let sock = helper
+            .await
+            .unwrap()
+            .expect("bind succeeds once the port frees");
         assert_eq!(sock.local_addr().unwrap().port(), port);
     }
 

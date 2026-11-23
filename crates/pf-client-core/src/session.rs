@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 /// The loss-probe → relay fallback bundle (client-side only, no protocol change):
 /// a WG session that measurably loses frames right after connect switches its
 /// transport to the relay endpoint and re-dials. See pf-presenter's probe loop.
+pub const RELAY_BITRATE_KBPS: u32 = 16_000;
+
 #[derive(Clone, Default)]
 pub struct RelayFallback {
     /// The relay endpoints, in preference order (`中继IP:映射端口` entries). Empty = the
@@ -34,7 +36,7 @@ pub struct RelayFallback {
     /// resume from it.
     pub idx: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Retargets the running in-process WG client relay's upstream (the closure the
-    /// shell built over `pf_wgtunnel::client::RetargetHandle`). `None` = no WG overlay
+    /// shell built over `pf_native_link::client::RetargetHandle`). `None` = no WG overlay
     /// (or a relay that cannot retarget) — the probe never arms then: relaying a direct
     /// (non-WG) session is meaningless, the relay only carries WG.
     pub retarget: Option<std::sync::Arc<dyn Fn(std::net::SocketAddr) + Send + Sync>>,
@@ -47,6 +49,14 @@ pub struct RelayFallback {
     /// clears only this one (the user owns the route then). The OSD's 线路 line and the
     /// menu's chip highlight read it.
     pub on_relay: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The user's requested direct-path rate, restored when switching back from relay.
+    pub direct_bitrate_kbps: u32,
+    /// The direct session's refresh rate. Relay sessions cap at 60 Hz to halve the host's
+    /// capture/encode cadence on weak links; returning direct restores this value.
+    pub direct_refresh_hz: u32,
+    /// One automatic relay-to-relay failover per session. A second dead node ends the
+    /// session instead of cycling forever between unhealthy relays.
+    pub node_failover_used: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RelayFallback {
@@ -69,6 +79,42 @@ impl RelayFallback {
             .store(next, std::sync::atomic::Ordering::Relaxed);
         Some((next, addr))
     }
+
+    pub fn apply_route_bitrate(&self, direct_kbps: u32) -> u32 {
+        if self.on_relay.load(std::sync::atomic::Ordering::Relaxed) {
+            RELAY_BITRATE_KBPS
+        } else {
+            direct_kbps
+        }
+    }
+
+    /// Claim this session's one relay-node failover and advance cyclically to the next node.
+    pub fn failover_node(&self) -> Option<std::net::SocketAddr> {
+        use std::sync::atomic::Ordering;
+        if self.via.len() < 2 || self.node_failover_used.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let current = self.idx.load(Ordering::Relaxed);
+        let next = (current + 1) % self.via.len();
+        self.idx.store(next, Ordering::Relaxed);
+        self.via.get(next).copied()
+    }
+}
+
+const ROUTE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+const ROUTE_TOTAL_BUDGET: Duration = Duration::from_secs(12);
+
+fn network_dial_error(e: &PunktfunkError) -> bool {
+    matches!(e, PunktfunkError::Timeout | PunktfunkError::Io(_))
+}
+
+fn route_timeout(base: Duration, routing: bool, elapsed: Duration) -> Duration {
+    // Approval waits are deliberately long; never turn those into route probes.
+    if !routing || base > Duration::from_secs(30) {
+        return base;
+    }
+    base.min(ROUTE_ATTEMPT_TIMEOUT)
+        .min(ROUTE_TOTAL_BUDGET.saturating_sub(elapsed))
 }
 
 #[derive(Clone)]
@@ -924,14 +970,29 @@ fn pump(
         .map(|profile| yunhuan_core::quic::DeliveryAsk { profile, flags: 0 });
     // The dial, as a closure so a direct-failure relay retry reuses it verbatim (a
     // second copy of this argument list would rot).
+    let route_started = Instant::now();
     let dial = || {
+        let routing = params.relay.retarget.is_some()
+            && (!params.relay.via.is_empty() || params.relay.on_relay.load(Ordering::Relaxed));
+        let timeout = route_timeout(params.connect_timeout, routing, route_started.elapsed());
+        let on_relay = params.relay.on_relay.load(Ordering::Relaxed);
+        let mut mode = params.mode;
+        if on_relay {
+            mode.refresh_hz = mode.refresh_hz.min(60);
+        }
+        tracing::info!(
+            relay = on_relay,
+            timeout_ms = timeout.as_millis(),
+            refresh_hz = mode.refresh_hz,
+            "dial route"
+        );
         NativeClient::connect_with_audio_format(
             &params.host,
             params.port,
-            params.mode,
+            mode,
             params.compositor,
             params.gamepad,
-            params.bitrate_kbps,
+            params.relay.apply_route_bitrate(params.bitrate_kbps),
             params.video_caps,
             params.audio_channels,
             audio_rate_hz,
@@ -973,7 +1034,7 @@ fn pump(
             Some(crate::trust::device_name()),
             params.pin,
             Some(params.identity.clone()),
-            params.connect_timeout,
+            timeout,
             // THE session's stop flag, so the embedder's cancel reaches a dial that has not landed
             // yet. Without it this call parks the pump thread for the whole budget — 185 s on a
             // request-access connect the host holds pending approval — and the embedder's cancel
@@ -1035,7 +1096,8 @@ fn pump(
             // to the relay and try ONCE more per entry, IN LIST ORDER — the relays carry the
             // same host gate, so the handshake, keys and params are all reused verbatim.
             // One-way (anti-flap); the stdout line names the relay that worked.
-            let can_retry = params.relay.retarget.is_some()
+            let can_retry = network_dial_error(&e)
+                && params.relay.retarget.is_some()
                 && !params
                     .relay
                     .active
@@ -1069,6 +1131,10 @@ fn pump(
                     "direct connect failed — retrying via the relay"
                 );
                 retarget(addr);
+                params.relay.on_relay.store(
+                    true,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 match dial() {
                     Ok(c) => {
                         params
@@ -1367,6 +1433,8 @@ fn pump(
     // `last_kf_req` request throttle and routes the gate's keyframe intents through it. Seeded with the
     // current drop count so the first `poll` doesn't read the baseline as a loss.
     let mut gate = ReanchorGate::new(connector.frames_dropped());
+    // Decode demotion reads loss evidence before the next AU, not one stats window later.
+    let mut observed_dropped = connector.frames_dropped();
     // The frame_index we expect next (the host numbers frames consecutively). A jump means a frame
     // went missing — the earliest, most reliable signal that the decoder is about to conceal, ~120 ms
     // ahead of `frames_dropped` (the reassembler only declares a straggler lost once it ages out of
@@ -1496,6 +1564,7 @@ fn pump(
                     // gap still trips.
                     Some(exp) => {
                         if let Some(gap) = index_gap(exp, frame.frame_index) {
+                            decoder.note_link_loss();
                             let now = Instant::now();
                             // Credited arm: the reassembler books these same lost frames into
                             // `frames_dropped` up to ~120 ms from now; the credit keeps that
@@ -1568,6 +1637,11 @@ fn pump(
                 if gate.arms() != gate_arms {
                     gate_arms = gate.arms();
                     arm_decode_order = decoder.decode_order();
+                }
+                let dropped = connector.frames_dropped();
+                if dropped != observed_dropped {
+                    observed_dropped = dropped;
+                    decoder.note_link_loss();
                 }
                 match decoder.decode_frame(&frame.data, frame.flags, frame.complete) {
                     Ok(Some(image)) => {
@@ -2763,8 +2837,59 @@ mod tests {
         assert_eq!(mic.toggle(), None);
     }
 
+    #[test]
+    fn relay_node_failover_advances_once_and_wraps() {
+        let relay = RelayFallback {
+            via: vec![
+                "127.0.0.1:21999".parse().unwrap(),
+                "127.0.0.2:21999".parse().unwrap(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            relay.failover_node(),
+            Some("127.0.0.2:21999".parse().unwrap())
+        );
+        assert_eq!(relay.idx.load(Ordering::Relaxed), 1);
+        assert_eq!(relay.failover_node(), None);
+        assert_eq!(relay.idx.load(Ordering::Relaxed), 1);
+
+        let single = RelayFallback {
+            via: vec!["127.0.0.1:21999".parse().unwrap()],
+            ..Default::default()
+        };
+        assert_eq!(single.failover_node(), None);
+        assert!(!single.node_failover_used.load(Ordering::Relaxed));
+    }
+
     /// M8's HEVC reconnect, as the terminal event both refusal sites produce.
     ///
+    #[test]
+    fn route_dials_use_short_budgets_and_only_retry_network_errors() {
+        assert!(network_dial_error(&PunktfunkError::Timeout));
+        assert!(network_dial_error(&PunktfunkError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "refused",
+        ))));
+        assert!(!network_dial_error(&PunktfunkError::Crypto));
+        let base = Duration::from_secs(15);
+        assert_eq!(
+            route_timeout(base, true, Duration::ZERO),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            route_timeout(base, true, Duration::from_secs(10)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            route_timeout(base, true, ROUTE_TOTAL_BUDGET),
+            Duration::ZERO
+        );
+        assert_eq!(route_timeout(base, false, Duration::ZERO), base);
+        let approval = Duration::from_secs(185);
+        assert_eq!(route_timeout(approval, true, Duration::ZERO), approval);
+    }
+
     /// This is the "reconnect flow tested as a first-class path" the plan's risk register
     /// asks for, at the layer where it can be tested without a host: the pump's two
     /// call sites (decoder construction and the mid-stream demotion) both go through

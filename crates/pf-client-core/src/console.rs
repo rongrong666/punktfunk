@@ -57,8 +57,8 @@ pub enum OverlayAction {
     SetTransport {
         relay: bool,
     },
-    /// Stream control menu: toggle the session window's fullscreen state — the F11 /
-    /// Alt+Enter chord's panel equivalent.
+    /// Stream control menu: toggle the session window's fullscreen state — the
+    /// Ctrl+Alt+Enter chord's panel equivalent.
     ToggleFullscreen,
     /// 文件 row: pick local files and upload them to the host's desktop.
     UploadFiles,

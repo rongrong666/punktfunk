@@ -26,7 +26,8 @@ use crate::present_pace::{
     MARGIN_STEP_NS,
 };
 use crate::touch::Abs;
-use crate::vk::{FrameInput, Presenter};
+use crate::backend::Presenter;
+use crate::vk::FrameInput;
 use anyhow::{Context as _, Result};
 use pf_client_core::gamepad::GamepadService;
 use pf_client_core::session::{self, SessionEvent, SessionHandle, SessionParams, Stats};
@@ -238,6 +239,7 @@ struct StreamState {
     /// channel's one consumer.
     frames: async_channel::Receiver<DecodedFrame>,
     connector: Option<Arc<NativeClient>>,
+    connected_at: Option<Instant>,
     capture: Option<Capture>,
     force_software: Arc<AtomicBool>,
     /// The user canceled this connect from the console — never engage the stream
@@ -429,6 +431,19 @@ const RELAY_PROBE_COVERAGE: Duration = Duration::from_millis(2500);
 /// exists (a still desktop's repeat-only AUs accumulate slowly). Below the
 /// minimum sample with no loss evidence, the answer is "stay direct".
 const RELAY_PROBE_MAX_AGE: Duration = Duration::from_secs(8);
+/// Connected but no frame presented: try the relay before blaming the decoder.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn first_frame_timeout(
+    active: bool,
+    on_relay: bool,
+    has_video: bool,
+    connected_for: Duration,
+    has_route: bool,
+) -> bool {
+    !active && !on_relay && !has_video && has_route && connected_for >= FIRST_FRAME_TIMEOUT
+}
+
 /// Fewest counted AUs before a verdict may trip. AU-level, not fresh-frame
 /// level (the stillness fix): repeat/keepalive AUs are samples too — the wire
 /// carries them and the link drops them the same way — so a still desktop's
@@ -562,11 +577,14 @@ impl StreamState {
         // Kept for a codec-fallback re-dial (`SessionEvent::CodecFallback`).
         let retry_params = params.clone();
         let relay_probe = RelayProbeState::arm(&params);
-        // The rolling re-evaluation arms whenever a switch is POSSIBLE — it
-        // outlives the probe (a link that degrades mid-session still switches).
+        // Re-evaluate direct links and relay nodes alike. Manual direct is the only latched
+        // state; on a relay, a second configured node remains available for one failover.
         let relay_reeval = if params.relay.via.is_empty()
             || params.relay.retarget.is_none()
-            || params.relay.active.load(Ordering::Relaxed)
+            || (params.relay.active.load(Ordering::Relaxed)
+                && !params.relay.on_relay.load(Ordering::Relaxed))
+            || (params.relay.on_relay.load(Ordering::Relaxed)
+                && params.relay.node_failover_used.load(Ordering::Relaxed))
         {
             None
         } else {
@@ -587,6 +605,7 @@ impl StreamState {
             handle,
             frames: wake_rx,
             connector: None,
+            connected_at: None,
             capture: None,
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
@@ -735,6 +754,81 @@ fn device_lost(e: &anyhow::Error) -> bool {
         .any(|c| c.downcast_ref::<ash::vk::Result>() == Some(&ash::vk::Result::ERROR_DEVICE_LOST))
 }
 
+fn build_session_window(
+    video: &sdl3::VideoSubsystem,
+    opts: &SessionOpts,
+    with_vulkan: bool,
+) -> Result<sdl3::video::Window> {
+    let (ww, wh) = opts.window_size.unwrap_or((1280, 720));
+    let mut b = video.window(&opts.window_title, ww.max(320), wh.max(200));
+    match opts.window_pos {
+        Some((x, y)) => b.position(x, y),
+        None => b.position_centered(),
+    };
+    b.resizable().high_pixel_density();
+    if with_vulkan {
+        b.vulkan();
+    }
+    if opts.fullscreen {
+        b.fullscreen();
+    }
+    b.build().context("SDL window")
+}
+
+#[cfg(windows)]
+fn create_presenter(
+    video: &sdl3::VideoSubsystem,
+    opts: &SessionOpts,
+) -> Result<(sdl3::video::Window, Presenter)> {
+    let pref = crate::vk::PresentPref {
+        vsync: opts.vsync,
+        allow_vrr: opts.allow_vrr,
+        fullscreen: opts.fullscreen,
+        ..Default::default()
+    };
+    let forced = std::env::var_os("YUNHUAN_FORCE_D3D11").is_some_and(|v| v == "1");
+    if !forced {
+        match build_session_window(video, opts, true) {
+            Ok(window) => match Presenter::new_vulkan(&window, pref) {
+                Ok(p) => return Ok((window, p)),
+                Err(e) => tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "Vulkan presenter unavailable — switching to D3D11 compatibility mode"
+                ),
+            },
+            Err(e) => tracing::warn!(
+                error = %format!("{e:#}"),
+                "Vulkan window creation failed — switching to D3D11 compatibility mode"
+            ),
+        }
+    } else {
+        tracing::warn!("YUNHUAN_FORCE_D3D11=1 — using the D3D11 compatibility presenter");
+    }
+    let window = build_session_window(video, opts, false)?;
+    let presenter = Presenter::new_d3d11(&window, opts.vsync)?;
+    println!("{{\"presenter\":\"d3d11\"}}");
+    Ok((window, presenter))
+}
+
+#[cfg(not(windows))]
+fn create_presenter(
+    video: &sdl3::VideoSubsystem,
+    opts: &SessionOpts,
+) -> Result<(sdl3::video::Window, Presenter)> {
+    let window = build_session_window(video, opts, true)?;
+    let presenter = Presenter::new_vulkan(
+        &window,
+        crate::vk::PresentPref {
+            vsync: opts.vsync,
+            allow_vrr: opts.allow_vrr,
+            fullscreen: opts.fullscreen,
+            ..Default::default()
+        },
+    )
+    .context("vulkan presenter")?;
+    Ok((window, presenter))
+}
+
 fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>> {
     // Before any window exists: unpackaged runs adopt the shell's AppUserModelID so the
     // shell⇄session windows group as one taskbar app (win32.rs; MSIX identity wins).
@@ -800,51 +894,11 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     if let Err(e) = crate::command::spawn_stdin(command_connection.clone()) {
         tracing::warn!(error = %e, "command stdin thread did not spawn");
     }
-    let mut window = {
-        // Match-window (D1): open at the persisted last size, so the first connect's
-        // mode already matches the glass. 1280×720 stays the fallback/default.
-        let (ww, wh) = opts.window_size.unwrap_or((1280, 720));
-        let mut b = video.window(&opts.window_title, ww.max(320), wh.max(200));
-        match opts.window_pos {
-            Some((x, y)) => b.position(x, y),
-            None => b.position_centered(),
-        };
-        // HIGH_PIXEL_DENSITY: give us a backbuffer in the panel's REAL pixels. Without it
-        // SDL leaves the Wayland surface at buffer scale 1, so on a fractionally scaled
-        // output (KDE at 150 %: a 2560×1600 panel reported as 1707×1067 points) the
-        // swapchain is built at 1707×1067 and the compositor upscales it to the glass —
-        // a 2560×1600 stream is resampled DOWN and back UP, and looks it. The flag only
-        // widens `size_in_pixels()`; `size()` stays logical, which is what the persisted
-        // window size and SDL's own mouse coordinates are in, and both callers already
-        // use the right one.
-        b.resizable().vulkan().high_pixel_density();
-        if opts.fullscreen {
-            b.fullscreen();
-        }
-        b.build().context("SDL window")?
-    };
+    let (mut window, mut presenter) = create_presenter(&video, &opts)?;
     // The exe-embedded icon onto the title bar/taskbar/Alt-Tab (SDL's class icon is the
     // generic default); a no-op for exes that embed none.
     #[cfg(windows)]
     crate::win32::stamp_window_icon(&window);
-    let instance_exts = window
-        .vulkan_instance_extensions()
-        .map_err(|e| anyhow::anyhow!("vulkan instance extensions: {e}"))?;
-    let mut presenter = Presenter::new(
-        &window,
-        &instance_exts,
-        crate::vk::PresentPref {
-            vsync: opts.vsync,
-            allow_vrr: opts.allow_vrr,
-            fullscreen: opts.fullscreen,
-            // `vrr_fifo_opt_in` (env) and `fifo_latest_ready` (device capability) are
-            // both resolved inside `Presenter::new` — the swapchain owns those, so every
-            // caller gets the same answer. `..Default` keeps this site from breaking each
-            // time the struct learns another one.
-            ..Default::default()
-        },
-    )
-    .context("vulkan presenter")?;
     // A valid black frame immediately — the window is honest while the connect runs.
     presenter.present(&window, FrameInput::Redraw, None)?;
 
@@ -884,8 +938,12 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
         .unwrap_or(1.0);
 
     let mut overlay = opts.overlay.take();
-    if let Some(o) = overlay.as_mut() {
-        if let Err(e) = o.init(&presenter.shared_device()) {
+    if presenter.is_compatibility() {
+        tracing::warn!("D3D11 compatibility mode: Vulkan overlay and HDR are disabled");
+        overlay = None;
+    } else if let Some(o) = overlay.as_mut() {
+        let device = presenter.shared_device().expect("Vulkan presenter has a device");
+        if let Err(e) = o.init(&device) {
             if matches!(mode, ModeCtl::Browse(_)) {
                 return Err(e).context("console UI init (required for --browse)");
             }
@@ -943,6 +1001,9 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 force_software.clone(),
                 presenter.vulkan_decode(),
             );
+            if presenter.is_compatibility() {
+                params.video_caps = 0;
+            }
             if opts.match_window.is_some() {
                 apply_match_window(
                     &mut params,
@@ -983,6 +1044,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
     // `last_hint`; the menu's auto-flip never writes here — it is temporary by design.
     let mut user_mouse_desktop: Option<bool> = None;
     let mut transfer_notice = String::new();
+    let mut switch_notice = String::new();
     let mut overlay_frame: Option<OverlayFrame> = None;
     // SDL text input tracks the overlay's editing state (started = IME/`TextInput`
     // events on desktop, and the door Steam's on-screen keyboard types through under
@@ -1269,12 +1331,10 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         }
                         continue;
                     }
-                    // Alt+Enter only — plain F11 is deliberately NOT a fullscreen toggle
+                    // Ctrl+Alt+Enter only — plain F11 is deliberately NOT a fullscreen toggle
                     // (operator request; some keyboards' Fn layer sends a media key for
                     // plain F11, which made the toggle fire on an unrelated keypress).
-                    let alt_enter =
-                        sc == Scancode::Return && keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-                    if alt_enter {
+                    if fullscreen_chord(sc, keymod) {
                         fullscreen = !fullscreen;
                         tracing::debug!(fullscreen, "fullscreen toggle");
                         if let Err(e) = window.set_fullscreen(fullscreen) {
@@ -1911,6 +1971,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         menu_action(
                             action,
                             &mut stream,
+                            &mut switch_notice,
                             &mut stats_verbosity,
                             &mut fullscreen,
                             &mut window,
@@ -1936,6 +1997,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         ) {
                             ActionOutcome::Handled => {}
                             ActionOutcome::Start(mut params) => {
+                                switch_notice.clear();
                                 if opts.match_window.is_some() {
                                     apply_match_window(
                                         &mut params,
@@ -2002,6 +2064,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
             if !menu_action(
                 action,
                 &mut stream,
+                &mut switch_notice,
                 &mut stats_verbosity,
                 &mut fullscreen,
                 &mut window,
@@ -2042,6 +2105,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         c.disconnect_quit();
                         continue;
                     }
+                    switch_notice.clear();
+                    st.connected_at = Some(Instant::now());
                     st.mode_line = format!("{}×{}@{}", m.width, m.height, m.refresh_hz);
                     // The RESOLVED rate — a `0 = native` request becomes a real number
                     // here, and this is the last moment before frames start arriving.
@@ -2212,12 +2277,9 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                             st.relay_probe = None; // decided either way
                         }
                     }
-                    // Rolling re-evaluation (post-probe): 30 s windows, K consecutive
-                    // over-threshold windows trip the same switch. Inert once on the
-                    // relay (one-way); sparse windows are neutral on the streak.
-                    if st.relay_probe.is_none()
-                        && !st.params.relay.on_relay.load(Ordering::Relaxed)
-                    {
+                    // Rolling re-evaluation: direct loss selects the preferred relay; relay
+                    // loss selects the next node once. Sparse windows remain neutral.
+                    if st.relay_probe.is_none() {
                         if let Some(re) = &mut st.relay_reeval {
                             re.win_frames += s.fps.round() as u64;
                             re.win_lost += u64::from(s.lost);
@@ -2243,7 +2305,8 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                                         frames,
                                         lost,
                                         threshold_ppm = threshold,
-                                        "relay re-eval: sustained loss — switching transport to the relay"
+                                        on_relay = st.params.relay.on_relay.load(Ordering::Relaxed),
+                                        "relay re-eval: sustained loss — switching route"
                                     );
                                     switch_to_relay = Some(ppm);
                                     st.relay_reeval = None; // decided
@@ -2252,25 +2315,62 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         }
                     }
                     st.last_stats = Some(s);
+                    let first_frame_timed_out = first_frame_timeout(
+                        st.params.relay.active.load(Ordering::Relaxed),
+                        st.params.relay.on_relay.load(Ordering::Relaxed),
+                        st.last_video.is_some(),
+                        st.connected_at.map_or(Duration::ZERO, |at| at.elapsed()),
+                        st.params.relay.current().is_some()
+                            && st.params.relay.retarget.is_some(),
+                    );
+                    if first_frame_timed_out {
+                        switch_to_relay = Some(0);
+                    }
                     if let Some(ppm) = switch_to_relay {
-                        let via = st.params.relay.current().expect("armed probe has a via");
+                        let was_on_relay = st.params.relay.on_relay.load(Ordering::Relaxed);
+                        let via = if was_on_relay {
+                            st.params.relay.failover_node()
+                        } else {
+                            st.params.relay.current()
+                        };
+                        let Some(via) = via else {
+                            st.relay_reeval = None;
+                            continue;
+                        };
                         let retarget = st.params.relay.retarget.clone().expect("armed probe has one");
+                        let reason = if first_frame_timed_out {
+                            "first-frame-timeout"
+                        } else if was_on_relay {
+                            "relay-loss"
+                        } else {
+                            "loss"
+                        };
                         tracing::info!(
                             relay = %via,
                             loss_ppm = ppm,
-                            "loss probe tripped — switching transport to the relay"
+                            reason,
+                            "switching transport route"
                         );
                         // Machine interface for the platform (k3): one line, only
                         // on an actual switch.
-                        println!("{{\"relay\":true,\"via\":\"{via}\",\"loss_ppm\":{ppm}}}");
+                        println!("{{\"relay\":true,\"reason\":\"{reason}\",\"via\":\"{via}\",\"loss_ppm\":{ppm}}}");
                         retarget(via);
                         st.params.relay.active.store(true, Ordering::Relaxed);
                         st.params.relay.on_relay.store(true, Ordering::Relaxed);
-                        let params = st.params.clone();
+                        let mut params = st.params.clone();
+                        params.bitrate_kbps = pf_client_core::session::RELAY_BITRATE_KBPS;
+                        let msg = if first_frame_timed_out {
+                            "首帧等待超时，正在切换至中继线路…"
+                        } else if was_on_relay {
+                            "当前中继丢包过高，正在切换备用节点…"
+                        } else {
+                            "丢包过高，正在切换至中继线路…"
+                        };
+                        switch_notice = msg.to_string();
                         redial(
                             &mut stream,
                             params,
-                            "丢包过高，切换中继线路",
+                            msg,
                             &gamepad,
                             &mut window,
                             &mouse,
@@ -2333,6 +2433,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                         })
                     }
                     ModeCtl::Browse(_) => {
+                        switch_notice.clear();
                         tracing::warn!(%msg, "connect failed — back to the console");
                         let canceled = st.canceled;
                         if let Some(st) = stream.take() {
@@ -2351,6 +2452,54 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     }
                 },
                 SessionEvent::Ended(reason) => {
+                    // A lost control connection is also a route verdict. Direct loss may use
+                    // the preferred relay; relay loss may use the next node exactly once.
+                    let on_relay = st.params.relay.on_relay.load(Ordering::Relaxed);
+                    let can_failover = reason.as_deref() == Some("连接已丢失")
+                        && st.params.relay.retarget.is_some()
+                        && (if on_relay {
+                            !st.params.relay.node_failover_used.load(Ordering::Relaxed)
+                        } else {
+                            !st.params.relay.active.load(Ordering::Relaxed)
+                        });
+                    let via = can_failover.then(|| {
+                        if on_relay {
+                            st.params.relay.failover_node()
+                        } else {
+                            st.params.relay.current()
+                        }
+                    });
+                    if let Some(Some(via)) = via {
+                        let retarget = st.params.relay.retarget.clone().unwrap();
+                        tracing::info!(relay = %via, on_relay, "connection lost — switching route");
+                        println!("{{\"relay\":true,\"reason\":\"connection-lost\",\"via\":\"{via}\",\"loss_ppm\":0}}");
+                        retarget(via);
+                        st.params.relay.active.store(true, Ordering::Relaxed);
+                        st.params.relay.on_relay.store(true, Ordering::Relaxed);
+                        let mut params = st.params.clone();
+                        params.bitrate_kbps = pf_client_core::session::RELAY_BITRATE_KBPS;
+                        let msg = if on_relay {
+                            "当前中继连接丢失，正在切换备用节点…"
+                        } else {
+                            "直连连接丢失，正在切换至中继线路…"
+                        };
+                        switch_notice = msg.to_string();
+                        redial(
+                            &mut stream,
+                            params,
+                            msg,
+                            &gamepad,
+                            &mut window,
+                            &mouse,
+                            inhibit_shortcuts,
+                            &opts,
+                            &mut overlay,
+                            &events,
+                            present_priority,
+                            native.refresh_hz,
+                        );
+                        break;
+                    }
                     gamepad.detach();
                     if let Some(cap) = &mut st.capture {
                         cap.release(true);
@@ -2359,6 +2508,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     match &mode {
                         ModeCtl::Single(_) => break 'main Some(Outcome::Ended(reason)),
                         ModeCtl::Browse(_) => {
+                            switch_notice.clear();
                             window.set_title(&st.title_base).ok();
                             let canceled = st.canceled;
                             if let Some(st) = stream.take() {
@@ -2404,6 +2554,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                     // same run must not re-offer what the first one already ruled out.
                     let mut params = st.params.clone();
                     params.exclude_codecs |= exclude_codecs;
+                    switch_notice.clear();
                     redial(
                         &mut stream,
                         params,
@@ -2548,6 +2699,7 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
                 hint,
                 access: access_chip.as_deref(),
                 notice: access_notice,
+                switching: (!switch_notice.is_empty()).then_some(switch_notice.as_str()),
                 transfer: (!transfer_notice.is_empty()).then_some(transfer_notice.as_str()),
                 mic_muted,
                 resizing,
@@ -3098,14 +3250,14 @@ fn run_inner(mut opts: SessionOpts, mut mode: ModeCtl) -> Result<Option<Outcome>
         }
 
         // Composite the overlay every iteration when no video frame drove a present but
-        // something on-screen still animates: browse-idle (library / connecting), OR a
-        // mid-stream resize scrim + spinner (the host's virtual-display + encoder rebuild
-        // leaves a gap with no frames — without this the spinner would freeze). FIFO
+        // stream chrome still needs to change: browse-idle, a resize scrim, or a codec/
+        // transport switch notice. The latter two span a frame gap while the host rebuilds,
+        // so waiting for the next decoded frame would leave the notice invisible. FIFO
         // vsync-throttles this to the display rate; the 15 ms wait keeps it smooth.
         let resize_scrim = stream.as_ref().is_some_and(|s| s.resize_overlay.active());
         let browse_idle = matches!(mode, ModeCtl::Browse(_))
             && stream.as_ref().is_none_or(|s| s.connector.is_none());
-        if !presented_video && (resize_scrim || browse_idle) {
+        if !presented_video && (resize_scrim || browse_idle || !switch_notice.is_empty()) {
             // The UI owns the screen again: hand the swapchain back to SDR before drawing
             // it. A finished PQ stream leaves HDR10 live, and nothing else would ever turn
             // it off — `present` re-evaluates the mode only from a frame's colour
@@ -3695,6 +3847,13 @@ fn redial(
     if let Some(c) = stream.as_ref().and_then(|st| st.connector.as_ref()) {
         params.mode = c.mode();
     }
+    params.mode.refresh_hz = if params.relay.on_relay.load(Ordering::Relaxed) {
+        params.mode.refresh_hz.min(60)
+    } else if params.relay.direct_refresh_hz > 0 {
+        params.relay.direct_refresh_hz
+    } else {
+        params.mode.refresh_hz
+    };
     // ...and then the window follower on top, exactly as
     // `ActionOutcome::Start` does, so a retry lands on the size the
     // window is NOW rather than the size it was at launch.
@@ -3761,22 +3920,29 @@ fn codec_chip_name(bit: u8) -> &'static str {
     match bit {
         0 => "auto",
         CODEC_H264 => "H.264",
-        CODEC_HEVC => "HEVC",
+        CODEC_HEVC => "H.265",
         CODEC_AV1 => "AV1",
         CODEC_PYROWAVE => "PyroWave",
         _ => "unknown",
     }
 }
 
+fn fullscreen_chord(sc: sdl3::keyboard::Scancode, keymod: Mod) -> bool {
+    sc == sdl3::keyboard::Scancode::Return
+        && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+        && keymod.intersects(Mod::LALTMOD | Mod::RALTMOD)
+}
+
 /// One stream-control-menu action (the top-center 功能 button's panel), handled the same
 /// in every mode: the stats switch is immediate, the fullscreen toggle mirrors the
-/// F11 / Alt+Enter chord, and a codec switch re-dials the session with the new
+/// Ctrl+Alt+Enter chord, and a codec switch re-dials the session with the new
 /// preference. Returns false for actions that are not the menu's (the shell's — the
 /// browse dispatch routes those).
 #[allow(clippy::too_many_arguments)]
 fn menu_action(
     action: OverlayAction,
     stream: &mut Option<StreamState>,
+    switch_notice: &mut String,
     stats_verbosity: &mut StatsVerbosity,
     fullscreen: &mut bool,
     window: &mut sdl3::video::Window,
@@ -3837,8 +4003,16 @@ fn menu_action(
             st.params.relay.active.store(true, Ordering::Relaxed);
             st.params.relay.on_relay.store(want_relay, Ordering::Relaxed);
             retarget(target);
-            let params = st.params.clone();
-            let msg = if want_relay { "手动切换中继线路" } else { "手动切换直连线路" };
+            let mut params = st.params.clone();
+            params.bitrate_kbps = params
+                .relay
+                .apply_route_bitrate(params.relay.direct_bitrate_kbps);
+            let msg = if want_relay {
+                "正在切换至中继线路…"
+            } else {
+                "正在切换至直连线路…"
+            };
+            *switch_notice = msg.to_string();
             tracing::info!(relay = want_relay, target = %target, "menu: {msg}");
             // Machine interface (k3): the manual switch, like the probe's line.
             println!("{{\"transport\":{}}}", if want_relay { "\"relay\"" } else { "\"direct\"" });
@@ -3871,7 +4045,9 @@ fn menu_action(
             // Never exclude the codec being asked FOR — a prior decode-ladder fallback
             // in this run may have ruled it out.
             params.exclude_codecs &= !bit;
-            let msg = format!("switching codec to {}", codec_chip_name(bit));
+            let name = if bit == 0 { "自动" } else { codec_chip_name(bit) };
+            let msg = format!("正在切换编码至 {name}…");
+            *switch_notice = msg.clone();
             tracing::info!(codec = bit, "menu: {msg} — re-dialing");
             redial(
                 stream,
@@ -4050,12 +4226,6 @@ fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>, via_r
     // samples yet), same rule as the legacy compact tier.
     if p.e2e_p50_ms > 0.0 {
         lines.push(format!("延迟 {:.1} ms", p.e2e_p50_ms));
-    }
-    // The pure-network figure beside the glass-to-glass one: during a loss storm e2e
-    // explodes on held/re-anchored frames while the link itself may be fine — the RTT
-    // line keeps "网络卡" and "链路慢" distinguishable.
-    if s.rtt_ms > 0.0 {
-        lines.push(format!("网络 {:.0} ms", s.rtt_ms));
     }
     lines.push(format!("码率 {:.0} Mbps", s.mbps));
     // The transport route (relay fallback): 直连 normally, 中继 after the loss
@@ -4356,6 +4526,20 @@ fn stats_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_requires_ctrl_alt_enter() {
+        let enter = sdl3::keyboard::Scancode::Return;
+        assert!(!fullscreen_chord(enter, Mod::empty()));
+        assert!(!fullscreen_chord(enter, Mod::LALTMOD));
+        assert!(!fullscreen_chord(enter, Mod::LCTRLMOD));
+        assert!(fullscreen_chord(enter, Mod::LCTRLMOD | Mod::LALTMOD));
+        assert!(fullscreen_chord(enter, Mod::RCTRLMOD | Mod::RALTMOD));
+        assert!(!fullscreen_chord(
+            sdl3::keyboard::Scancode::F11,
+            Mod::LCTRLMOD | Mod::LALTMOD,
+        ));
+    }
 
     /// The field report this exists for: CachyOS/KDE Plasma 6.7.4 Wayland, a 2560×1600@165
     /// laptop panel at 150 % scaling. KDE advertises the output as 1707×1067 points, SDL
@@ -4804,6 +4988,16 @@ mod tests {
         // Under-sampled over-threshold windows alone cannot trip it.
         let thin_bad = (10u64, 5u64);
         assert!(!reeval_verdict(&[thin_bad, thin_bad, thin_bad], 30_000, 60, k));
+    }
+
+    #[test]
+    fn first_frame_timeout_only_applies_to_unlatched_auto_direct() {
+        assert!(first_frame_timeout(false, false, false, FIRST_FRAME_TIMEOUT, true));
+        assert!(!first_frame_timeout(true, false, false, FIRST_FRAME_TIMEOUT, true));
+        assert!(!first_frame_timeout(false, true, false, FIRST_FRAME_TIMEOUT, true));
+        assert!(!first_frame_timeout(false, false, true, FIRST_FRAME_TIMEOUT, true));
+        assert!(!first_frame_timeout(false, false, false, FIRST_FRAME_TIMEOUT, false));
+        assert!(!first_frame_timeout(false, false, false, Duration::from_secs(3), true));
     }
 
     /// The relay probe verdict: the minimum-sample gate, the threshold edge, and the

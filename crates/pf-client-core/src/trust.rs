@@ -360,13 +360,13 @@ pub fn parse_hex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// WireGuard tunnel config for a host (`pf-wgtunnel`): when set, the session dials an embedded
+/// WireGuard tunnel config for a host (`pf-native-link`): when set, the session dials an embedded
 /// loopback relay that carries QUIC + the video data plane INSIDE one WireGuard UDP flow to the
 /// host's single public port. `server_pub` pins the host at the WG layer; the QUIC certificate
 /// pin (`fp_hex`) is still learned (TOFU over the authenticated tunnel) and enforced afterwards.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WgPeer {
-    /// The host gate's base64 x25519 public key (`pf-wgtunnel genkey` on the host).
+    /// The host gate's base64 x25519 public key (`pf-native-link genkey` on the host).
     pub server_pub: String,
     /// THIS client's base64 x25519 private key, generated per host at add time; the host's
     /// `--wg-peers` file carries the matching public key.
@@ -1673,13 +1673,10 @@ pub struct Settings {
     /// refresh of display latency.
     #[serde(default)]
     pub smooth_buffer: u8,
-    /// Tear-free presentation (default ON = today's behavior: MAILBOX, FIFO fallback).
-    /// Off asks for a tearing present mode (IMMEDIATE) for the lowest possible latch
-    /// latency — best-effort: platforms/drivers without tearing silently stay tear-free
-    /// and the active mode is visible in the detailed stats. The shared `vsync` profile
-    /// key; the desktop default differs from macOS's (`false` there) deliberately —
-    /// sync-off means something different on each platform, the key is the contract.
-    #[serde(default = "default_true")]
+    /// Tear-free presentation. Default OFF: ask for the lowest-latch mode (IMMEDIATE).
+    /// Best-effort: platforms/drivers without tearing silently stay tear-free and the
+    /// active mode is visible in the detailed stats. The shared `vsync` profile key.
+    #[serde(default)]
     pub vsync: bool,
     /// Let a variable-refresh display follow the stream cadence: prefers the present
     /// mode that drives VRR panels directly when fullscreen. Inert on fixed-refresh
@@ -1697,7 +1694,7 @@ pub struct Settings {
     /// [`Settings::stats_verbosity`], which falls back to `show_stats`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats_verbosity: Option<StatsVerbosity>,
-    /// Enter fullscreen when a stream starts (F11 / the controller chord / the top-edge
+    /// Enter fullscreen when a stream starts (Ctrl+Alt+Enter / the controller chord / the top-edge
     /// header reveal exit it). Gaming-Mode launches (`--fullscreen`) fullscreen regardless.
     pub fullscreen_on_stream: bool,
     /// Which colour family the gamepad UI's living backdrop drifts through — the shared
@@ -1956,7 +1953,7 @@ impl Default for Settings {
             hdr_enabled: false,
             present_priority: "latency".into(),
             smooth_buffer: 0,
-            vsync: true,
+            vsync: false,
             allow_vrr: false,
             show_stats: false,
             stats_verbosity: None,
@@ -2203,7 +2200,7 @@ mod tests {
     }
 
     /// A settings file predating the presentation cluster loads with the shipped
-    /// defaults (latency intent, Automatic buffer, tear-free, VRR off), and the
+    /// defaults (latency intent, Automatic buffer, V-Sync off, VRR off), and the
     /// resolution rules match the Apple/Android reference: anything but an explicit
     /// `"smooth"` is latency, and a smooth buffer outside 1..=3 becomes 2.
     #[test]
@@ -2212,7 +2209,9 @@ mod tests {
         let s: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(s.present_priority, "latency");
         assert_eq!(s.smooth_buffer, 0);
-        assert!(s.vsync);
+        assert!(!s.vsync);
+        let explicit: Settings = serde_json::from_str(r#"{"vsync":true}"#).unwrap();
+        assert!(explicit.vsync, "an existing user's explicit choice is preserved");
         assert!(!s.allow_vrr);
         assert_eq!(s.present_priority(), PresentPriority::Latency);
 

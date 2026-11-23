@@ -1378,7 +1378,7 @@ pub fn show_scoped(
     // ---- General ----
     let fullscreen_row = adw::SwitchRow::builder()
         .title("Start streams in fullscreen")
-        .subtitle("F11, the mouse at the top edge, or L1+R1+Start+Select lead back out")
+        .subtitle("Ctrl+Alt+Enter, the mouse at the top edge, or L1+R1+Start+Select lead back out")
         .build();
     let wake_row = adw::SwitchRow::builder()
         .title("Auto-wake on connect")
