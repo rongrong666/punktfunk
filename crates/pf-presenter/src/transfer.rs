@@ -59,6 +59,14 @@ fn incoming_dir() -> PathBuf {
         .join("dianman-incoming")
 }
 
+/// Open the picker without stalling the presenter's render loop.
+pub fn spawn_upload_with_picker(conn: quinn::Connection, events: EventSender) {
+    std::thread::spawn(move || {
+        let files = crate::file_picker::pick_files();
+        spawn_upload(conn, files, events);
+    });
+}
+
 /// Upload every picked file (each a fresh stream). Oversized files are skipped with a
 /// note; the rest continue. Final notice names the count actually sent.
 pub fn spawn_upload(conn: quinn::Connection, files: Vec<PathBuf>, events: EventSender) {

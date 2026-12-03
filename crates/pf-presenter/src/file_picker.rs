@@ -8,6 +8,7 @@ pub fn pick_files() -> Vec<std::path::PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OPENFILENAMEW,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
     // Filter: 所有文件 (*.*) — two NULs after the filter, two after the description.
     let mut filter: Vec<u16> = "所有文件 (*.*)\0*.*\0\0".encode_utf16().collect();
@@ -20,6 +21,7 @@ pub fn pick_files() -> Vec<std::path::PathBuf> {
         Flags: OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST,
         ..Default::default()
     };
+    ofn.hwndOwner = unsafe { GetForegroundWindow() };
     // SAFETY: `filter`/`buf` are live, correctly-sized locals for the whole call; `ofn`
     // borrows them by pointer, and nothing outlives the call.
     if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {

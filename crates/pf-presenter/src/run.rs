@@ -3892,8 +3892,7 @@ fn menu_action(
             let Some(st) = stream.as_ref() else { return true };
             let Some(c) = &st.connector else { return true };
             let conn = c.connection();
-            let files = crate::file_picker::pick_files();
-            crate::transfer::spawn_upload(conn, files, events.event_sender());
+            crate::transfer::spawn_upload_with_picker(conn, events.event_sender());
         }
         OverlayAction::FetchFiles => {
             let Some(st) = stream.as_ref() else { return true };
@@ -4050,12 +4049,6 @@ fn compact_osd_text(s: &Stats, p: &PresentedWindow, profile: Option<&str>, via_r
     // samples yet), same rule as the legacy compact tier.
     if p.e2e_p50_ms > 0.0 {
         lines.push(format!("延迟 {:.1} ms", p.e2e_p50_ms));
-    }
-    // The pure-network figure beside the glass-to-glass one: during a loss storm e2e
-    // explodes on held/re-anchored frames while the link itself may be fine — the RTT
-    // line keeps "网络卡" and "链路慢" distinguishable.
-    if s.rtt_ms > 0.0 {
-        lines.push(format!("网络 {:.0} ms", s.rtt_ms));
     }
     lines.push(format!("码率 {:.0} Mbps", s.mbps));
     // The transport route (relay fallback): 直连 normally, 中继 after the loss
@@ -4775,6 +4768,9 @@ mod tests {
             compact_osd_text(&s, &no_window, Some("游戏"), true),
             "帧率 120\n码率 24 Mbps\n线路 中继\n丢包 0.4%\n方案 游戏"
         );
+        let (mut with_rtt, _) = sample();
+        with_rtt.rtt_ms = 45.2;
+        assert!(!compact_osd_text(&with_rtt, &p, None, false).contains("网络"));
     }
 
     /// The rolling re-eval verdict: the aggregate loss share over the last K non-sparse

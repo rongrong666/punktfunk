@@ -1,6 +1,6 @@
 [package]
 name = "pf-wgtunnel"
-version = "0.31.0"
+version = "3.0.0"
 edition = "2021"
 description = "Userspace WireGuard tunnel shell for punktfunk/1 — one public UDP port carries WG, the inner QUIC control plane and video data plane ride inside it."
 
