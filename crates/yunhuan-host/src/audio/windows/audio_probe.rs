@@ -69,6 +69,17 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             probe_sss_primary(secs)
         }
         Some("cleanup") => cleanup(),
+        // Read-only driver discovery, including the DriverStore fallback; never creates a devnode.
+        Some("drivers") => {
+            for (needle, inf_name) in [
+                ("steamstreamingspeakers", "SteamStreamingSpeakers.inf"),
+                ("steamstreamingmicrophone", "SteamStreamingMicrophone.inf"),
+            ] {
+                let (hwid, inf) = super::minted::discover_driver(needle, inf_name)?;
+                println!("audio-driver: {inf_name} hwid={hwid} inf={inf}");
+            }
+            Ok(())
+        }
         // The provider's synchronous pass: mint (or re-find) "Yunhuan Speakers/Microphone"
         // and publish them for THIS process — `plan` then shows the tier-0 pick.
         Some("mint") => super::minted::devtest_mint(),

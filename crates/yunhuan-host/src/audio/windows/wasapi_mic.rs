@@ -303,7 +303,7 @@ fn resolve_target() -> Result<(wasapi::Device, String)> {
 /// the mic land on different devices and never echo (see [`super::wiring_plan`]). The Streaming
 /// Microphone's render side doubles as the client-only-audio silent sink, so the desktop-audio
 /// capture ([`super::wasapi_cap`]) also installs the pair when no silent sink exists. Returns true
-/// if either installed. No-op when Steam isn't installed (INFs absent), the install is denied
+/// if either installed. No-op when neither Steam nor a DriverStore package exists, the install is denied
 /// (needs admin — the host runs as SYSTEM), or `YUNHUAN_NO_MIC_INSTALL` is set.
 pub(crate) fn install_steam_audio_pair() -> bool {
     // Microphone first (the mic's actual target); speakers second (the distinct desktop-audio sink).
@@ -312,13 +312,62 @@ pub(crate) fn install_steam_audio_pair() -> bool {
     mic || spk
 }
 
-/// Full path of a Steam Remote Play driver INF under Steam's per-arch driver directory
-/// (`%CommonProgramFiles(x86)%\Steam\drivers\Windows10\{arch}\<inf_name>`), as a NUL-terminated
-/// UTF-16 buffer. Shared by [`try_install_steam_audio`] and the pad-endpoint provisioning
-/// ([`super::pad_endpoint`]), which feeds the same INF to `UpdateDriverForPlugAndPlayDevicesW`
-/// when no installed Steam Streaming Speakers devnode exposes its `oemNN.inf`. `None` when the
-/// environment expansion fails (existence is the caller's check).
+fn driver_store_inf_path_at(root: &std::path::Path, inf_name: &str) -> Option<std::path::PathBuf> {
+    #[cfg(target_arch = "x86_64")]
+    let arch = "amd64";
+    #[cfg(target_arch = "aarch64")]
+    let arch = "arm64";
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let arch = "x86";
+
+    let prefix = format!("{}_", inf_name.to_lowercase());
+    let arch_marker = format!("inf_{arch}_");
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(root).ok()? {
+        let Ok(entry) = entry else { continue };
+        let dirname = entry.file_name().to_string_lossy().to_lowercase();
+        if !dirname.starts_with(&prefix) || !dirname.contains(&arch_marker) {
+            continue;
+        }
+        let inf = entry.path().join(inf_name);
+        if !inf.is_file() {
+            continue;
+        }
+        let mut has_cat = false;
+        let mut has_sys = false;
+        let Ok(files) = std::fs::read_dir(entry.path()) else { continue };
+        for file in files {
+            let Ok(file) = file else { continue };
+            let extension = file
+                .path()
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_lowercase());
+            has_cat |= extension.as_deref() == Some("cat");
+            has_sys |= extension.as_deref() == Some("sys");
+        }
+        if has_cat && has_sys {
+            candidates.push(inf);
+        }
+    }
+    candidates.sort_by_key(|path| {
+        std::fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
+    candidates.pop()
+}
+
+fn driver_store_inf_path(inf_name: &str) -> Option<std::path::PathBuf> {
+    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
+    let root = std::path::Path::new(&windir).join(r"System32\DriverStore\FileRepository");
+    driver_store_inf_path_at(&root, inf_name)
+}
+
+/// Full path of a Steam Remote Play driver INF as a NUL-terminated UTF-16 buffer. Prefer Steam's
+/// per-arch directory; when its files are removed, use the complete, matching-architecture package
+/// that remains in Windows DriverStore after installation.
 pub(crate) fn steam_driver_inf_path(inf_name: &str) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows::core::PCWSTR;
     use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 
@@ -343,7 +392,24 @@ pub(crate) fn steam_driver_inf_path(inf_name: &str) -> Option<Vec<u16>> {
         return None;
     }
     path.truncate(n as usize); // keeps the NUL
-    Some(path)
+    let common = std::path::PathBuf::from(std::ffi::OsString::from_wide(
+        &path[..path.len().saturating_sub(1)],
+    ));
+    if common.is_file() {
+        return Some(path);
+    }
+    let fallback = driver_store_inf_path(inf_name)?;
+    tracing::info!(
+        inf = %fallback.display(),
+        "Steam driver directory is unavailable; using the signed Windows DriverStore package"
+    );
+    Some(
+        fallback
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect(),
+    )
 }
 
 /// Do Steam's streaming-audio driver INFs exist on this box? The auto-install RE-ARM trigger:
@@ -613,4 +679,44 @@ fn render_thread(
     }
     audio_client.stop_stream().ok();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: &str = "amd64";
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: &str = "arm64";
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const ARCH: &str = "x86";
+
+    #[test]
+    fn driver_store_requires_arch_and_complete_signed_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp
+            .path()
+            .join(format!("steamstreamingmicrophone.inf_{ARCH}_test"));
+        std::fs::create_dir(&package).unwrap();
+        let inf = package.join("SteamStreamingMicrophone.inf");
+        std::fs::write(&inf, b"test").unwrap();
+        std::fs::write(package.join("SteamStreamingMicrophone.cat"), b"test").unwrap();
+        std::fs::write(package.join("SteamStreamingMicrophone.sys"), b"test").unwrap();
+        assert_eq!(
+            driver_store_inf_path_at(temp.path(), "SteamStreamingMicrophone.inf"),
+            Some(inf.clone())
+        );
+        std::fs::remove_file(package.join("SteamStreamingMicrophone.cat")).unwrap();
+        assert_eq!(
+            driver_store_inf_path_at(temp.path(), "SteamStreamingMicrophone.inf"),
+            None
+        );
+        std::fs::write(package.join("SteamStreamingMicrophone.cat"), b"test").unwrap();
+        std::fs::remove_file(package.join("SteamStreamingMicrophone.sys")).unwrap();
+        assert_eq!(
+            driver_store_inf_path_at(temp.path(), "SteamStreamingMicrophone.inf"),
+            None
+        );
+    }
 }

@@ -824,7 +824,7 @@ pub fn dualsense_windows_test(args: &[String]) -> Result<()> {
 /// `tone`/`capture`). Stamping needs SYSTEM (the MMDevices ACL);
 /// run `ensure` under the service account or PsExec when the property-store route is denied.
 /// Windows: the audio-substrate toolbox (`windows-audio-endpoints-and-vbcable.md`) —
-/// `audio-probe ssm|sink|sss-primary|mint|plan|cleanup [--keep]`. The S1–S3 spikes (`ssm` =
+/// `audio-probe ssm|sink|sss-primary|drivers|mint|plan|cleanup [--keep]`. The S1–S3 spikes (`ssm` =
 /// the decision gate: mint a second Steam Streaming Microphone devnode and prove
 /// render→capture end to end; `sink` parks the default on a minted Speakers instance and
 /// loopback-measures it; `sss-primary` re-measures the primary Speakers' loopback), plus the

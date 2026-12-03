@@ -106,9 +106,11 @@ fresh install uses the generated random console password — read it from
   drivers we cannot ship our own. The host instead mints its OWN devnode instances of Valve's
   vendor-signed streaming-audio drivers on the target box: **"Punktfunk Speakers"** (the
   client-only desktop-audio sink, from `SteamStreamingSpeakers.inf`) and **"Punktfunk
-  Microphone"** (mic passthrough, from `SteamStreamingMicrophone.inf`). Audio therefore requires
-  **Steam installed — never running**; the installer shows a suppressible notice when Steam is
-  absent, and the host re-checks live, so installing Steam later just works. VB-CABLE was
+  Microphone"** (mic passthrough, from `SteamStreamingMicrophone.inf`). Audio normally requires
+  **Steam installed — never running**. If Steam's shared driver files are later removed, the host
+  uses the complete, architecture-matched package retained in Windows DriverStore instead. A box with
+  neither source still needs the signed Valve drivers installed. The installer shows a suppressible
+  notice only when both are absent, and the host re-checks live, so installing them later just works. VB-CABLE was
   bundled for the mic until the audio-substrate change (2026-08) — a cable from an older install
   (or one the user installs) keeps working as a fallback mic target.
 

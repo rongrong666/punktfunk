@@ -50,8 +50,9 @@
 #endif
 ; VB-CABLE is no longer bundled (retired 2026-08, the audio-substrate program): the host mints its
 ; own audio endpoints from Steam's streaming drivers - "Punktfunk Speakers" for desktop audio and
-; "Punktfunk Microphone" for mic passthrough - so audio needs Steam INSTALLED (never running). A
-; VB-CABLE the user installed themselves keeps working as a fallback mic target.
+; "Punktfunk Microphone" for mic passthrough. Steam's shared directory is preferred, with the
+; complete signed package in Windows DriverStore used when that directory is removed. A VB-CABLE
+; the user installed themselves keeps working as a fallback mic target.
 ; FfmpegBin (a dir of FFmpeg shared DLLs) is optional - present when the host is built with
 ; --features amf-qsv (the AMD/Intel AMF/QSV encode backend link-imports the FFmpeg libs).
 #ifdef FfmpegBin
@@ -437,16 +438,34 @@ end;
 
 { Runs before any wizard page - the earliest point we can warn. Detect a conflicting host and let
   the user abort (default) or continue. Returning False cancels setup. }
-{ Steam's streaming-audio driver INFs - the host mints its audio endpoints from them (audio
-  needs Steam INSTALLED, never running). Checked per-arch like the host's own resolver. }
+{ Steam's streaming-audio driver INFs - accept Steam's directory OR the signed package that
+  Windows keeps in DriverStore after installation (Steam uninstall/repair can remove the former). }
 function SteamAudioDriversPresent(): Boolean;
 var
   Base: String;
+  Store: String;
+  FindRec: TFindRec;
 begin
   Base := ExpandConstant('{commoncf32}\Steam\drivers\Windows10\');
   Result := FileExists(Base + 'x64\SteamStreamingMicrophone.inf')
     or FileExists(Base + 'arm64\SteamStreamingMicrophone.inf')
     or FileExists(Base + 'x86\SteamStreamingMicrophone.inf');
+  if Result then Exit;
+  Store := ExpandConstant('{win}\System32\DriverStore\FileRepository\');
+  if FindFirst(Store + 'steamstreamingmicrophone.inf_*', FindRec) then begin
+    try
+      repeat
+        if FileExists(Store + FindRec.Name + '\SteamStreamingMicrophone.inf')
+          and FileExists(Store + FindRec.Name + '\SteamStreamingMicrophone.sys') then
+        begin
+          Result := True;
+          Exit;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
 end;
 
 function InitializeSetup(): Boolean;

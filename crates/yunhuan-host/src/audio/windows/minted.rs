@@ -544,7 +544,7 @@ fn find_role_devnode(role: Role) -> Result<Option<String>> {
 
 /// Find the (exact hardware id, INF path) for one of Steam's streaming drivers: prefer any
 /// installed devnode whose hardware-id list contains `needle` (its `oemNN.inf` is the driver
-/// Windows already trusts), else fall back to Steam's driver directory. Shared with the
+/// Windows already trusts), else fall back to Steam's directory or Windows DriverStore. Shared with the
 /// `audio-probe` devtest.
 pub(crate) fn discover_driver(needle: &str, inf_name: &str) -> Result<(String, String)> {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -577,7 +577,7 @@ pub(crate) fn discover_driver(needle: &str, inf_name: &str) -> Result<(String, S
                 return Ok((hwid, full));
             }
         }
-        // Devnode exists but its INF is gone — keep its exact hwid, try Steam's directory.
+        // Devnode exists but its INF is gone — keep its exact hwid, try Steam and DriverStore.
         if let Some(s) = steam_dir_inf() {
             return Ok((hwid, s));
         }
@@ -587,7 +587,7 @@ pub(crate) fn discover_driver(needle: &str, inf_name: &str) -> Result<(String, S
         return Ok((format!("ROOT\\{}", inf_name.trim_end_matches(".inf")), s));
     }
     bail!(
-        "no installed devnode matches {needle:?} and Steam's driver directory has no \
+        "no installed devnode matches {needle:?} and Steam's directory or Windows DriverStore has no \
          {inf_name} — install Steam (it never needs to run)"
     )
 }
